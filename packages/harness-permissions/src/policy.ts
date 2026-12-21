@@ -14,6 +14,10 @@ export type AskResponse = "allow" | "allowSession" | "deny";
  * identifier of the exact resource (workspace-relative path, program word,
  * server/tool pair, agent type, URL …). Everything in a PermissionResource
  * is persisted in history, events, permission asks, audit and transcripts.
+ * `kind: "plan"` is reserved for plan submissions: they always ask in plan
+ * mode, and no mode reads or writes session grants for them. Any tool
+ * declaring this kind, including user-installed plugins and MCP tools,
+ * inherits those rules.
  */
 export interface PermissionResource {
   action: string;

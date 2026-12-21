@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   PermissionEngine,
+  parseRuleSpec,
   resourceGrantKey,
   type AskResponse,
   type PermissionAuditEntry,
@@ -27,6 +28,22 @@ function recordingDecider(answer: AskResponse) {
     decider: {
       ask: async (req: PermissionRequest) => {
         requests.push(req);
+        return answer;
+      },
+    },
+  };
+}
+
+function scriptedDecider(...answers: AskResponse[]) {
+  const requests: PermissionRequest[] = [];
+  let cursor = 0;
+  return {
+    requests,
+    decider: {
+      ask: async (req: PermissionRequest) => {
+        requests.push(req);
+        const answer = answers[Math.min(cursor, answers.length - 1)] ?? "deny";
+        cursor += 1;
         return answer;
       },
     },
@@ -392,6 +409,100 @@ describe("PermissionEngine plan-kind approval channel", () => {
     expect(r.decision).toBe("deny");
     expect(r.via).toBe("ask");
     expect(requests).toHaveLength(1);
+  });
+});
+
+describe("PermissionEngine plan-kind approval exemptions", () => {
+  // 与真实 plan_submit 同形：所有计划共享 session 级 canonical resource。
+  const planReq = request("plan_submit", "submit", "session", "plan", { plan: "first" });
+  const planMeta = read;
+
+  it("asks for every plan submission after an allowSession answer in plan mode", async () => {
+    const { decider, requests } = scriptedDecider("allowSession");
+    const engine = new PermissionEngine({ mode: "plan", decider });
+
+    const first = await engine.resolve(planReq, planMeta);
+    const second = await engine.resolve(
+      request("plan_submit", "submit", "session", "plan", { plan: "second" }),
+      planMeta,
+    );
+
+    expect({ vias: [first.via, second.via], asks: requests.length }).toEqual({
+      vias: ["ask", "ask"],
+      asks: 2,
+    });
+  });
+
+  it("does not let an allow rule bypass the plan-mode submission ask", async () => {
+    const { decider, requests } = recordingDecider("allow");
+    const engine = new PermissionEngine({ mode: "plan", decider });
+    engine.addRules([parseRuleSpec("plan_submit", "allow")]);
+
+    const resolution = await engine.resolve(planReq, planMeta);
+
+    expect({ via: resolution.via, asks: requests.length }).toEqual({ via: "ask", asks: 1 });
+  });
+
+  it("does not consult the classifier for a plan-mode submission", async () => {
+    const { decider, requests } = recordingDecider("allow");
+    const classify = vi.fn(async () => ({ decision: "allow" as const, reason: "safe" }));
+    const engine = new PermissionEngine({ mode: "plan", decider, classifier: { classify } });
+
+    const resolution = await engine.resolve(planReq, planMeta);
+
+    expect({ via: resolution.via, classifyCalls: classify.mock.calls.length, asks: requests.length }).toEqual({
+      via: "ask",
+      classifyCalls: 0,
+      asks: 1,
+    });
+  });
+
+  it("does not reuse a session grant for plan submissions in ask mode", async () => {
+    const { decider, requests } = scriptedDecider("allowSession");
+    const engine = new PermissionEngine({ mode: "ask", decider });
+
+    const first = await engine.resolve(planReq, planMeta);
+    const second = await engine.resolve(planReq, planMeta);
+
+    expect({ vias: [first.via, second.via], asks: requests.length }).toEqual({
+      vias: ["ask", "ask"],
+      asks: 2,
+    });
+  });
+
+  it("does not reuse a plan submission grant after switching to plan mode", async () => {
+    const { decider, requests } = scriptedDecider("allowSession");
+    const engine = new PermissionEngine({ mode: "ask", decider });
+
+    const first = await engine.resolve(planReq, planMeta);
+    engine.setMode("plan");
+    const second = await engine.resolve(planReq, planMeta);
+    const writeResolution = await engine.resolve(editReq, write);
+
+    expect({ vias: [first.via, second.via], asks: requests.length, writeVia: writeResolution.via }).toEqual({
+      vias: ["ask", "ask"],
+      asks: 2,
+      writeVia: "planMode",
+    });
+  });
+
+  it("keeps full-mode plan submissions on the fullMode short-circuit", async () => {
+    const { decider, requests } = recordingDecider("deny");
+    const engine = new PermissionEngine({ mode: "full", decider });
+    engine.addRules([parseRuleSpec("plan_submit", "deny")]);
+
+    const resolution = await engine.resolve(planReq, planMeta);
+
+    expect({ via: resolution.via, asks: requests.length }).toEqual({ via: "fullMode", asks: 0 });
+  });
+
+  it("keeps auto-mode plan submissions on the autoMode short-circuit", async () => {
+    const { decider, requests } = recordingDecider("deny");
+    const engine = new PermissionEngine({ mode: "auto", decider });
+
+    const resolution = await engine.resolve(planReq, planMeta);
+
+    expect({ via: resolution.via, asks: requests.length }).toEqual({ via: "autoMode", asks: 0 });
   });
 });
 

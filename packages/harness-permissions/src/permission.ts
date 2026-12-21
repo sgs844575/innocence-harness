@@ -83,12 +83,13 @@ export function resourceGrantKey(toolName: string, resource: PermissionResource)
  *   2. any deny rule         -> DENY（仅非 full 模式会执行到这一步）
  *   3. plan mode (未批准)    -> readOnly ? ALLOW : DENY
  *                                （approvePlan() 后跳过本短路，
- *                                  写操作落回 4-7 常规管线；
+ *                                  写操作落回 4-8 常规管线；
  *                                  kind plan 资源=批准通道本身，恒跳过本短路）
- *   4. any allow rule        -> ALLOW
+ *   4. any allow rule        -> ALLOW（plan 档的 plan 类呈报跳过）
  *   5. auto mode             -> ALLOW
- *   6. session grant (resource key) -> ALLOW
- *   7. ask (via injected decider; "allowSession" also writes a grant)
+ *   6. session grant (resource key) -> ALLOW（plan 类资源在任何档位都不查询）
+ *   7. classifier            -> ALLOW/DENY（plan 档的 plan 类呈报跳过）
+ *   8. ask                   -> ALLOW/DENY（plan 类资源不写 session grant）
  * Every resolution (including full mode) is audited with the persisted request.
  */
 export class PermissionEngine {
@@ -126,7 +127,7 @@ export class PermissionEngine {
 
   /**
    * 批准当前计划：仅 plan 档置位，置位后写操作不再被 plan 短路硬拒，
-   * 而是落回 allow 规则→auto→sessionGrant→ask 常规管线。
+   * 而是落回 allow 规则→auto→sessionGrant→classifier→ask 常规管线。
    * 其他档位调用为无操作，防止跨档误解锁（先在别的档调用再切回 plan
    * 不会携带批准态；任何 setMode 也会复位）。
    */
@@ -210,6 +211,8 @@ export class PermissionEngine {
       toolName: request.toolName,
       args: request.args,
     });
+    const isPlanResource = request.resource.kind === "plan";
+    const planMustAsk = this.mode === "plan" && isPlanResource;
 
     // 完全访问：最顶层短路，连项目 deny 规则也放行（UI 明示慎用）。
     if (this.mode === "full") {
@@ -223,16 +226,16 @@ export class PermissionEngine {
     }
 
     // 计划提交资源（kind === "plan"）是批准通道本身：plan 档内跳过整个
-    // plan 短路（既不 planReadOnly 放行也不 planMode 硬拒），落回常规管线
-    // ——plan 档下终点即 ask，用户在权限卡上的回答就是"批准/拒绝该计划"
-    // （与 planApproved 置位后的"落回常规管线"同路径；deny 规则仍在其前）。
+    // plan 短路（既不 planReadOnly 放行也不 planMode 硬拒），并直达询问；
+    // 允许规则、会话授权与分类器均不参与，deny 规则仍在其前。
+    // 用户在权限卡上的回答只批准当前计划，不写会话授权。
     if (
       this.mode === "plan" &&
       !this.planApproved &&
-      request.resource.kind !== "plan"
+      !isPlanResource
     ) {
       // 计划模式（未批准）= 只读探索自由、写操作硬拒（deny 规则仍优先于本短路）。
-      // 批准后（planApproved）不短路：落回 allow 规则→auto→sessionGrant→ask 常规管线。
+      // 批准后（planApproved）不短路：落回 allow 规则→auto→sessionGrant→classifier→ask 常规管线。
       if (toolMeta.readOnly) {
         return {
           decision: "allow",
@@ -247,9 +250,11 @@ export class PermissionEngine {
       };
     }
 
-    for (const rule of this.rules) {
-      if (rule.match(normalized) === "allow") {
-        return { decision: "allow", via: "allowRule", reason: `${rule.name} 命中允许规则` };
+    if (!planMustAsk) {
+      for (const rule of this.rules) {
+        if (rule.match(normalized) === "allow") {
+          return { decision: "allow", via: "allowRule", reason: `${rule.name} 命中允许规则` };
+        }
       }
     }
 
@@ -258,13 +263,13 @@ export class PermissionEngine {
     }
 
     const key = resourceGrantKey(request.toolName, request.resource);
-    if (this.sessionGrants.has(key)) {
+    if (!isPlanResource && this.sessionGrants.has(key)) {
       return { decision: "allow", via: "sessionGrant", reason: `会话内已允许 ${key.split("\u0000")[3]}` };
     }
 
     // S3 评估轮：仅在 ask 边界、静态规则与会话授权之后；分类器抛错/无意见
     // 一律回落用户询问（fail-closed，绝不因分类器故障而放行）。
-    if (this.classifier) {
+    if (!planMustAsk && this.classifier) {
       let classification: PermissionClassification | undefined;
       try {
         classification = await this.classifier.classify({
@@ -288,11 +293,11 @@ export class PermissionEngine {
       return { decision: "allow", via: "ask", reason: "用户本次允许" };
     }
     if (answer === "allowSession") {
-      this.sessionGrants.add(key);
+      if (!isPlanResource) this.sessionGrants.add(key);
       return {
         decision: "allow",
         via: "ask",
-        reason: `用户允许（会话内 ${key.split("\u0000")[3]}）`,
+        reason: isPlanResource ? "用户本次允许" : `用户允许（会话内 ${key.split("\u0000")[3]}）`,
       };
     }
     return { decision: "deny", via: "ask", reason: "用户拒绝" };

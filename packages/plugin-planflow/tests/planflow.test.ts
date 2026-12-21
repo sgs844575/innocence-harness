@@ -1,7 +1,7 @@
 // Planflow plugin tests (batch 4A task 2): the plan_submit tool contract,
 // the permission-event listener (real kernel Context + manual event emits),
 // the unlock/reject reminder processor states, and one end-to-end pass.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Context } from "@innocenceharness/kernel";
 import {
   createPermissionsService,
@@ -383,6 +383,59 @@ describe("end to end", () => {
     expect(afterApproval.decision).toBe("allow");
     expect(afterApproval.via).toBe("ask");
     expect(asked.map((r) => r.toolName)).toEqual([PLAN_SUBMIT_TOOL_NAME, "Edit"]);
+  });
+
+  it("asks and approves each plan submission separately after allowSession", async () => {
+    // 真引擎 + 真权限服务；会话内允许不得替用户批准下一份计划。
+    const asked: PermissionRequest[] = [];
+    const engine = new PermissionEngine({
+      mode: "plan",
+      decider: {
+        ask: async (req) => {
+          asked.push(req);
+          return "allowSession";
+        },
+      },
+    });
+    const service = createPermissionsService(engine);
+    const approvePlan = vi.spyOn(service, "approvePlan");
+    const ctx = new Context();
+    const processors: MessageProcessor[] = [];
+    await ctx.plugin(ToolsPlugin);
+    ctx.provide("permissions", service);
+    ctx.provide("session", {
+      registerProcessor: (p: MessageProcessor) => processors.push(p),
+    });
+    await ctx.plugin(PlanflowPlugin);
+
+    const submit = (plan: string) => engine.resolve(
+      {
+        toolName: PLAN_SUBMIT_TOOL_NAME,
+        resource: { action: "submit", kind: "plan", scope: "session" },
+        args: { plan },
+      },
+      { readOnly: true },
+    );
+
+    try {
+      const first = await submit("first plan");
+      emitPermission(ctx, first.decision, first.via);
+      const firstMessage = makeMessage("implement the first plan");
+      await processors[0].process(firstMessage, makeProcessorContext());
+
+      const second = await submit("second plan");
+      emitPermission(ctx, second.decision, second.via);
+      const secondMessage = makeMessage("implement the second plan");
+      await processors[0].process(secondMessage, makeProcessorContext());
+
+      expect(approvePlan).toHaveBeenCalledTimes(2);
+      expect(asked).toHaveLength(2);
+      expect([first.via, second.via]).toEqual(["ask", "ask"]);
+      expect(textsOf(firstMessage)).toHaveLength(3);
+      expect(textsOf(secondMessage)).toHaveLength(3);
+    } finally {
+      approvePlan.mockRestore();
+    }
   });
 });
 
