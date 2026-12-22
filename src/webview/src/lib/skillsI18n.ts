@@ -13,5 +13,5 @@ const entries: Record<string, [string, string]> = {
   importTitle: ["导入外部智能体技能", "Import external agent skills"], copyHint: ["复制到当前选定范围，保留源文件；同名技能不会覆盖。", "Copy into the selected scope, preserving sources and existing skills."],
   all: ["全选", "Select all"], noImport: ["当前范围下没有可导入技能。", "No skills are available to import."],
 };
-export const skillsZh = { "agentMode.skills-creator": "技能创建", "agentMode.skills-creator.desc": "编写和验证可复用的技能", "settings.section.skills": "技能", ...Object.fromEntries(Object.entries(entries).map(([key, value]) => [`settings.skills.${key}`, value[0]])) };
-export const skillsEn = { "agentMode.skills-creator": "Skill Creation", "agentMode.skills-creator.desc": "Create and validate reusable skills", "settings.section.skills": "Skills", ...Object.fromEntries(Object.entries(entries).map(([key, value]) => [`settings.skills.${key}`, value[1]])) };
+export const skillsZh = { "agentMode.skills-creator": "技能创建", "agentMode.skills-creator.desc": "编写和验证可复用的技能。", "settings.section.skills": "技能", ...Object.fromEntries(Object.entries(entries).map(([key, value]) => [`settings.skills.${key}`, value[0]])) };
+export const skillsEn = { "agentMode.skills-creator": "Skill Creation", "agentMode.skills-creator.desc": "Create and validate reusable skills.", "settings.section.skills": "Skills", ...Object.fromEntries(Object.entries(entries).map(([key, value]) => [`settings.skills.${key}`, value[1]])) };

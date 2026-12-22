@@ -10,6 +10,8 @@ import { buildProviderFromSettings, capabilityNotesPlugin, collectCapabilityNote
 import { resolveCommandShell } from "@innocenceharness/terminal-pty";
 import type { PluginDescriptor } from "../plugin-toggles-local";
 import { stagingBootPaths } from "../staging-paths";
+import { readManifest } from "./compose";
+import { BUILTIN_AGENT_MODE_IDS } from "../../webview/src/lib/builtinAgentModes";
 
 function settingsFor(profile: HarnessSettings["profiles"][number]): HarnessSettings {
   return {
@@ -408,6 +410,24 @@ maybeDescribeStaging("staged model provider resolution", () => {
       } finally {
         rmSync(workspace, { recursive: true, force: true });
       }
+    }
+  });
+
+  it("keeps staged agent-mode ids aligned with the builtin mode set", async () => {
+    const composition = createSessionComposition({
+      resolvePaths: stagingBootPaths,
+      getWorkspaceRoot: () => undefined,
+      getUserPluginRoot: () => path.join(tmpdir(), "ic-mode-labels-no-user-plugins"),
+      enableHmrWatcher: false,
+      log: () => {},
+    });
+    try {
+      const boot = await composition.ensureBoot();
+      const manifest = await readManifest(boot.builtinRoot);
+      const actual = projectAgentModes(manifest, []).map((mode) => mode.id).sort();
+      expect(actual).toEqual([...BUILTIN_AGENT_MODE_IDS].sort());
+    } finally {
+      await composition.disposePluginBoot();
     }
   });
 });
