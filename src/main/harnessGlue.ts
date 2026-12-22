@@ -523,7 +523,7 @@ export function getTaskStorageDir(): string {
   return taskStorageDirCache;
 }
 
-const telemetry = createHostTelemetry();
+const telemetry = createHostTelemetry({ enabled: () => settings.telemetryOptIn === true });
 
 /** S2a：任务路由会话是否运行在宿主管理的工作树中（纯判定见
  *  taskWorktreePredicate——isolated 模式或有效根位于工作树存储目录下）。 */

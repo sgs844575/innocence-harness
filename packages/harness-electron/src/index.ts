@@ -40,6 +40,11 @@ export {
 export {
   createTraceAdapter,
   type TraceAdapter,
+  type TraceCompletionInput,
+  type TraceMcpInput,
+  type TraceModelStepInput,
+  type TraceRouteInput,
+  type TraceToolInput,
 } from "@innocenceharness/harness-ai-runtime";
 export { modelFromPreset, resolvePresetMeta, type ModelInfo, type ModelSource, type PresetModelMeta } from "./modelPresets";
 // S3 权限分类器宿主适配器（ask 边界评估轮：超时/签名缓存/fail-closed）。

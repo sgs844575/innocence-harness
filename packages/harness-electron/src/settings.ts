@@ -151,7 +151,7 @@ export interface HarnessSettings extends BrowserSettings, ComputerSettings {
   /** 首次引导完成标记。出厂默认 false（新装弹引导）；旧设置文件缺失该键
    *  归一化为 true（老用户不打扰）。 */
   onboarded?: boolean;
-  /** 体验优化计划（对话内容回传授权）；默认关。 */
+  /** 本地诊断跟踪开关（仅元数据，默认关）。 */
   telemetryOptIn?: boolean;
 }
 

@@ -759,7 +759,7 @@ export interface HarnessSettings {
   archiveRetentionDays?: number;
   /** 首次引导完成标记；新装默认 false，旧文件缺失键归一化为 true。与 harness-electron 同步。 */
   onboarded?: boolean;
-  /** 体验优化计划授权；默认关。与 harness-electron 同步。 */
+  /** 本地诊断跟踪开关（仅元数据，默认关）。与 harness-electron 同步。 */
   telemetryOptIn?: boolean;
 }
 

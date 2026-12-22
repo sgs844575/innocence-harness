@@ -59,6 +59,11 @@ export {
   createTraceAdapter,
   type TraceAdapter,
   type TraceCompletionHandle,
+  type TraceCompletionInput,
   type TraceFinishHandle,
+  type TraceMcpInput,
+  type TraceModelStepInput,
+  type TraceRouteInput,
+  type TraceToolInput,
 } from "./telemetry";
 export { toSdkTools, type SchemaOnlyTool, type SchemaOnlyTools } from "./tool-mapping";

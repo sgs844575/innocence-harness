@@ -15,7 +15,7 @@ export interface NodeTraceAdapterOptions {
   spanProcessors: SpanProcessor[];
 }
 
-export function createDefaultNodeTraceProcessors(): SpanProcessor[] {
+export function createConsoleTraceProcessors(): SpanProcessor[] {
   return [new SimpleSpanProcessor(new ConsoleSpanExporter())];
 }
 

@@ -114,9 +114,6 @@ async function runModelStep(request: ModelStepRequest): Promise<ModelStep> {
     ? request.telemetry?.startModelStep({
         providerId: model.providerId,
         modelId: model.modelId,
-        system: request.system,
-        messages: request.messages,
-        tools: request.tools,
       })
     : undefined;
   const completeTrace = (metadata: TurnMetadata | undefined, aborted: boolean, error?: string) => {
@@ -127,8 +124,6 @@ async function runModelStep(request: ModelStepRequest): Promise<ModelStep> {
       ...(metadata?.usage ? { usage: metadata.usage } : {}),
       finishReason: aborted ? "aborted" : error !== undefined ? "error" : metadata?.finishReason ?? "other",
       aborted,
-      ...(error !== undefined ? { error } : {}),
-      response: parts,
       ...(metadata?.responseId ? { responseId: metadata.responseId } : {}),
     });
   };
@@ -498,16 +493,14 @@ export async function runLoop(
           ? telemetry?.startMcpCall({
               sessionId: opts.scope?.sessionId,
               invocationId: item.ctx?.scope.invocationId,
-              args: part.args,
-              resource: item.resource,
+              toolName: part.toolName,
             })
           : telemetry?.startToolInvocation({
               sessionId: opts.scope?.sessionId,
               taskId: opts.scope?.taskId,
               routeId: opts.scope?.routeId,
               invocationId: item.ctx?.scope.invocationId,
-              args: part.args,
-              resource: item.resource,
+              toolName: part.toolName,
             });
         const invocationId = item.ctx?.scope.invocationId;
         const finish = (
@@ -537,7 +530,6 @@ export async function runLoop(
           });
           toolTrace?.complete(
             outcome === "aborted" ? "aborted" : outcome === "error" ? "error" : "stop",
-            { content, isError, outcome, images, durationMs: Date.now() - started },
           );
         };
         const failClosed = (content: string) => finish(content, true, "error");

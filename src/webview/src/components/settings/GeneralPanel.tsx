@@ -1,5 +1,5 @@
 // 常规设置面板：界面语言/默认权限/终端、网络代理、应用行为、Agent 消息流、
-// 任务归档、数据存储路径、引导与体验优化。行原语在 ./rows（外观/关于页复用）；
+// 任务归档、数据存储路径、引导与本地诊断跟踪。行原语在 ./rows（外观/关于页复用）；
 // 面板只发 onPatchSettings 与回调，宿主（App）负责 IPC 与目录选择。
 import type { AppInfo, HarnessSettings, PermissionMode } from "../../../../shared/ipc";
 import type { HarnessSettingsPatch } from "../../../../shared/settingsPatch";
@@ -235,7 +235,7 @@ export function GeneralPanel({
         </div>
       ) : null}
 
-      {/* 体验优化 */}
+      {/* 本地诊断跟踪 */}
       <div className={card}>
         <SettingsRow title={t("settings.general.telemetry")} desc={t("settings.general.telemetry.desc")}>
           <Switch

@@ -124,7 +124,6 @@ export class HarnessRuntime {
         ...(request.taskId ? { taskId: request.taskId } : {}),
         routeId,
         messageId: request.messageId,
-        message: request.text,
       });
       let fatalError: string | undefined;
       let doneCompletion: TurnCompletion | undefined;
@@ -223,13 +222,8 @@ export class HarnessRuntime {
       const completion = fatalError
         ? { ...completionBase, finishReason: "error" as const, aborted: false }
         : completionBase;
-      const turnMessages = agent.history.slice(historyStart);
       await enqueueFlush(completion);
-      routeTrace?.complete({
-        ...completion,
-        response: turnMessages,
-        ...(fatalError ? { error: fatalError } : {}),
-      });
+      routeTrace?.complete(completion);
       this.options.hooks.onCompleted(request.sessionId, request.messageId, completion);
       if (fatalError) {
         this.options.hooks.onError(request.sessionId, request.messageId, fatalError);
@@ -239,7 +233,6 @@ export class HarnessRuntime {
       routeTrace?.complete({
         finishReason: controller.signal.aborted ? "aborted" : "error",
         aborted: controller.signal.aborted,
-        error,
       });
       this.options.hooks.onError(
         request.sessionId,

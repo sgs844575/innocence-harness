@@ -143,6 +143,12 @@ describe("mergeSettings", () => {
     expect(mergeSettings(input)).toEqual(input);
   });
 
+  it("normalizes missing, false and invalid telemetry opt-in values to false", () => {
+    expect(mergeSettings({ profiles: [] }).telemetryOptIn).toBe(false);
+    expect(mergeSettings({ profiles: [], telemetryOptIn: false }).telemetryOptIn).toBe(false);
+    expect(mergeSettings({ profiles: [], telemetryOptIn: "yes" }).telemetryOptIn).toBe(false);
+  });
+
   it("preserves a persisted native profile kind and activates its model", () => {
     const settings = mergeSettings({
       profiles: [{

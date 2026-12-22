@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppInfo, HarnessSettings } from "../../../../shared/ipc";
+import { createT } from "../../lib/i18n";
 import { GeneralPanel } from "./GeneralPanel";
 
 afterEach(cleanup);
@@ -190,5 +191,37 @@ describe("GeneralPanel 可选卡片", () => {
     renderPanel({ onOpenOnboarding });
     fireEvent.click(screen.getByRole("button", { name: "settings.general.onboarding.open" }));
     expect(onOpenOnboarding).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("GeneralPanel 遥测文案", () => {
+  const legacyCopy = [
+    "优化体验",
+    "允许遥测记录完整对话",
+    "Experience improvement",
+    "Allow telemetry to record complete conversations",
+  ];
+
+  it.each([
+    {
+      locale: "zh-CN",
+      label: "本地诊断跟踪",
+      description:
+        "默认关闭。开启后，只把运行元数据（如模型名称、工具名称、耗时、token 用量）写入本应用的诊断输出（控制台）；任何设置下都不会写入对话内容、系统提示、工具参数或结果。仅保存在本机，不会上传。",
+    },
+    {
+      locale: "en-US",
+      label: "Local diagnostic tracing",
+      description:
+        "Off by default. When on, only run metadata (such as model name, tool name, duration, and token usage) is written to this app's diagnostic output (console). Conversation content, system prompts, tool arguments and results are never written under any setting. It stays on this machine and is never uploaded.",
+    },
+  ])("$locale 界面显示诊断跟踪名称、完整说明且不含旧文案", ({ locale, label, description }) => {
+    const { container } = renderPanel({ t: createT(locale) });
+
+    expect(screen.getByRole("switch", { name: label })).toBeTruthy();
+    expect(screen.getByText(description)).toBeTruthy();
+    for (const oldText of legacyCopy) {
+      expect(container.textContent).not.toContain(oldText);
+    }
   });
 });
