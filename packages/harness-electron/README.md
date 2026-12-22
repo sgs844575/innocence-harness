@@ -29,6 +29,7 @@
 | `RuntimeOptions` / `RuntimeHooks` | 宿主注入面（settings / pluginsForSession / workspaceRootFor / persistDir）与 UI 钩子（onDelta / onTool / onThinking / onCompleted / onError / askPermission / log） |
 | `DEFAULT_ROUTE_ID` | 缺省路由 id `"main"` |
 | `DEFAULT_SETTINGS` / `mergeSettings` / `resolveActive` / `listModels` / `PROVIDER_PRESETS` | 设置体系 |
+| `MOCK_GREETING` / `MOCK_GREETING_EN` / `selectMockGreeting` | 示例模型问候语常量与界面/系统语言选择函数 |
 | `BUILTIN_FALLBACK_PROMPT` | 宿主侧基础系统提示词（组装前缀，模式片段叠加其上） |
 | `encodeTurnV2` / `encodeTurnV3` / `decodeTranscript` / `canonicalizeHistory` | 转录编解码 |
 | `routeCacheKey` | `sessionId:routeId` 规范键 |

@@ -1,6 +1,5 @@
 export {
   DEFAULT_SETTINGS,
-  MOCK_GREETING,
   MOCK_MODEL,
   MOCK_PROFILE_ID,
   PROVIDER_PRESETS,
@@ -21,6 +20,7 @@ export {
   type ProviderProfile,
   providerProtocol,
 } from "./settings";
+export { MOCK_GREETING, MOCK_GREETING_EN, selectMockGreeting } from "./mockGreeting";
 export { BUILTIN_FALLBACK_PROMPT } from "./agents";
 export {
   HarnessRuntime,

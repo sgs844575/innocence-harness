@@ -412,6 +412,7 @@ const sessionComposition = createSessionComposition({
   isComputerEnabled: () => settings.computerEnabled !== false && settings.pluginToggles?.computer !== false,
   resolvePaths: bootPaths,
   getWorkspaceRoot: () => settings.workspaceRoot || undefined,
+  getSystemLocale: () => app.getLocale(),
   getUserPluginRoot: () => currentTestOverrides(app.isPackaged).userPluginRoot ?? undefined,
   enableHmrWatcher: !app.isPackaged && process.env.NODE_ENV !== "production",
   createTeammatePort: (identity) =>

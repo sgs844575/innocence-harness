@@ -718,7 +718,3 @@ export async function listModels(
         .filter((id): id is string => typeof id === "string" && id.length > 0);
   return [...new Set(ids)];
 }
-
-export const MOCK_GREETING =
-  "当前是本地 Mock 模型（未配置真实 API）。我只会原样回复，不会调用工具。\n\n" +
-  "在设置（左下角齿轮）里选择一个平台、填入 API Key、选择模型后，我才能真正干活。";

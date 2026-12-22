@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import type { ProviderModel } from "@innocenceharness/harness-providers";
+import type { Provider, ProviderModel } from "@innocenceharness/harness-providers";
 import type { MessageProcessor } from "@innocenceharness/harness-session";
 import { DEFAULT_SETTINGS, mergeSettings, WORKTREE_ISOLATION_FRAGMENT, type HarnessSettings } from "@innocenceharness/harness-electron";
 import { buildProviderFromSettings, capabilityNotesPlugin, collectCapabilityNotes, createSessionComposition, fsFactoryConfigFor, projectAgentModes, projectSkillCatalog, resolveStagedProvider, shellFactoryConfigFor, wireReasoningEffort, workbenchFocusPlugin, worktreeIsolationPlugin } from "./sessionComposition";
@@ -20,6 +20,31 @@ function settingsFor(profile: HarnessSettings["profiles"][number]): HarnessSetti
     activeProfileId: profile.id,
     activeModel: profile.models[0]!.id,
   };
+}
+
+const EXPECTED_MOCK_GREETING_ZH =
+  "当前是本地 Mock 模型（未配置真实 API）。我每次只回复这段提示，不会调用工具。\n\n" +
+  "点输入框右侧的模型下拉，选「管理模型」：选择平台、填入 API 密钥并选好模型后，我才能真正干活。";
+const EXPECTED_MOCK_GREETING_EN =
+  "You are on the local Mock model (no real API configured). I only reply with this notice and never call tools.\n\n" +
+  "Open the model dropdown at the right end of the composer and choose \"Manage models\": pick a platform, enter your API key and select a model. Only then can I do real work.";
+
+function mockSettings(locale: HarnessSettings["locale"]): HarnessSettings {
+  return {
+    ...DEFAULT_SETTINGS,
+    locale,
+    profiles: [],
+    activeProfileId: "__mock__",
+    activeModel: "mock",
+  };
+}
+
+async function providerChatText(provider: Provider): Promise<string> {
+  let text = "";
+  for await (const delta of provider.chat({ system: "", messages: [], tools: [] })) {
+    if (delta.type === "text") text += delta.text;
+  }
+  return text;
 }
 
 function model(providerId: string, modelId: string): ProviderModel {
@@ -108,6 +133,112 @@ describe("buildProviderFromSettings", () => {
     );
   });
 
+});
+
+describe("mock greeting provider selection", () => {
+  const profile = (overrides: Partial<HarnessSettings["profiles"][number]> = {}): HarnessSettings["profiles"][number] => ({
+    id: "p",
+    name: "P",
+    kind: "openai",
+    apiKey: "secret",
+    baseURL: "",
+    enabled: true,
+    models: [{ id: "m", source: "manual" }],
+    ...overrides,
+  });
+  const STATES: Array<[string, Partial<HarnessSettings>]> = [
+    ["active mock", { profiles: [], activeProfileId: "__mock__", activeModel: "mock" }],
+    ["missing active profile", { profiles: [profile()], activeProfileId: "missing", activeModel: "m" }],
+    ["disabled profile", { profiles: [profile({ enabled: false })], activeProfileId: "p", activeModel: "m" }],
+    ["empty API key", { profiles: [profile({ apiKey: "   " })], activeProfileId: "p", activeModel: "m" }],
+    ["selected model missing", {
+      profiles: [profile({ models: [{ id: "other", source: "manual" }] })],
+      activeProfileId: "p",
+      activeModel: "missing",
+    }],
+  ];
+  const LOCALES = [
+    ["zh-CN", EXPECTED_MOCK_GREETING_ZH],
+    ["en-US", EXPECTED_MOCK_GREETING_EN],
+  ] as const;
+
+  describe.each(STATES)("%s", (_name, overrides) => {
+    it.each(LOCALES)("returns the %s greeting", async (locale, expected) => {
+      const importPlugin = vi.fn(async () => {
+        throw new Error("mock branch must not import a staged provider");
+      });
+      const settings: HarnessSettings = { ...DEFAULT_SETTINGS, ...overrides, locale };
+      const provider = await buildProviderFromSettings({ importPlugin }, settings);
+      expect(importPlugin).not.toHaveBeenCalled();
+      expect(await providerChatText(provider)).toBe(expected);
+    });
+  });
+
+  it("uses the system locale when the UI follows the system", async () => {
+    const importPlugin = vi.fn(async () => {
+      throw new Error("mock branch must not import a staged provider");
+    });
+    const provider = await buildProviderFromSettings(
+      { importPlugin },
+      mockSettings(""),
+      { systemLocale: "en-US" },
+    );
+    expect(importPlugin).not.toHaveBeenCalled();
+    expect(await providerChatText(provider)).toBe(EXPECTED_MOCK_GREETING_EN);
+  });
+
+  it("falls back to the final Chinese greeting when no system locale is provided", async () => {
+    const importPlugin = vi.fn(async () => {
+      throw new Error("mock branch must not import a staged provider");
+    });
+    const provider = await buildProviderFromSettings({ importPlugin }, mockSettings(""));
+    expect(importPlugin).not.toHaveBeenCalled();
+    expect(await providerChatText(provider)).toBe(EXPECTED_MOCK_GREETING_ZH);
+  });
+
+  // locale 是可选字段：缺省与 "" 同义（跟随系统），不得因 undefined 抛错或改向。
+  it("treats an absent optional locale as follow-system with the Chinese fallback", async () => {
+    const importPlugin = vi.fn(async () => {
+      throw new Error("mock branch must not import a staged provider");
+    });
+    const settings = mockSettings("");
+    delete settings.locale;
+    const provider = await buildProviderFromSettings({ importPlugin }, settings);
+    expect(importPlugin).not.toHaveBeenCalled();
+    expect(await providerChatText(provider)).toBe(EXPECTED_MOCK_GREETING_ZH);
+  });
+
+  it("honours the system locale when the optional locale field is absent", async () => {
+    const importPlugin = vi.fn(async () => {
+      throw new Error("mock branch must not import a staged provider");
+    });
+    const settings = mockSettings("");
+    delete settings.locale;
+    const provider = await buildProviderFromSettings({ importPlugin }, settings, { systemLocale: "en-US" });
+    expect(importPlugin).not.toHaveBeenCalled();
+    expect(await providerChatText(provider)).toBe(EXPECTED_MOCK_GREETING_EN);
+  });
+
+  it("keeps a keyed real profile on the staged path regardless of the system locale option", async () => {
+    const create = vi.fn(() => model("legacy-gemini", "gemini-2.5-pro"));
+    const importPlugin = vi.fn(async () => create);
+    const provider = await buildProviderFromSettings(
+      { importPlugin } as never,
+      settingsFor({
+        id: "legacy-gemini",
+        name: "Legacy compatible",
+        kind: "openai",
+        apiKey: "secret",
+        baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
+        enabled: true,
+        models: [{ id: "gemini-2.5-pro", source: "manual" }],
+      }),
+      { systemLocale: "en-US" },
+    );
+    expect(importPlugin).toHaveBeenCalledWith("provider-openai");
+    if (!("model" in provider)) throw new Error("expected a staged model provider");
+    expect(provider.model).toEqual(model("legacy-gemini", "gemini-2.5-pro"));
+  });
 });
 
 describe("wireReasoningEffort", () => {
@@ -410,6 +541,104 @@ maybeDescribeStaging("staged model provider resolution", () => {
       } finally {
         rmSync(workspace, { recursive: true, force: true });
       }
+    }
+  });
+
+  it("uses the host system locale for the staged mock greeting", async () => {
+    const workspace = mkdtempSync(path.join(tmpdir(), "ic-staged-mock-greeting-"));
+    const composition = createSessionComposition({
+      resolvePaths: stagingBootPaths,
+      getWorkspaceRoot: () => undefined,
+      getUserPluginRoot: () => path.join(workspace, "missing-user-plugins"),
+      enableHmrWatcher: false,
+      getSystemLocale: () => "en-US",
+      log: () => {},
+    });
+    try {
+      const plugins = await composition.composePlugins(workspace, undefined, mockSettings(""));
+      const providerPlugin = plugins.find((plugin) => plugin.name === "provider");
+      expect(providerPlugin, '条目 "provider" 未装配').toBeTruthy();
+      const providers: Provider[] = [];
+      if (providerPlugin && "apply" in providerPlugin) {
+        await providerPlugin.apply({
+          providers: { register: (provider: Provider) => providers.push(provider) },
+        } as never);
+      }
+      expect(providers).toHaveLength(1);
+      expect(await providerChatText(providers[0]!)).toBe(EXPECTED_MOCK_GREETING_EN);
+    } finally {
+      try {
+        await composition.disposePluginBoot();
+      } finally {
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("falls back to Chinese in the staged composition when the host provides no system locale", async () => {
+    const workspace = mkdtempSync(path.join(tmpdir(), "ic-staged-mock-greeting-fallback-"));
+    const composition = createSessionComposition({
+      resolvePaths: stagingBootPaths,
+      getWorkspaceRoot: () => undefined,
+      getUserPluginRoot: () => path.join(workspace, "missing-user-plugins"),
+      enableHmrWatcher: false,
+      log: () => {},
+    });
+    try {
+      const plugins = await composition.composePlugins(workspace, undefined, mockSettings(""));
+      const providerPlugin = plugins.find((plugin) => plugin.name === "provider");
+      expect(providerPlugin, '条目 "provider" 未装配').toBeTruthy();
+      const providers: Provider[] = [];
+      if (providerPlugin && "apply" in providerPlugin) {
+        await providerPlugin.apply({
+          providers: { register: (provider: Provider) => providers.push(provider) },
+        } as never);
+      }
+      expect(providers).toHaveLength(1);
+      expect(await providerChatText(providers[0]!)).toBe(EXPECTED_MOCK_GREETING_ZH);
+    } finally {
+      try {
+        await composition.disposePluginBoot();
+      } finally {
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("keeps a keyed real profile staged even when a system locale is provided", async () => {
+    const composition = createSessionComposition({
+      resolvePaths: () => paths,
+      getWorkspaceRoot: () => undefined,
+      enableHmrWatcher: false,
+      getSystemLocale: () => "en-US",
+      log: () => {},
+    });
+    try {
+      const provider = await buildProviderFromSettings(
+        await composition.ensureBoot(),
+        settingsFor({
+          id: "legacy-gemini",
+          name: "Legacy compatible",
+          kind: "openai",
+          apiKey: "secret",
+          baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
+          enabled: true,
+          models: [{ id: "gemini-2.5-pro", source: "manual" }],
+        }),
+        { systemLocale: "en-US" },
+      );
+      if (!("model" in provider)) throw new Error("expected a staged model provider");
+      expect(provider.model).toMatchObject({
+        providerId: "legacy-gemini",
+        modelId: "gemini-2.5-pro",
+      });
+      await expect(async () => {
+        for await (const _ of provider.chat({ system: "", messages: [], tools: [] })) {
+          break;
+        }
+      }).rejects.toThrow("Model execution is unavailable");
+    } finally {
+      await composition.disposePluginBoot();
     }
   });
 

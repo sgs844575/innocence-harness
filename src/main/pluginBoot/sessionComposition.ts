@@ -52,7 +52,7 @@ import type { McpAuthorizationOutcome } from "../accountAuth";
 import {
   DEFAULT_SETTINGS,
   DEFAULT_ROUTE_ID,
-  MOCK_GREETING,
+  selectMockGreeting,
   resolveActive,
   type HarnessPlugin,
   type HarnessSettings,
@@ -92,6 +92,8 @@ export interface SessionCompositionOptions {
   resolvePaths(): { kernelPath: string; builtinRoot: string };
   /** Default workspace root recorded on the boot root (diagnostics anchor). */
   getWorkspaceRoot(): string | undefined;
+  /** Host-provided system locale, used when the UI locale follows the system. */
+  getSystemLocale?: () => string;
   /** Severity sink for skipped-plugin notices, resolver warnings and boot
    * disposal failures (the host logger). */
   log(level: "info" | "warn" | "error", msg: string, data?: unknown): void;
@@ -459,14 +461,21 @@ export async function resolveStagedProvider(
 export async function buildProviderFromSettings(
   boot: Pick<PluginBoot, "importPlugin">,
   settings: HarnessSettings,
+  options?: { systemLocale?: string },
 ): Promise<ModelBackedProvider | Provider> {
   const active = resolveActive(settings);
+  const mockProvider = () =>
+    createMockProvider({
+      id: "mock",
+      turns: [],
+      exhaustedText: selectMockGreeting(settings.locale ?? "", options?.systemLocale),
+    });
   if (active.kind === "mock") {
-    return createMockProvider({ id: "mock", turns: [], exhaustedText: MOCK_GREETING });
+    return mockProvider();
   }
   const profile = settings.profiles.find((candidate) => candidate.id === settings.activeProfileId);
   if (!profile) {
-    return createMockProvider({ id: "mock", turns: [], exhaustedText: MOCK_GREETING });
+    return mockProvider();
   }
   return resolveStagedProvider(boot, {
     id: profile.id,
@@ -1203,7 +1212,11 @@ export function createSessionComposition(
       }
       // Provider assembly per session remains a host concern outside the builtin
       // manifest; it is still mounted through the native/session chokepoint.
-      plugins.push(createProviderPlugin(await buildProviderFromSettings(boot, settings ?? DEFAULT_SETTINGS)));
+      plugins.push(createProviderPlugin(await buildProviderFromSettings(
+        boot,
+        settings ?? DEFAULT_SETTINGS,
+        { systemLocale: options.getSystemLocale?.() },
+      )));
       return plugins;
     },
     async agentModes(): Promise<AgentModeInfo[]> {
