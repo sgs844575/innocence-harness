@@ -87,16 +87,49 @@ describe("builtin skills", () => {
     expect(ctx.skills.all().map((s) => s.name)).toHaveLength(18);
   });
 
-  it("init targets AGENT.md, prefers editing existing candidates, and mentions auto-injection", () => {
+  it("init targets AGENTS.md by default and pins legacy-safe update rules", () => {
     const skill = builtinSkills.find((s) => s.name === "init");
     expect(skill).toBeDefined();
-    expect(skill!.body).toMatch(/AGENT\.md/);
-    // 已有文件优先原地更新而非整体重写。
-    expect(skill!.body).toMatch(/update it in place/);
-    // 候选文件检查顺序。
-    expect(skill!.body).toMatch(/AGENT\.md, agent\.md, AGENTS\.md, agents\.md/);
-    // 写完提醒：新会话将自动加载该文件。
-    expect(skill!.body).toMatch(/automatically/);
+    const body = skill!.body;
+
+    // P1：默认目标与当前默认文件名。
+    expect(body).toMatch(/Instruction file:\s*AGENTS\.md at the workspace root/i);
+    expect(body).toMatch(/AGENTS\.md[^\n]*current default file name/i);
+    // P2：候选序、首个非空与每目录一个文件。
+    expect(body).toMatch(/AGENTS\.md,\s*agents\.md,\s*AGENT\.md,\s*agent\.md/);
+    expect(body).toMatch(/first non-empty/i);
+    expect(body).toMatch(/one file per directory/i);
+    // P3：已有文件先读，并用 Edit 原地更新而非整体替换。
+    expect(body).toMatch(/read it first/i);
+    expect(body).toMatch(/update it in place with the Edit tool/i);
+    expect(body).toMatch(/instead of replacing it wholesale/i);
+    // P4：仅旧名单数文件时原地更新，不创建第二份，改名须明确确认。
+    expect(body).toMatch(/legacy singular name/i);
+    expect(body).toMatch(/AGENT\.md or agent\.md/i);
+    expect(body).toMatch(/no plural-named file exists/i);
+    expect(body).toMatch(/keep updating that file/i);
+    expect(body).toMatch(/do not create a second instruction file/i);
+    expect(body).toMatch(/offer to rename it to AGENTS\.md/i);
+    expect(body).toMatch(/rename only after the user explicitly confirms/i);
+    // P5：多候选并存时更新加载序第一个，并提及其他候选。
+    expect(body).toMatch(/several candidates exist/i);
+    expect(body).toMatch(/update the first one in the load order/i);
+    expect(body).toMatch(/mention the others/i);
+    // P6：未经明确确认，不重命名、移动或删除已有指令文件。
+    expect(body).toMatch(/never rename, move, or delete an existing instruction file without the user's explicit confirmation/i);
+    // P7：结果段说明小节、路径、旧名兼容与自动加载。
+    expect(body).toMatch(/summarize the sections you wrote/i);
+    expect(body).toMatch(/mention the file path/i);
+    expect(body).toMatch(/still works and new sessions keep loading it/i);
+    expect(body).toMatch(/AGENTS\.md is the current default file name/i);
+    expect(body).toMatch(/you can rename it on request/i);
+    expect(body).toMatch(/new sessions in this workspace load the file automatically/i);
+  });
+
+  it("init description names AGENTS.md as the workspace instruction target", () => {
+    const skill = builtinSkills.find((s) => s.name === "init");
+    expect(skill).toBeDefined();
+    expect(skill!.description).toMatch(/workspace instruction file AGENTS\.md/i);
   });
 
   it("is English and free of banned tokens", () => {

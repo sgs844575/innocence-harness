@@ -118,7 +118,7 @@ const BUILTIN_DESCRIPTORS = [
   { id: "computer", dependencies: [] },
   { id: "builtin-skills", dependencies: [] },
   { id: "reminders", dependencies: [] },
-  // instructions 为工作区指令注入插件（AGENT.md 注入新会话首条消息）：
+  // instructions 为工作区指令注入插件（默认 AGENTS.md，兼容旧 AGENT.md，注入新会话首条消息）：
   // 默认导出是工厂（同 creation/reminders 形态），由宿主 factoryPlugin 装配
   // 并传入会话工作区根与延续会话信号。
   { id: "instructions", dependencies: [] },

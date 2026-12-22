@@ -2,8 +2,8 @@
 // FIRST user turn of every NEW session — an environment header (current
 // time, time zone, operating system, and the command shell the Bash tool
 // actually uses, resolved from the terminalShell setting) FIRST, then the
-// workspace instruction file (AGENT.md; case variants and the plural
-// AGENTS.md convention are accepted) — the system prompt is never touched
+// workspace instruction file (AGENTS.md by default; legacy AGENT.md and case
+// variants remain accepted) — the system prompt is never touched
 // (caching discipline). Factory form (same staged shape as the reminders
 // plugin) so the host session composition supplies the workspace root, the
 // continuation signal, and the command-shell template. Continuation
@@ -17,15 +17,22 @@ import type { Context } from "@innocenceharness/kernel";
 import type { Message, MessageProcessorContext } from "@innocenceharness/harness-session";
 
 /**
- * Candidate file names at the workspace root, first match wins: the singular
- * AGENT.md form is canonical (what the /init skill writes); the plural
- * AGENTS.md convention is accepted read-only so workspaces that already use
- * it still get injection.
+ * Candidate file names at the workspace root, first match wins: the plural
+ * AGENTS.md forms are the current defaults; singular legacy names remain
+ * accepted for read compatibility.
  */
-export const INSTRUCTION_FILE_CANDIDATES = ["AGENT.md", "agent.md", "AGENTS.md", "agents.md"] as const;
+export const INSTRUCTION_FILE_CANDIDATES = ["AGENTS.md", "agents.md", "AGENT.md", "agent.md"] as const;
 
 /** Injection budget (bytes): oversized files truncate with a visible note. */
 export const INSTRUCTION_MAX_BYTES = 100 * 1024;
+
+export interface InstructionFile {
+  /** Actual loaded file name. */
+  fileName: string;
+  content: string;
+  /** Other non-empty candidate files in candidate order, excluding realpath aliases. */
+  ignored: readonly string[];
+}
 
 /** The command shell template the Bash tool executes commands through
  *  (host-resolved from the terminalShell setting; same shape tools-shell
@@ -162,22 +169,45 @@ export function capInstructionContent(content: string, maxBytes: number = INSTRU
   while (Buffer.byteLength(clipped, "utf8") > maxBytes) {
     clipped = clipped.slice(0, Math.floor(clipped.length * 0.9));
   }
+  if (/[\uD800-\uDBFF]$/.test(clipped)) clipped = clipped.slice(0, -1);
   return `${clipped}\n\n[Truncated: this file exceeds the ${maxBytes}-byte injection budget; read the rest with the Read tool when needed.]`;
 }
 
+/** Reads a regular candidate file only when its UTF-8 content is non-empty. */
+async function readNonEmptyCandidate(file: string): Promise<string | null> {
+  const stat = await fs.stat(file).catch(() => null);
+  if (!stat?.isFile()) return null;
+  const raw = await fs.readFile(file, "utf8").catch(() => null);
+  return raw === null || raw.trim() === "" ? null : raw;
+}
+
 /**
- * Reads the first existing non-empty instruction file under root. Read
+ * Reads the first existing non-empty instruction file under root and records
+ * other non-empty candidates for the optional coexistence notice. Read
  * failures and missing files yield null (best-effort: a missing instruction
  * file simply means nothing to inject).
  */
-export async function readInstructionFile(root: string): Promise<{ fileName: string; content: string } | null> {
+export async function readInstructionFile(root: string): Promise<InstructionFile | null> {
   for (const name of INSTRUCTION_FILE_CANDIDATES) {
     const file = path.join(root, name);
-    const stat = await fs.stat(file).catch(() => null);
-    if (!stat?.isFile()) continue;
-    const raw = await fs.readFile(file, "utf8").catch(() => null);
-    if (raw === null || raw.trim() === "") continue;
-    return { fileName: name, content: raw };
+    const raw = await readNonEmptyCandidate(file);
+    if (raw === null) continue;
+
+    const loadedRealPath = await fs.realpath(file).catch(() => null);
+    const ignored: string[] = [];
+    if (loadedRealPath) {
+      const seenRealPaths = new Set([loadedRealPath]);
+      for (const other of INSTRUCTION_FILE_CANDIDATES) {
+        if (other === name) continue;
+        const otherFile = path.join(root, other);
+        if (await readNonEmptyCandidate(otherFile) === null) continue;
+        const otherRealPath = await fs.realpath(otherFile).catch(() => null);
+        if (!otherRealPath || seenRealPaths.has(otherRealPath)) continue;
+        seenRealPaths.add(otherRealPath);
+        ignored.push(other);
+      }
+    }
+    return { fileName: name, content: raw, ignored };
   }
   return null;
 }
@@ -218,6 +248,14 @@ export function createInstructionsPlugin(options: InstructionsPluginOptions): In
             type: "text",
             text: buildInstructionEnvelope(file.fileName, capInstructionContent(file.content)),
           });
+          if (file.ignored.length > 0) {
+            message.parts.push({
+              type: "text",
+              text: file.ignored.map((other) =>
+                `Note: ${other} also exists at the workspace root but is not loaded; only ${file.fileName} is used as workspace instructions. Do not read or follow the other file unless the user asks.`,
+              ).join("\n"),
+            });
+          }
           return message;
         },
       });

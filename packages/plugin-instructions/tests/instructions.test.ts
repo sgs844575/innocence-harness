@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { MessageProcessor } from "@innocenceharness/harness-session";
 import {
   INSTRUCTION_FILE_CANDIDATES,
+  INSTRUCTION_MAX_BYTES,
   buildEnvironmentEnvelope,
   buildInstructionEnvelope,
   capInstructionContent,
@@ -35,6 +36,8 @@ function makeContext(sessionId = "s") {
   } as never;
 }
 const partsOf = (m: { parts: Array<{ type: string; text?: string }> }) => m.parts.map((p) => (p as { text: string }).text);
+const coexistenceNote = (other: string, loaded: string) =>
+  `Note: ${other} also exists at the workspace root but is not loaded; only ${loaded} is used as workspace instructions. Do not read or follow the other file unless the user asks.`;
 
 function processorsOf(
   root: () => string | undefined,
@@ -55,13 +58,92 @@ function processorsOf(
 }
 
 describe("instruction file resolution", () => {
-  it("prefers AGENT.md over the case and plural variants", async () => {
+  it("prefers AGENTS.md over the legacy singular variant", async () => {
+    const root = await tmpRoot();
+    await fs.writeFile(path.join(root, "AGENTS.md"), "plural", "utf8");
+    await fs.writeFile(path.join(root, "AGENT.md"), "canonical", "utf8");
+    expect(await readInstructionFile(root)).toEqual({
+      fileName: "AGENTS.md",
+      content: "plural",
+      ignored: ["AGENT.md"],
+    });
+  });
+
+  it("does not report a case alias of the loaded file as ignored", async () => {
+    const root = await tmpRoot();
+    await fs.writeFile(path.join(root, "AGENTS.md"), "plural", "utf8");
+    // 大小写不敏感文件系统上 agents.md 与 AGENTS.md 的 realpath 相同。
+    expect(await readInstructionFile(root)).toEqual({
+      fileName: "AGENTS.md",
+      content: "plural",
+      ignored: [],
+    });
+  });
+
+  it.skipIf(process.platform === "win32")("reports other non-empty candidates in load order", async () => {
     const root = await tmpRoot();
     await fs.writeFile(path.join(root, "agents.md"), "plural-lower", "utf8");
     await fs.writeFile(path.join(root, "AGENTS.md"), "plural", "utf8");
     await fs.writeFile(path.join(root, "agent.md"), "singular-lower", "utf8");
     await fs.writeFile(path.join(root, "AGENT.md"), "canonical", "utf8");
-    expect(await readInstructionFile(root)).toEqual({ fileName: "AGENT.md", content: "canonical" });
+    expect(await readInstructionFile(root)).toEqual({
+      fileName: "AGENTS.md",
+      content: "plural",
+      ignored: ["agents.md", "AGENT.md", "agent.md"],
+    });
+
+    const [processor] = processorsOf(() => root);
+    const parts = partsOf(await processor.process(makeMessage("hi"), makeContext()));
+    const noteLines = parts.flatMap((part) => part.split("\n").filter((line) => line.startsWith("Note:")));
+    expect(noteLines).toEqual([
+      coexistenceNote("agents.md", "AGENTS.md"),
+      coexistenceNote("AGENT.md", "AGENTS.md"),
+      coexistenceNote("agent.md", "AGENTS.md"),
+    ]);
+  });
+
+  it("does not report an empty other candidate as ignored", async () => {
+    const root = await tmpRoot();
+    await fs.writeFile(path.join(root, "AGENTS.md"), "plural", "utf8");
+    await fs.writeFile(path.join(root, "AGENT.md"), "   \n", "utf8");
+    expect(await readInstructionFile(root)).toEqual({
+      fileName: "AGENTS.md",
+      content: "plural",
+      ignored: [],
+    });
+  });
+
+  it("does not report a same-name directory as ignored", async () => {
+    const root = await tmpRoot();
+    await fs.writeFile(path.join(root, "AGENTS.md"), "plural", "utf8");
+    await fs.mkdir(path.join(root, "AGENT.md"));
+    expect(await readInstructionFile(root)).toEqual({
+      fileName: "AGENTS.md",
+      content: "plural",
+      ignored: [],
+    });
+  });
+
+  it("falls back past an empty candidate to the next non-empty file", async () => {
+    const root = await tmpRoot();
+    await fs.writeFile(path.join(root, "AGENTS.md"), "", "utf8");
+    await fs.writeFile(path.join(root, "AGENT.md"), "legacy", "utf8");
+    expect(await readInstructionFile(root)).toEqual({
+      fileName: "AGENT.md",
+      content: "legacy",
+      ignored: [],
+    });
+  });
+
+  it("falls back past a directory candidate to the next non-empty file", async () => {
+    const root = await tmpRoot();
+    await fs.mkdir(path.join(root, "AGENTS.md"));
+    await fs.writeFile(path.join(root, "AGENT.md"), "legacy", "utf8");
+    expect(await readInstructionFile(root)).toEqual({
+      fileName: "AGENT.md",
+      content: "legacy",
+      ignored: [],
+    });
   });
 
   it("missing or empty files yield null", async () => {
@@ -71,8 +153,60 @@ describe("instruction file resolution", () => {
     expect(await readInstructionFile(root)).toBeNull();
   });
 
-  it("candidate order is singular-first", () => {
-    expect([...INSTRUCTION_FILE_CANDIDATES]).toEqual(["AGENT.md", "agent.md", "AGENTS.md", "agents.md"]);
+  it("candidate order is plural-first", () => {
+    expect([...INSTRUCTION_FILE_CANDIDATES]).toEqual(["AGENTS.md", "agents.md", "AGENT.md", "agent.md"]);
+  });
+
+  it("loads a lone lowercase plural agents.md (case-insensitive FS resolves it to the first candidate)", async () => {
+    const root = await tmpRoot();
+    await fs.writeFile(path.join(root, "agents.md"), "lower plural", "utf8");
+    // win32 大小写不敏感：AGENTS.md 候选 stat 命中同一文件，故报告名为候选名。
+    const expectedName = process.platform === "win32" ? "AGENTS.md" : "agents.md";
+    expect(await readInstructionFile(root)).toEqual({
+      fileName: expectedName,
+      content: "lower plural",
+      ignored: [],
+    });
+    const [processor] = processorsOf(() => root);
+    const parts = partsOf(await processor.process(makeMessage("hi"), makeContext()));
+    expect(parts[2]).toContain(`Workspace instructions loaded from ${expectedName}`);
+    expect(parts[2]).toContain("lower plural");
+  });
+
+  it("loads lowercase plural agents.md alongside a distinct legacy AGENT.md", async () => {
+    const root = await tmpRoot();
+    await fs.writeFile(path.join(root, "agents.md"), "lower plural", "utf8");
+    await fs.writeFile(path.join(root, "AGENT.md"), "legacy", "utf8");
+    const expectedName = process.platform === "win32" ? "AGENTS.md" : "agents.md";
+    expect(await readInstructionFile(root)).toEqual({
+      fileName: expectedName,
+      content: "lower plural",
+      ignored: ["AGENT.md"],
+    });
+    const [processor] = processorsOf(() => root);
+    const parts = partsOf(await processor.process(makeMessage("hi"), makeContext()));
+    const noteLines = parts.flatMap((part) => part.split("\n").filter((line) => line.startsWith("Note:")));
+    expect(noteLines).toEqual([coexistenceNote("AGENT.md", expectedName)]);
+  });
+
+  it("loads AGENTS.md alongside a distinct lowercase singular agent.md", async () => {
+    const root = await tmpRoot();
+    await fs.writeFile(path.join(root, "AGENTS.md"), "plural", "utf8");
+    await fs.writeFile(path.join(root, "agent.md"), "lower legacy", "utf8");
+    // ignored 收录的是候选名：win32 上 AGENT.md 候选先于 agent.md 命中同一文件，
+    // 故报告 AGENT.md（大小写不敏感文件系统上二者同文件）；POSIX 上即 agent.md。
+    const expectedOther = process.platform === "win32" ? "AGENT.md" : "agent.md";
+    expect(await readInstructionFile(root)).toEqual({
+      fileName: "AGENTS.md",
+      content: "plural",
+      ignored: [expectedOther],
+    });
+    const [processor] = processorsOf(() => root);
+    const parts = partsOf(await processor.process(makeMessage("hi"), makeContext()));
+    expect(parts[2]).toContain("plural");
+    expect(parts[2]).not.toContain("lower legacy");
+    const noteLines = parts.flatMap((part) => part.split("\n").filter((line) => line.startsWith("Note:")));
+    expect(noteLines).toEqual([coexistenceNote(expectedOther, "AGENTS.md")]);
   });
 });
 
@@ -112,11 +246,33 @@ describe("environment envelope", () => {
 
 describe("envelope and cap", () => {
   it("wraps content in the shared reminder envelope shape", () => {
-    const envelope = buildInstructionEnvelope("AGENT.md", "RULES");
+    const envelope = buildInstructionEnvelope("AGENTS.md", "RULES");
     expect(envelope.startsWith("<system-reminder>\n")).toBe(true);
     expect(envelope.endsWith("\n</system-reminder>")).toBe(true);
-    expect(envelope).toContain("Workspace instructions loaded from AGENT.md");
+    expect(envelope).toContain("Workspace instructions loaded from AGENTS.md");
     expect(envelope).toContain("RULES");
+  });
+
+  it("does not truncate content exactly at the byte budget", () => {
+    const exact = "x".repeat(INSTRUCTION_MAX_BYTES);
+    const capped = capInstructionContent(exact);
+    expect(capped).toBe(exact);
+    expect(capped).not.toContain("[Truncated");
+  });
+
+  it("truncates content one byte over the budget with a visible note", () => {
+    const capped = capInstructionContent("x".repeat(INSTRUCTION_MAX_BYTES + 1));
+    expect(capped).toContain("[Truncated:");
+    expect(Buffer.byteLength(capped, "utf8")).toBeLessThanOrEqual(INSTRUCTION_MAX_BYTES + 200);
+  });
+
+  it("does not leave an isolated high surrogate at a multibyte cut", () => {
+    // 四字节表情占两个 UTF-16 码元；现有 90% 循环会切在代理对中间。
+    const content = "😀".repeat(INSTRUCTION_MAX_BYTES / 4 + 1);
+    const capped = capInstructionContent(content);
+    expect(capped).toContain("[Truncated:");
+    const body = capped.split("\n\n[Truncated:")[0]!;
+    expect(body).not.toMatch(/[\uD800-\uDBFF]$/);
   });
 
   it("truncates oversized content with a visible note", () => {
@@ -154,6 +310,32 @@ describe("instructions processor", () => {
     expect(partsOf(second)).toEqual(["继续"]);
   });
 
+  it.each(["AGENT.md", "agent.md"])("still injects a lone legacy %s without a coexistence note", async (fileName) => {
+    const root = await tmpRoot();
+    await fs.writeFile(path.join(root, fileName), "legacy rules", "utf8");
+    const [processor] = processorsOf(() => root);
+
+    const parts = partsOf(await processor.process(makeMessage("hi"), makeContext()));
+    expect(parts[2]).toContain("legacy rules");
+    expect(parts[2]).toMatch(/Workspace instructions loaded from (?:AGENT|agent)\.md/);
+    expect(parts.flatMap((part) => part.split("\n").filter((line) => line.startsWith("Note:")))).toEqual([]);
+  });
+
+  it("adds a standalone coexistence note after the loaded plural envelope", async () => {
+    const root = await tmpRoot();
+    await fs.writeFile(path.join(root, "AGENTS.md"), "plural rules", "utf8");
+    await fs.writeFile(path.join(root, "AGENT.md"), "legacy rules", "utf8");
+    const [processor] = processorsOf(() => root);
+
+    const parts = partsOf(await processor.process(makeMessage("hi"), makeContext()));
+    expect(parts[2]).toContain("Workspace instructions loaded from AGENTS.md");
+    expect(parts[2]).toContain("plural rules");
+    expect(parts[2]).not.toContain("legacy rules");
+    expect(parts[2]).not.toContain("Note:");
+    const noteLines = parts.flatMap((part) => part.split("\n").filter((line) => line.startsWith("Note:")));
+    expect(noteLines).toEqual([coexistenceNote("AGENT.md", "AGENTS.md")]);
+  });
+
   it("injects the environment envelope even without a workspace root or instruction file", async () => {
     const [noRoot] = processorsOf(() => undefined);
     const parts = partsOf(await noRoot.process(makeMessage("hi"), makeContext()));
@@ -161,12 +343,14 @@ describe("instructions processor", () => {
     expect(parts[0]).toBe("hi");
     expect(parts[1]).toContain("Session environment");
     expect(parts[1]).not.toContain("Workspace instructions loaded");
+    expect(parts.join("\n")).not.toContain("Note:");
 
     const empty = await tmpRoot();
     const [noFile] = processorsOf(() => empty);
     const parts2 = partsOf(await noFile.process(makeMessage("hi"), makeContext()));
     expect(parts2).toHaveLength(2);
     expect(parts2[1]).toContain("Session environment");
+    expect(parts2.join("\n")).not.toContain("Note:");
   });
 
   it("skips continuation sessions entirely (stored first turn already carries the envelopes)", async () => {
@@ -175,6 +359,16 @@ describe("instructions processor", () => {
     const [processor] = processorsOf(() => root, () => true);
     const message = await processor.process(makeMessage("继续"), makeContext());
     expect(partsOf(message)).toEqual(["继续"]);
+  });
+
+  it("continuation in a coexistence workspace injects neither envelope nor note", async () => {
+    const root = await tmpRoot();
+    await fs.writeFile(path.join(root, "AGENTS.md"), "plural", "utf8");
+    await fs.writeFile(path.join(root, "AGENT.md"), "legacy", "utf8");
+    const [processor] = processorsOf(() => root, () => true);
+    const message = await processor.process(makeMessage("继续"), makeContext());
+    expect(partsOf(message)).toEqual(["继续"]);
+    expect(partsOf(message).join("\n")).not.toContain("Note:");
   });
 
   it("consumes the attempt even when skipped (a later file waits for the next session)", async () => {

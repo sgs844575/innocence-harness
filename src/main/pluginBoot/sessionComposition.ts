@@ -795,9 +795,10 @@ async function builtinLoaderEntryFor(
     }));
   } else if (!entry.disabled && id === "instructions") {
     // Same factory shape as reminders: the staged default export is the
-    // workspace-instructions factory (environment header + AGENT.md
-    // injection into the first turn of new sessions). The workspace root is
-    // this composition's session root; the continuation getter reuses the
+    // workspace-instructions factory (environment header + AGENTS.md by
+    // default, legacy AGENT.md accepted, injection into the first turn of new
+    // sessions). The workspace root is this composition's session root; the
+    // continuation getter reuses the
     // reminders state (continuation only on the main route, where the
     // runtime re-seeds stored transcripts — those already carry the
     // envelopes in their stored first turn). The command shell comes from

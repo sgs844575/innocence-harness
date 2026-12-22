@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { ProviderModel } from "@innocenceharness/harness-providers";
+import type { MessageProcessor } from "@innocenceharness/harness-session";
 import { DEFAULT_SETTINGS, mergeSettings, WORKTREE_ISOLATION_FRAGMENT, type HarnessSettings } from "@innocenceharness/harness-electron";
 import { buildProviderFromSettings, capabilityNotesPlugin, collectCapabilityNotes, createSessionComposition, fsFactoryConfigFor, projectAgentModes, projectSkillCatalog, resolveStagedProvider, shellFactoryConfigFor, wireReasoningEffort, workbenchFocusPlugin, worktreeIsolationPlugin } from "./sessionComposition";
 import { resolveCommandShell } from "@innocenceharness/terminal-pty";
@@ -269,6 +270,144 @@ maybeDescribeStaging("staged model provider resolution", () => {
       }).rejects.toThrow("Model execution is unavailable");
     } finally {
       await composition.disposePluginBoot();
+    }
+  });
+
+  async function stagedInstructionParts(files: Record<string, string>): Promise<string[]> {
+    const workspace = mkdtempSync(path.join(tmpdir(), "ic-staged-instructions-"));
+    const composition = createSessionComposition({
+      resolvePaths: stagingBootPaths,
+      getWorkspaceRoot: () => undefined,
+      // 密闭性：用户插件根恒不存在，扫描结果不受开发机目录影响。
+      getUserPluginRoot: () => path.join(workspace, "missing-user-plugins"),
+      enableHmrWatcher: false,
+      log: () => {},
+    });
+    try {
+      for (const [name, content] of Object.entries(files)) {
+        writeFileSync(path.join(workspace, name), content, "utf8");
+      }
+      const plugins = await composition.composePlugins(workspace);
+      const entry = plugins.find((plugin) => plugin.name === "instructions");
+      expect(entry, '条目 "instructions" 未装配').toBeTruthy();
+      const factory = entry && "plugin" in entry ? entry.plugin : undefined;
+      expect(factory?.name).toBe("factory:instructions");
+
+      const processors: MessageProcessor[] = [];
+      await factory?.apply({
+        session: { registerProcessor: (processor: MessageProcessor) => processors.push(processor) },
+      } as never);
+      expect(processors).toHaveLength(1);
+      expect(processors[0]).toMatchObject({ name: "instructions", order: 800 });
+
+      const message = { role: "user" as const, parts: [{ type: "text" as const, text: "go" }] };
+      await processors[0]!.process(message as never, {
+        provider: { id: "probe" },
+        signal: new AbortController().signal,
+        scope: { sessionId: "s" },
+      } as never);
+      return message.parts.map((part) => part.text);
+    } finally {
+      try {
+        await composition.disposePluginBoot();
+      } finally {
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    }
+  }
+
+  it("staged instructions loads AGENTS.md and reports legacy coexistence", async () => {
+    const parts = await stagedInstructionParts({
+      "AGENTS.md": "plural staged rules",
+      "AGENT.md": "legacy staged rules",
+    });
+    const envelope = parts.find((part) => part.includes("Workspace instructions loaded from"));
+    expect(envelope).toContain("Workspace instructions loaded from AGENTS.md");
+    expect(envelope).toContain("plural staged rules");
+    expect(envelope).not.toContain("legacy staged rules");
+    const noteLines = parts.flatMap((part) => part.split("\n").filter((line) => line.startsWith("Note:")));
+    expect(noteLines).toEqual([
+      "Note: AGENT.md also exists at the workspace root but is not loaded; only AGENTS.md is used as workspace instructions. Do not read or follow the other file unless the user asks.",
+    ]);
+  });
+
+  it("staged instructions still loads a lone AGENT.md without a coexistence note", async () => {
+    const parts = await stagedInstructionParts({ "AGENT.md": "legacy staged rules" });
+    const envelope = parts.find((part) => part.includes("Workspace instructions loaded from"));
+    expect(envelope).toContain("Workspace instructions loaded from AGENT.md");
+    expect(envelope).toContain("legacy staged rules");
+    expect(parts.flatMap((part) => part.split("\n").filter((line) => line.startsWith("Note:")))).toEqual([]);
+  });
+
+  it("staged instructions injects nothing without an instruction file", async () => {
+    const parts = await stagedInstructionParts({});
+    expect(parts[0]).toBe("go");
+    expect(parts.join("\n")).not.toContain("Workspace instructions loaded from");
+    expect(parts.join("\n")).not.toContain("Note:");
+  });
+
+  it("staged instructions is not assembled when the user toggle disables it", async () => {
+    const workspace = mkdtempSync(path.join(tmpdir(), "ic-staged-instructions-off-"));
+    const composition = createSessionComposition({
+      resolvePaths: stagingBootPaths,
+      getWorkspaceRoot: () => undefined,
+      getUserPluginRoot: () => path.join(workspace, "missing-user-plugins"),
+      enableHmrWatcher: false,
+      log: () => {},
+    });
+    try {
+      writeFileSync(path.join(workspace, "AGENTS.md"), "plural staged rules", "utf8");
+      const plugins = await composition.composePlugins(workspace, { instructions: false });
+      expect(plugins.find((plugin) => plugin.name === "instructions")).toBeUndefined();
+    } finally {
+      try {
+        await composition.disposePluginBoot();
+      } finally {
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("staged instructions skips continuation sessions even with coexistence", async () => {
+    const workspace = mkdtempSync(path.join(tmpdir(), "ic-staged-instructions-cont-"));
+    const composition = createSessionComposition({
+      resolvePaths: stagingBootPaths,
+      getWorkspaceRoot: () => undefined,
+      getUserPluginRoot: () => path.join(workspace, "missing-user-plugins"),
+      enableHmrWatcher: false,
+      isContinuationSession: () => true,
+      log: () => {},
+    });
+    try {
+      writeFileSync(path.join(workspace, "AGENTS.md"), "plural staged rules", "utf8");
+      writeFileSync(path.join(workspace, "AGENT.md"), "legacy staged rules", "utf8");
+      const plugins = await composition.composePlugins(workspace, undefined, undefined, {
+        sessionId: "s-cont",
+        routeId: "main",
+      });
+      const entry = plugins.find((plugin) => plugin.name === "instructions");
+      const factory = entry && "plugin" in entry ? entry.plugin : undefined;
+      const processors: MessageProcessor[] = [];
+      await factory?.apply({
+        session: { registerProcessor: (processor: MessageProcessor) => processors.push(processor) },
+      } as never);
+      expect(processors).toHaveLength(1);
+      const message = { role: "user" as const, parts: [{ type: "text" as const, text: "go" }] };
+      await processors[0]!.process(message as never, {
+        provider: { id: "probe" },
+        signal: new AbortController().signal,
+        scope: { sessionId: "s-cont" },
+      } as never);
+      const parts = message.parts.map((part) => part.text);
+      expect(parts[0]).toBe("go");
+      expect(parts.join("\n")).not.toContain("Workspace instructions loaded from");
+      expect(parts.join("\n")).not.toContain("Note:");
+    } finally {
+      try {
+        await composition.disposePluginBoot();
+      } finally {
+        rmSync(workspace, { recursive: true, force: true });
+      }
     }
   });
 });
