@@ -7,12 +7,12 @@
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sgs844575/innocence-code.git"
+    "url": "git+https://github.com/sgs844575/innocence-harness.git"
   },
   "bugs": {
-    "url": "https://github.com/sgs844575/innocence-code/issues"
+    "url": "https://github.com/sgs844575/innocence-harness/issues"
   },
-  "homepage": "https://github.com/sgs844575/innocence-code#readme",
+  "homepage": "https://github.com/sgs844575/innocence-harness#readme",
   "main": ".vite/build/main.js",
   "workspaces": [
     "packages/*",

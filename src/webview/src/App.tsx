@@ -49,7 +49,7 @@ import { DEFAULT_CODE_THEME_DARK, DEFAULT_CODE_THEME_LIGHT } from "../../shared/
 
 const APP_NAME = "InnocenceHarness";
 /** 「…」菜单「反馈问题」入口。 */
-const ISSUES_URL = "https://github.com/sgs844575/innocence-code/issues";
+const ISSUES_URL = "https://github.com/sgs844575/innocence-harness/issues";
 
 export function App(): React.JSX.Element {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);

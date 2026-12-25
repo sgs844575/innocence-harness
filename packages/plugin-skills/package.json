@@ -24,7 +24,7 @@
   "author": "逆流无邪",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sgs844575/innocence-code.git",
+    "url": "git+https://github.com/sgs844575/innocence-harness.git",
     "directory": "packages/plugin-skills"
   },
   "devDependencies": {

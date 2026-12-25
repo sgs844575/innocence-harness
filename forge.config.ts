@@ -82,7 +82,7 @@ export const config: ForgeConfig = {
       // The setup exe and the uninstaller icon (iconUrl) use our own icon —
       // Squirrel otherwise falls back to the platform default.
       setupIcon: path.resolve(__dirname, "assets", "icon.ico"),
-      iconUrl: "https://raw.githubusercontent.com/sgs844575/innocence-code/main/assets/icon.ico",
+      iconUrl: "https://raw.githubusercontent.com/sgs844575/innocence-harness/main/assets/icon.ico",
     }),
     new MakerZIP({}, ["win32"]),
   ],
