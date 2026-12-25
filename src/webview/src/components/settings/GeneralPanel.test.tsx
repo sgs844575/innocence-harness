@@ -28,6 +28,12 @@ function openSelect(name: string) {
   fireEvent.click(screen.getByRole("button", { name }));
 }
 
+function optionByValue(value: string): HTMLElement {
+  const option = screen.getAllByRole("button").find((button) => button.getAttribute("title") === value);
+  expect(option, `缺少选项 ${value}`).toBeTruthy();
+  return option!;
+}
+
 describe("GeneralPanel 渲染", () => {
   it("页标题与全部卡片行按 key 渲染", () => {
     renderPanel();
@@ -140,7 +146,7 @@ describe("GeneralPanel 下拉", () => {
     const onPatchSettings = vi.fn();
     renderPanel({ onPatchSettings });
     openSelect("settings.general.language");
-    fireEvent.click(screen.getByRole("button", { name: "English" }));
+    fireEvent.click(optionByValue("en-US"));
     expect(onPatchSettings).toHaveBeenCalledWith({ locale: "en-US" });
   });
 
@@ -223,5 +229,29 @@ describe("GeneralPanel 遥测文案", () => {
     for (const oldText of legacyCopy) {
       expect(container.textContent).not.toContain(oldText);
     }
+  });
+});
+
+describe("GeneralPanel 语言选项字典", () => {
+  it("英文界面的语言选项无意外中文", () => {
+    const tEn = createT("en-US");
+    renderPanel({ t: tEn, settings: { ...settings, locale: "en-US" } });
+    openSelect(tEn("settings.general.language"));
+    // D4：语言自称在英文副本保留中文，单独钉值；其余选项不得含 CJK。
+    expect(optionByValue("zh-CN").textContent).toBe("简体中文");
+    for (const value of ["", "en-US"]) {
+      expect(optionByValue(value).textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    }
+  });
+
+  it("中文界面的语言选项保持原值", () => {
+    const tZh = createT("zh-CN");
+    renderPanel({ t: tZh, settings: { ...settings, locale: "zh-CN" } });
+    openSelect(tZh("settings.general.language"));
+    expect(["", "zh-CN", "en-US"].map((value) => optionByValue(value).textContent)).toEqual([
+      "跟随系统",
+      "简体中文",
+      "English",
+    ]);
   });
 });

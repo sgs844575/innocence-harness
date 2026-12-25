@@ -4,225 +4,140 @@
 
 # InnocenceHarness
 
-[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](./LICENSE)
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
-![Made with Electron](https://img.shields.io/badge/Electron-42-47848F?logo=electron&logoColor=white)
+InnocenceHarness 是一个本地优先、自带密钥、不绑定平台的桌面 AI 编程助手客户端。它把流式会话、工具调用审批、文件与终端操作、技能、子代理和插件放在同一个桌面工作区里。
 
-**InnocenceHarness** 是一个基于自研 Agent Harness 的 AI 编程助手桌面客户端：会话侧边栏、流式聊天、
-工具调用审批卡片、任务工作区（fork / 变更捕获 / 审查 / 应用）与跟随系统主题的界面。
-后端为本项目原创实现的分层内核 + "万物皆插件"架构，支持双协议 Provider 原生接入、文件与终端工具、
-子代理、Skills 与 MCP。全部代码为本项目原创实现。
-
-- 仓库：<https://github.com/sgs844575/innocence-code>
-- 问题反馈：<https://github.com/sgs844575/innocence-code/issues>
+- 仓库：<https://github.com/sgs844575/innocence-harness>
+- 问题反馈：<https://github.com/sgs844575/innocence-harness/issues>
 - 作者：[逆流无邪](https://github.com/sgs844575)
+- 发布记录：<https://github.com/sgs844575/innocence-harness/releases>
+- 许可证：[AGPL-3.0](./LICENSE)
+- 安装包：已发布 `v0.1.0` 与 `v0.1.5`，均只有 Windows x64 安装包；其他平台未验证。
 
-## 特性
+## 主要能力
 
-- **自研 Agent Harness（脊柱架构）**：在内核之上，工具、权限、Provider、会话、技能、系统提示词、
-  子代理与 Agent 循环各自成为可替换的"脊柱服务"包——同步可读的循环、deny 优先的权限判定管线、
-  token 估算与自动压缩；全部包零 Electron 依赖。
-- **万物皆插件**：第一方能力（文件工具、终端、子代理、Skills、MCP、任务捕获）与第三方插件走完全相同的
-  内核注册路径（注册即"可逆效应"，卸载自动回卷）；每个会话路由独享一个内核 scope，
-  会话释放即整体回卷，不影响兄弟路由。
-- **权限体系**：模式（auto / ask / plan）+ 项目级白名单（`.innocence/config.json`）+ 会话授权；
-  写操作强制落在工作区内，路径逃逸直接拒绝；工具参数完整持久化（包括命令、文件正文与凭据字段），
-  供聊天工具行、权限卡、审计与诊断展示。
-- **任务工作流**：为每个任务 fork 隔离的 Git worktree，捕获归属工作区变更，逐 hunk 审查后应用或丢弃——
-  事件溯源状态机 + 跨进程双锁 + 崩溃恢复，全程不触碰你的 Git index。
-- **上下文管理**：超过阈值自动压缩旧轮次（安全边界切分，工具配对不拆散），最近 6 条保原文。
-- **双协议原生 Provider**：OpenAI 兼容端点（含本地推理与网关）与 Anthropic messages 协议，
-  均为流式原生实现；离线开发可用剧本化 Mock Provider。
-- **自研插件内核**：`vendor/kernel` 一族（context / fiber / effects / events / loader）驱动路由作用域
-  与双根插件装载，详见下文[运行时装载](#运行时装载内核与插件)。
+- **会话与工具**：流式显示助手回复、思考与工具调用；需要确认的调用显示审批卡片，可允许一次、会话内允许或拒绝。
+- **模型服务**：在设置页管理供应商与模型，API 格式可选 `chat-completions`、`messages`、`responses`、`native-generative`。
+- **工作区能力**：内置文件读取、写入、编辑、搜索与 Shell 命令工具；能力插件还提供技能、子代理、MCP、待办等功能。
+- **可替换插件**：内核、脊柱服务与能力插件通过 staging 树动态装载；用户插件目录为 `~/.innocence/plugins`。
+- **本地会话存档**：会话以 JSONL 文件保存在本地数据根，索引可由会话文件重建。
 
-## 架构总览
+## 安装与运行
 
-```
-React UI ←→ IPC 契约 ←→ harness-electron 适配层（会话/路由运行时 + AgentSession）
-                                                    ↘ 内核与脊柱（vendor/kernel + 脊柱八包）：循环/权限/工具/技能/子代理
-                                                    ↘ 插件：fs / shell / subagent / skills / mcp / task / todo（磁盘分发装载）
-                                                    ↘ Provider：openai / anthropic / mock
-                                任务系统：task-core（状态机）+ task-git（worktree）+ task-workspace（持久化）
-```
+### 已发布安装包
 
-依赖方向单向：宿主适配层 → 插件 / Provider / 工具 / 运行时 → 内核与脊柱包（`vendor/kernel` + `harness-*` 脊柱）；领域包之间只通过核心协议
-或注入端口通信，全部 `packages/*` 包不依赖 Electron / React / DOM（唯一例外是宿主适配层 `harness-electron`，
-它也不直接 import Electron API，而是经注入的端口工作）。内核、注册脊柱与能力插件随构建分发到
-`resources/{node_modules,plugins}`，宿主运行时动态装载（主 bundle 零 workspace 静态依赖）。
+从 [Releases](https://github.com/sgs844575/innocence-harness/releases) 下载 `InnocenceHarnessSetup.exe`。已核对的两个发布版本 `v0.1.0` 与 `v0.1.5` 都只提供 Windows x64 安装包；其他平台未验证。
 
-### 运行时装载（内核与插件）
+### 源码运行
 
-- `npm run build:plugins` 把内核（vendor 四包）、脊柱八包与全部能力插件预构建到 staging 树
-  （开发：`build/dist/resources/`；打包后：`resources/`，插件不进 asar、磁盘可编辑），
-  并生成插件 `manifest.json`；`start` / `dev` / `package` / `make` 前自动执行。
-- 宿主不静态打包内核与脊柱：运行时从 staging 树动态 import（vite 主构建零 workspace 别名），
-  保证 boot root、路由 scope 与磁盘插件共享同一组模块实例。
-- 每个聊天路由在 boot root 之下创建独立内核 scope；boot 惰性构建（首个会话触发），
-  失败不缓存，下次会话构建自动重试。
-- 插件**双根装载**：用户根 `~/.innocence/plugins`（同 id 可遮蔽内置插件）+ 内置 staging 根。
-
-## 快速开始
-
-### 环境要求
-
-- Node.js ≥ 22
-- npm（随 Node 附带）
-- Git（任务工作流的 isolated 模式需要）
-
-### 安装与运行
+需要 Node.js 22 或更高版本、npm 与 Git。
 
 ```bash
-git clone https://github.com/sgs844575/innocence-code.git
-cd innocence-code
+git clone https://github.com/sgs844575/innocence-harness.git
+cd innocence-harness
 npm install
-npm start          # 开发模式（vite dev server + electron）
+npm start
 ```
 
-### 常用命令
+`npm start` 会先通过 `prestart` 执行 `npm run build:plugins`，把内核、脊柱服务与能力插件预构建到 `build/dist/resources/`，然后启动桌面应用。
+
+## 首次启动与配置模型
+
+1. 首次启动的引导只配置**界面语言、界面主题、默认权限模式**，可以跳过；模型与 API 密钥稍后在设置中配置。
+2. 打开一个工作区，然后在输入框右侧的模型下拉中选择**管理模型**。
+3. 添加或选择一个供应商，填写 Base URL、API 格式与 API 密钥，再添加或选择模型。
+4. 回到会话，选择权限模式并发送消息。
+
+### 「拉取模型」不等于对话测试
+
+「拉取模型」只请求模型列表接口，因此可以检查端点可达性与模型列表接口授权；它不会发送对话请求，也不代表已经完成真实对话连接测试。
+
+## 权限四档
+
+| 模式 | 真实语义 |
+|---|---|
+| **变更前确认**（`ask`） | 没有被规则放行的调用都会先询问，包括读取文件。 |
+| **自动编辑**（`auto`） | 未命中拒绝规则的调用自动放行，包括命令执行；拒绝规则仍生效。 |
+| **计划模式**（`plan`） | 批准前只读。计划呈报不会被允许规则、会话授权或分类器放行，会进入单独批准；拒绝规则仍优先。批准后写操作回到常规权限管线，不会自动放行所有后续改动。 |
+| **完全访问**（`full`） | 不再询问，并且不执行拒绝规则。请谨慎使用。 |
+
+资源硬校验在任何档位都先执行；校验失败即拒绝。计划批准不会写成会话授权；每份计划呈报仍单独询问。
+
+## 数据与隐私
+
+- **数据根**：默认是 `~/.innocence`；应用自有的会话、设置、日志、任务与凭据都通过这个根定位。
+- **会话历史**：以明文 JSONL 保存在 `~/.innocence/sessions/YYYY/MM/DD/`，包含用户消息、助手消息、完整工具调用参数与工具结果。工具参数可能包含凭据字段，请不要把会话归档当作机密存储。
+- **API 密钥**：写入 `~/.innocence/provider-credentials/keys/<uuid>.key`。POSIX 下目录权限为 `0700`、文件为 `0600`；Windows 下通过目录 ACL 限制当前用户。
+- **本地诊断跟踪**：默认关闭。开启后只把运行元数据（例如模型名称、工具名称、会话/路由/调用标识、结束原因与 token 用量）输出到主进程控制台；不包含对话正文、系统提示、工具参数或工具结果。诊断 span 不写日志文件，也不上传。
+- **导出日志**：把数据根 `logs/` 目录顶层的常规文件平铺复制到用户选择的目录；不递归子目录。诊断 span 不在这个目录中。
+
+## 边界与已知限制
+
+- **没有操作系统级或网络级沙箱**。Shell 命令以当前用户权限和当前进程环境运行，只设置工作目录、超时、取消与进程树终止；不要把工具审批当作系统沙箱。
+- **worktree 只是目录隔离**。任务适配层可以创建 detached worktree，但它不限制进程权限或网络访问。
+- **设置变更会重建会话**。任何设置变化都会改变路由缓存键；当前会话从下一条消息起重建，已有历史会复制到新会话。
+- **计划审批卡暂不显示计划正文**。没看到计划就先拒绝，并让助手先展示计划。
+- **MCP 随会话连接**。服务器在会话构建时连接，在会话作用域释放时断开，不是宿主生命周期内的常驻进程。
+- **任务审查没有渲染层入口**。仓库保留任务 worktree 适配层，但当前界面没有任务 worktree / hunk 审查工作流，README 不把它作为可用功能介绍。
+- **更新器尚未落地**。更新相关设置目前只保存偏好。
+
+## 工作区指令
+
+- 默认指令文件是工作区根目录的 `AGENTS.md`；候选顺序为 `AGENTS.md`、`agents.md`、`AGENT.md`、`agent.md`，只加载第一个非空文件。
+- 规则是每个目录只读一个指令文件；当前实现只扫描工作区根目录。旧名 `AGENT.md` 继续兼容。
+- 指令在新会话首次发送时注入；会话中途新建或修改的文件，下个新会话才生效。
+- 在会话中运行 `/init`，可让助手调研工作区并创建或更新根目录指令文件；已有旧名文件时优先原地更新，不自动改名或删除。
+
+### 插件开关
+
+插件开关不是固定四项。键空间由当前插件清单的 id 派生；项目层配置覆盖用户层设置，核心插件不可关闭。设置页的插件区与 MCP 区是当前配置入口。
+
+## 架构与目录概览
+
+```text
+src/main          宿主组合根、生命周期、IPC 与运行时接线
+src/preload       渲染层与主进程之间的最小桥接面
+src/shared        IPC 通道与共享类型契约
+src/webview       桌面 UI
+packages/         领域服务、运行时与能力插件
+vendor/kernel*    插件内核及其加载、日志等伴随模块
+scripts/          构建、staging 与打包脚本
+```
+
+内核、脊柱服务与能力插件由 `scripts/build-plugins.mjs` 预构建到 staging 树，宿主在运行时动态装载。每个会话路由使用独立作用域；作用域释放时回卷该路由注册的效果。插件解析先查用户根 `~/.innocence/plugins`，再查内置 staging 根。
+
+## 常用命令
 
 | 命令 | 说明 |
 |---|---|
-| `npm start` | 开发模式运行（prestart 自动预构建插件） |
-| `npm run build:plugins` | 预构建内核 / 脊柱 / 能力插件到 staging 树 |
-| `npm test` | 全仓 vitest 测试（内核 / 双协议夹具回放 / 工具 / 任务系统 / 运行时） |
-| `npm run typecheck` | 应用侧 TypeScript 类型检查 |
+| `npm start` | 开发模式运行；`prestart` 自动预构建插件 |
+| `npm run dev` | 开发模式运行；`predev` 自动预构建插件 |
+| `npm run build:plugins` | 预构建内核、脊柱服务与能力插件到 staging 树 |
+| `npm test` | 运行全仓测试 |
+| `npm run typecheck` | 应用侧类型检查 |
 | `npm run typecheck:packages` | 各 workspace 包类型检查 |
-| `npm run package` | 打包（Electron Forge，产物在 `out/`） |
+| `npm run package` | 打包；成功后会自增根 `package.json` 的 patch 版本 |
 | `npm run make` | 生成分发安装包 |
-| `npm run package:smoke` | 打包产物冒烟验收 |
+| `npm run package:smoke` | 运行打包产物冒烟验收 |
 
-### 打包校验失败诊断
+领域行为必须有非 UI 的 Node 测试覆盖，UI 测试只作补充。提交前运行 `npm test`、`npm run typecheck` 与 `npm run typecheck:packages`；完整约束见 [AGENTS.md](./AGENTS.md)。
 
-打包依赖下载或 SHASUMS 校验失败时，优先保留原始错误、请求 URL、HTTP 状态和校验摘要。常见原因包括代理不可达、网络受限、响应内容不是校验文件，或下载内容与预期摘要不匹配。此项目不建立网络缓存，也不对校验失败做静默自动重试；请确认网络/代理配置后由操作者重新运行，或提供已审计的本地校验文件。
+## 非目标（暂）
 
-## 使用指南
+本项目当前不把以下内容作为目标：
 
-1. `npm start` 启动应用；
-2. 底部状态栏选择 **Provider**，在内联输入框填 API Key（仅存本机）；OpenAI 兼容端点
-   （本地推理、私有网关）可修改 Base URL；
-3. 点 **选择工作区** 指定项目文件夹——文件与终端工具都限制在该目录内；
-4. 权限模式选 **询问**（默认）：每个工具调用弹出审批卡片（允许一次 / 会话内允许 / 拒绝）；
-   **自动** 模式全部放行（deny 规则仍生效）；**计划** 模式只读；
-5. 会话中可用 `/技能名` 调用技能。
+- 需要平台账号或授权的应用内 PR、issue、审阅闭环；
+- 协作平台的触发与派单；
+- 云端 agent、托管 relay、远程与移动端；
+- 订阅、信用点、企业席位与私有化档位；
+- 第一方模型厂商捆绑；
+- 通用办公套件。
 
-### 项目配置：`.innocence/config.json`（放在工作区根）
-
-```json
-{
-  "permissions": {
-    "allow": ["Read", "Grep", "Glob", "Bash(npm test)", "Edit(src/**)"],
-    "deny": ["Bash(rm *)"]
-  },
-  "mcpServers": {
-    "example": { "command": "npx", "args": ["-y", "some-mcp-server"] }
-  }
-}
-```
-
-- `Bash(npm test)` 只放行该命令前缀序列（`*` 匹配任意单个词）；`Edit(src/**)` 按工作区相对路径 glob；
-  deny 永远优先于 allow。
-- `mcpServers` 里的每个 server 启动后工具以 `mcp__example__工具名` 注册，默认走审批。
-- 插件开关：`.innocence/plugins.yml`（项目层）覆盖用户层设置，支持 subagent / skills / mcp / todo。
-
-### 技能：`.innocence/skills/<name>/SKILL.md`
-
-```markdown
----
-name: review
-description: 代码审查指南
----
-审查时先看测试再看实现……（正文仅在调用时注入上下文）
-```
-
-### 任务工作流
-
-从会话派生任务后，agent 在隔离的 Git worktree 中工作：产生的变更被逐文件捕获并归属
-（外部改动受保护，不会被误应用），你逐 hunk 审查，最终选择应用回原工作区或丢弃。
-任务状态为事件溯源（单一事件日志），崩溃后可完整恢复；整个过程绝不使用或修改你的 Git index。
-
-## 目录结构
-
-```
-innocence-code/
-├── package.json               # 根：workspaces（packages/* + vendor/*）+ 脚本
-├── LICENSE                    # AGPL-3.0
-├── forge.config.ts            # Electron Forge 打包配置
-├── vite.*.config.ts           # 主进程/预加载/渲染构建（workspace 经 node_modules 解析，无别名）
-├── scripts/                   # build-plugins 等构建脚本（staging 预构建管线）
-├── build/dist/resources/      # staging 树：内核 dist + 能力插件 + manifest（构建生成）
-├── packages/                  # Harness 与领域包（除 harness-electron 外均不依赖 Electron）
-│   ├── harness-electron/      # 适配层：路由会话运行时 + AgentSession + 设置 + JSONL 转写
-│   ├── harness-tools/         # 脊柱：工具注册/执行/持久化形状/执行作用域
-│   ├── harness-permissions/   # 脊柱：权限引擎/策略/项目规则
-│   ├── harness-providers/     # 脊柱：Provider 注册/SSE 解析
-│   ├── harness-session/       # 脊柱：消息模型/处理器/压缩
-│   ├── harness-skills/        # 脊柱：技能注册与索引
-│   ├── harness-system-prompt/ # 脊柱：系统提示词分段
-│   ├── harness-agent/         # 脊柱：子代理派生服务
-│   ├── harness-agent-loop/    # 脊柱：Agent 循环（runLoop）
-│   ├── provider-openai/       # OpenAI 兼容协议（SSE 流式 + tool_calls 聚合）
-│   ├── provider-anthropic/    # Anthropic messages（tool_use 流式聚合）
-│   ├── provider-mock/         # 剧本化 Mock（离线开发与测试）
-│   ├── tools-fs/              # Read / Write / Edit / Glob / Grep
-│   ├── tools-shell/           # Bash（跨平台、超时、进程树终止、输出截断）
-│   ├── tools-todo/            # TodoWrite（transcript 会话清单）
-│   ├── plugin-subagent/       # Task 工具：隔离子代理（共享权限引擎，并发≤3）
-│   ├── plugin-skills/         # SKILL.md 加载器（描述常驻索引、正文按需注入）
-│   ├── plugin-mcp/            # MCP stdio 客户端（mcp__server__tool 映射）
-│   ├── plugin-task/           # 任务变更捕获中间件（声明路径快照 + 归属状态机）
-│   ├── plugin-example/        # 插件示例（预构建管线样例）
-│   ├── task-core/             # 任务状态机：事件/ reducer / 路由 / 审查 / 命令服务
-│   ├── task-git/              # Git worktree/基线/应用适配器（白名单子命令）
-│   ├── task-workspace/        # 快照/CAS/补丁引擎/双锁/事件日志/提交协调
-│   ├── task-cli/              # 无 Electron 的任务 CLI 适配层
-│   ├── terminal-pty/          # 路由绑定 PTY 会话（taskId+routeId 键控）
-│   └── secure-storage-node/   # 私有磁盘存储（POSIX 0700 / Windows ACL 加固）
-├── vendor/                    # 自研插件内核族（workspace 成员，经 staging 动态装载）
-│   ├── kernel/                # context / fiber / effects / events 内核
-│   ├── kernel-include/        # YAML 条目内建
-│   ├── kernel-loader/         # 配置树加载器
-│   └── kernel-logger/         # 内核日志服务插件
-├── src/
-│   ├── shared/ipc.ts          # IPC 通道 + 类型契约（主进程/预加载共用）
-│   ├── main/                  # Electron 主进程：生命周期/组合根/IPC/任务桥/终端桥
-│   ├── preload/index.ts       # contextBridge 最小 API 面
-│   └── webview/               # React UI（含审批卡片 / 任务审查 / 终端面板）
-└── tests/                     # 顶层验收测试（打包冒烟等）
-```
-
-能力插件包与 vendor 内核族的作用、公开 API、接线方式与约束见各自目录下的 `README.md`；
-脊柱服务包（`harness-*`）的语义见源码与模块级测试。
-
-## 开发指南
-
-- **新增能力优先做成插件**：新的 Provider / 工具 / 技能 / 策略 / 消息处理器应落在可独立测试的
-  `packages/*` 模块，经内核 / 脊柱扩展点注册（能力插件随 staging 磁盘分发装载，样例见
-  `packages/plugin-example`）；领域包保持宿主无关（不 import Electron / React / DOM）。
-- **测试要求**：领域行为必须有非 UI 的 Node/Vitest 覆盖（fake 端口 / mock provider / CLI 式集成测试），
-  UI 测试只作补充。提交前运行 `npm test`、`npm run typecheck`、`npm run typecheck:packages`；
-  改动主进程 / 预加载 / 打包相关时另跑 `npm run package`。
-- **文件操作安全**：Windows 上不要用 PowerShell `Get-Content`/`Set-Content` 或 CMD 重定向改写仓库文本
-  （编码依赖系统区域设置），统一用显式 UTF-8 的编辑工具或 Node API。
-- 完整贡献规范与架构约束见 [AGENTS.md](./AGENTS.md)。
-
-### 自举验收（M6）
-
-终极验收是**用 InnocenceHarness 开发它自己**：启动应用 → 工作区选本仓库 → 让 agent 给 `packages/tools-fs`
-加一个新工具并补测试（它会真实地 Read/Edit/Write 并跑 `npx vitest run`）。
-仓库内 `packages/harness-electron/tests/bootstrap.test.ts` 是该流程的全自动替身：
-完整运行时 + 真实文件工具 + shell + 审批门控跑通"读 → 改 → 写 → 验证"四步工作流。
-
-## 已知限制
-
-- 图标使用自绘 `>_` 几何标记；
-- 无更新器 / 遥测；
-- 中途切换 Provider 会重建会话（历史保留），`.innocence/config.json` 变更需新一轮对话生效；
-- MCP server 进程随宿主生命周期管理，暂无热重载。
+这些项目进入观察区，不是永久排除。
 
 ## 许可证
 
 本项目以 [GNU Affero General Public License v3.0](./LICENSE)（AGPL-3.0）发布。
+
 你可以自由使用、研究、修改和分发本软件；但任何基于本软件的修改版和网络服务分发，
 都必须以 AGPL-3.0 向用户开放完整对应源码。
 

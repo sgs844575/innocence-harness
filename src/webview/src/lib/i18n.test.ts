@@ -7,9 +7,32 @@ describe("i18n dictionaries", () => {
     expect(Object.keys(enUS).sort()).toEqual(Object.keys(zhCN).sort());
   });
 
-  it("英文副本不含中文", () => {
-    const chinese = Object.entries(enUS).filter(([key, value]) => /[\u4e00-\u9fff]/.test(value) && !key.includes("prompt"));
-    expect(chinese).toEqual([]);
+  it("英文副本仅语言自称含中文", () => {
+    const chineseKeys = Object.entries(enUS)
+      .filter(([, value]) => /[\u4e00-\u9fff]/.test(value))
+      .map(([key]) => key);
+    expect(chineseKeys).toEqual(["settings.general.language.zh-CN"]);
+    expect(enUS["settings.general.language.zh-CN"]).toBe("简体中文");
+  });
+
+  it.each([
+    ["settings.general.language.system", "跟随系统", "Follow system"],
+    ["settings.general.language.zh-CN", "简体中文", "简体中文"],
+    ["settings.general.language.en-US", "English", "English"],
+    ["settings.appearance.theme.system", "跟随系统", "Follow system"],
+    ["settings.appearance.theme.dark", "深色", "Dark"],
+    ["settings.appearance.theme.light", "浅色", "Light"],
+  ])("pins the onboarding option copy for %s", (key, zh, en) => {
+    expect(zhCN[key]).toBe(zh);
+    expect(enUS[key]).toBe(en);
+  });
+
+  it.each([
+    ["zh-CN", "几步完成基础配置，之后可随时在设置中修改。模型与 API 密钥可在设置中配置。"],
+    ["en-US", "Basic setup takes a few steps — change it anytime in Settings. Models and API keys are configured there."],
+  ])("pins the %s onboarding subtitle", (locale, expected) => {
+    const dictionary = locale === "zh-CN" ? zhCN : enUS;
+    expect(dictionary["onboarding.subtitle"]).toBe(expected);
   });
 
   it("工作区指令标题稳定，两种语言描述都指向 AGENTS.md", () => {

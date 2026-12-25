@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HarnessSettings } from "../../../../shared/ipc";
+import { createT } from "../../lib/i18n";
 import { OnboardingDialog } from "./OnboardingDialog";
 
 afterEach(cleanup);
@@ -25,6 +26,12 @@ function openSelect(name: string) {
   fireEvent.click(screen.getByRole("button", { name }));
 }
 
+function optionByValue(value: string): HTMLElement {
+  const option = screen.getAllByRole("button").find((button) => button.getAttribute("title") === value);
+  expect(option, `缺少选项 ${value}`).toBeTruthy();
+  return option!;
+}
+
 describe("OnboardingDialog 渲染", () => {
   it("三个下拉与完成/跳过按钮齐全", () => {
     renderDialog();
@@ -41,8 +48,12 @@ describe("OnboardingDialog 渲染", () => {
 
   it("草稿初值取当前设置", () => {
     renderDialog();
-    expect(screen.getByRole("button", { name: "settings.general.language" }).textContent).toContain("简体中文");
-    expect(screen.getByRole("button", { name: "settings.appearance.theme" }).textContent).toContain("深色");
+    expect(screen.getByRole("button", { name: "settings.general.language" }).textContent).toContain(
+      "settings.general.language.zh-CN",
+    );
+    expect(screen.getByRole("button", { name: "settings.appearance.theme" }).textContent).toContain(
+      "settings.appearance.theme.dark",
+    );
     expect(screen.getByRole("button", { name: "settings.general.permission" }).textContent).toContain(
       "permission.mode.ask",
     );
@@ -61,9 +72,9 @@ describe("OnboardingDialog 提交", () => {
     const onFinish = vi.fn();
     renderDialog({ onFinish });
     openSelect("settings.general.language");
-    fireEvent.click(screen.getByRole("button", { name: "English" }));
+    fireEvent.click(optionByValue("en-US"));
     openSelect("settings.appearance.theme");
-    fireEvent.click(screen.getByRole("button", { name: "浅色" }));
+    fireEvent.click(optionByValue("light"));
     openSelect("settings.general.permission");
     fireEvent.click(screen.getByRole("button", { name: "permission.mode.full" }));
     fireEvent.click(screen.getByRole("button", { name: "onboarding.finish" }));
@@ -92,5 +103,53 @@ describe("OnboardingDialog 跳过", () => {
     renderDialog({ onSkip });
     fireEvent.click(screen.getAllByRole("button", { name: "onboarding.skip" })[0]);
     expect(onSkip).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("OnboardingDialog 真实字典文案", () => {
+  it("英文界面的语言与主题选项无意外中文", () => {
+    const tEn = createT("en-US");
+    renderDialog({ t: tEn, settings: { ...settings, locale: "en-US" } });
+
+    openSelect(tEn("settings.general.language"));
+    // D4：语言自称在英文副本保留中文，单独钉值；其余选项不得含 CJK。
+    expect(optionByValue("zh-CN").textContent).toBe("简体中文");
+    for (const value of ["", "en-US"]) {
+      expect(optionByValue(value).textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    }
+    fireEvent.click(optionByValue("en-US"));
+
+    openSelect(tEn("settings.appearance.theme"));
+    for (const value of ["system", "dark", "light"]) {
+      expect(optionByValue(value).textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    }
+  });
+
+  it("中文界面的语言与主题选项保持原值", () => {
+    const tZh = createT("zh-CN");
+    renderDialog({ t: tZh, settings: { ...settings, locale: "zh-CN" } });
+
+    openSelect(tZh("settings.general.language"));
+    expect(["", "zh-CN", "en-US"].map((value) => optionByValue(value).textContent)).toEqual([
+      "跟随系统",
+      "简体中文",
+      "English",
+    ]);
+    fireEvent.click(optionByValue("zh-CN"));
+
+    openSelect(tZh("settings.appearance.theme"));
+    expect(["system", "dark", "light"].map((value) => optionByValue(value).textContent)).toEqual([
+      "跟随系统",
+      "深色",
+      "浅色",
+    ]);
+  });
+
+  it.each([
+    ["zh-CN", "几步完成基础配置，之后可随时在设置中修改。模型与 API 密钥可在设置中配置。"],
+    ["en-US", "Basic setup takes a few steps — change it anytime in Settings. Models and API keys are configured there."],
+  ] as const)("%s 界面显示副标题终稿", (locale, expected) => {
+    const { container } = renderDialog({ t: createT(locale), settings: { ...settings, locale } });
+    expect(container.textContent).toContain(expected);
   });
 });

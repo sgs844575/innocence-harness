@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HarnessSettings } from "../../../shared/ipc";
+import { createT } from "../lib/i18n";
 import { SettingsView } from "./SettingsView";
 
 afterEach(cleanup);
@@ -37,6 +38,16 @@ function renderAppearance(extra: Partial<Parameters<typeof SettingsView>[0]> = {
   );
 }
 
+function openSelect(name: string) {
+  fireEvent.click(screen.getByRole("button", { name }));
+}
+
+function optionByValue(value: string): HTMLElement {
+  const option = screen.getAllByRole("button").find((button) => button.getAttribute("title") === value);
+  expect(option, `缺少选项 ${value}`).toBeTruthy();
+  return option!;
+}
+
 describe("SettingsView 外观分区", () => {
   it("界面设置/代码设置/代码预览三组齐全，主题与字号控件在", () => {
     renderAppearance();
@@ -69,5 +80,27 @@ describe("SettingsView 外观分区", () => {
   it("浅色主题下浅色预览带「当前生效」徽章", () => {
     renderAppearance({ resolvedTheme: "light" });
     expect(screen.getByText("settings.appearance.preview.current")).toBeTruthy();
+  });
+});
+
+describe("SettingsView 主题选项字典", () => {
+  it("英文界面的全部主题选项不含中文", () => {
+    const tEn = createT("en-US");
+    renderAppearance({ t: tEn });
+    openSelect(tEn("settings.appearance.theme"));
+    for (const value of ["system", "dark", "light"]) {
+      expect(optionByValue(value).textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    }
+  });
+
+  it("中文界面的主题选项保持原值", () => {
+    const tZh = createT("zh-CN");
+    renderAppearance({ t: tZh });
+    openSelect(tZh("settings.appearance.theme"));
+    expect(["system", "dark", "light"].map((value) => optionByValue(value).textContent)).toEqual([
+      "跟随系统",
+      "深色",
+      "浅色",
+    ]);
   });
 });

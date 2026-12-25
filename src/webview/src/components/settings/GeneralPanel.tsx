@@ -18,9 +18,9 @@ const actionButton =
 
 const PERMISSION_MODES: PermissionMode[] = ["ask", "auto", "plan", "full"];
 const LOCALES = [
-  { id: "", label: "跟随系统" },
-  { id: "zh-CN", label: "简体中文" },
-  { id: "en-US", label: "English" },
+  { id: "", labelKey: "settings.general.language.system" },
+  { id: "zh-CN", labelKey: "settings.general.language.zh-CN" },
+  { id: "en-US", labelKey: "settings.general.language.en-US" },
 ] as const;
 const TERMINAL_SHELLS = ["auto", "cmd", "powershell", "gitbash", "wsl"] as const;
 const RETENTION_DAYS = [1, 3, 7, 14, 30] as const;
@@ -56,7 +56,7 @@ export function GeneralPanel({
             value={settings.locale ?? ""}
             onChange={(value) => onPatchSettings({ locale: value as HarnessSettings["locale"] })}
             ariaLabel={t("settings.general.language")}
-            options={LOCALES.map((locale) => ({ value: locale.id, label: locale.label }))}
+            options={LOCALES.map((locale) => ({ value: locale.id, label: t(locale.labelKey) }))}
           />
         </SettingsRow>
         <SettingsRow title={t("settings.general.permission")} desc={t("settings.general.permission.desc")}>

@@ -35,10 +35,10 @@ import { CommandsPanel, type CommandsApi } from "./settings/CommandsPanel";
 import { HooksPanel, type HooksApi } from "./settings/HooksPanel";
 export type SettingsSection = "skills" | "commands" | "hooks" | "mcp" | "general" | "appearance" | "models" | "browser" | "computer" | "memory" | "subagents" | "plugins" | "about";
 
-const THEME_MODES: { id: ThemeMode; label: string }[] = [
-  { id: "system", label: "跟随系统" },
-  { id: "dark", label: "深色" },
-  { id: "light", label: "浅色" },
+const THEME_MODES: { id: ThemeMode; labelKey: string }[] = [
+  { id: "system", labelKey: "settings.appearance.theme.system" },
+  { id: "dark", labelKey: "settings.appearance.theme.dark" },
+  { id: "light", labelKey: "settings.appearance.theme.light" },
 ];
 
 /** 分区大标题（参考：设置名在主体区放大）。 */
@@ -200,7 +200,7 @@ export function SettingsView({ t, settings, appInfo, section, onPatchSettings, o
                   value={settings.themeMode ?? "system"}
                   onChange={(value) => onSetTheme(value as ThemeMode)}
                   ariaLabel={t("settings.appearance.theme")}
-                  options={THEME_MODES.map((mode) => ({ value: mode.id, label: mode.label }))}
+                  options={THEME_MODES.map((mode) => ({ value: mode.id, label: t(mode.labelKey) }))}
                 />
               </SettingsRow>
               <SettingsRow title={t("settings.appearance.fontSize")} desc={t("settings.appearance.fontSize.desc")}>
