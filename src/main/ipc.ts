@@ -63,7 +63,7 @@ import { createGitAdapter, type GitAdapter } from "@innocenceharness/task-git";
 import { resolveTerminalFont } from "@innocenceharness/terminal-pty";
 import { workspaceReviewFileDiff, workspaceReviewFiles } from "./workspaceReview";
 import { workspaceGitGraph } from "./workspaceGitGraph";
-import { countPorcelain, workspaceGitCommit, workspaceGitPush, workspaceGitSummary } from "./workspaceCommit";
+import { countPorcelain, workspaceGitCommit, workspaceGitPush, workspaceGitStageAll, workspaceGitSummary } from "./workspaceCommit";
 import { getDataRoot, setDataRoot } from "./dataRoot";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -412,6 +412,13 @@ export function registerIpcHandlers(): void {
   // Git 图谱对话框：全分支拓扑序提交数据（只读 git 查询，见 workspaceGitGraph.ts）。
   ipcMain.handle(IPC.workspaceGitGraph, (_e, root: string) =>
     typeof root === "string" && root.trim() !== "" ? workspaceGitGraph(root.trim()) : null,
+  );
+
+  // 更改页：全部暂存（含未跟踪文件）；失败回传结果对象，不抛到渲染层。
+  ipcMain.handle(IPC.workspaceGitStageAll, (_e, root: string) =>
+    typeof root === "string" && root.trim() !== ""
+      ? workspaceGitStageAll(root.trim())
+      : { ok: false, error: "invalid arguments" },
   );
 
   // 提交面板：AI 生成提交信息（无更改 → nothing to commit；模型/供应商失败 → error）。

@@ -4,7 +4,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { WorkbenchView } from "./WorkbenchView";
 import type { WorkbenchApi } from "../../../../shared/workbenchIpc";
 import { zhCN } from "../../lib/i18n";
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const demo = { id: "demo", name: "演示面板", createdAt: "2026-09-01T00:00:00.000Z", updatedAt: "2026-09-01T00:00:00.000Z", dir: "/data/workbench/demo" };
 
@@ -35,6 +38,15 @@ it("lists workbenches, deletes with inline confirm, and reports unavailability w
   unmount();
   render(<WorkbenchView t={t} onOpenChat={() => {}} onBack={() => {}} />);
   expect(await screen.findByText("当前环境不支持工作台。")).toBeTruthy();
+});
+
+it("相对时间使用统一字典格式", async () => {
+  const now = new Date(Date.parse(demo.updatedAt));
+  now.setMinutes(now.getMinutes() + 5);
+  vi.spyOn(Date, "now").mockReturnValue(now.getTime());
+  render(<WorkbenchView t={t} api={api()} onOpenChat={() => {}} onBack={() => {}} />);
+  expect(await screen.findByText("演示面板")).toBeTruthy();
+  expect(screen.getByText("5 分钟")).toBeTruthy();
 });
 
 it("creates through the dialog and opens a chat with the English bootstrap prompt only when described", async () => {

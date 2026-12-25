@@ -1,10 +1,11 @@
-// 落地页：淡化大 logo 水印 + 时间问候语 + 居中输入卡（项目/分支顶行）+ 快捷动作。
+// 落地页：品牌标识 + 38px 时间问候语 + 副标题 + 居中输入卡 + 状态行 + 建议卡片。
 import { GitBranch } from "lucide-react";
 import logoUrl from "../../../../logo.svg";
-import type { AttachmentPart, HarnessSettings } from "../../../shared/ipc";
+import type { AttachmentPart, ChatContextUsageSnapshot, HarnessSettings } from "../../../shared/ipc";
 import { Composer, type ComposerDraft } from "./Composer";
 import { ProjectPicker } from "./composer/ProjectPicker";
 import { QuickActions } from "./QuickActions";
+import { LandingStatusRow } from "./landing/LandingStatusRow";
 import { activeModelVision } from "../lib/modelVision";
 import { greetingKeyForHour } from "../lib/time";
 import type { RecentProject } from "../state/useSessions";
@@ -26,6 +27,8 @@ interface Props {
   draft?: ComposerDraft;
   onQuickPick: (prompt: string) => void;
   onManageModels?: () => void;
+  /** 落地页上下文容量快照；缺省显示 0% 灰环。 */
+  contextUsage?: ChatContextUsageSnapshot | null;
 }
 
 export function Landing({
@@ -44,58 +47,63 @@ export function Landing({
   draft,
   onQuickPick,
   onManageModels,
+  contextUsage,
 }: Props): React.JSX.Element {
   return (
-    <div className="relative flex h-full min-w-0 flex-1 flex-col">
-      <img
-        src={logoUrl}
-        alt=""
-        aria-hidden
-        title={appName}
-        className="watermark-logo pointer-events-none absolute left-1/2 top-[13%] w-[220px] -translate-x-1/2 select-none"
-      />
-      <div className="flex flex-1 items-center justify-center px-6 pb-24">
-        <div className="w-full max-w-[720px]">
+    <div className="relative flex h-full min-w-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8 [@media(max-height:760px)]:justify-start [@media(max-height:760px)]:py-4">
+      <div className="w-full max-w-(--layout-composer-max)">
+        <header className="stagger-in flex flex-col items-center text-center" style={{ "--i": 0 } as React.CSSProperties}>
+          <img
+            src={logoUrl}
+            alt={appName}
+            title={appName}
+            className="mb-4 size-12 shrink-0 drop-shadow-(--shadow-brand) [@media(max-height:760px)]:mb-3 [@media(max-height:760px)]:size-10"
+          />
           <h1
-            className="stagger-in mb-6 text-center text-[20px] font-medium text-(--color-foreground-strong)"
-            style={{ "--i": 0 } as React.CSSProperties}
+            id="landing-title"
+            className="text-(length:--font-size-display) font-(--font-weight-strong) leading-(--line-height-display) tracking-(--tracking-display) text-(--color-foreground-strong) [@media(max-height:760px)]:text-(length:--font-size-display-compact)"
           >
             {t(greetingKeyForHour(new Date().getHours()))}
           </h1>
-          <div className="stagger-in" style={{ "--i": 1 } as React.CSSProperties}>
-            <Composer
-              t={t}
-              mode="landing"
-              streaming={streaming}
-              settings={settings}
-              onPatchSettings={onPatchSettings}
-              onSend={onSend}
-              onStop={onStop}
-              workspaceRoot={pendingProject}
-              draft={draft}
-              onManageModels={onManageModels}
-              visionSupported={activeModelVision(settings)}
-              header={
-                <div className="flex items-center gap-1">
-                  <ProjectPicker
-                    t={t}
-                    value={pendingProject}
-                    recent={recentProjects}
-                    onSelect={onPickProject}
-                    onOpenProject={onOpenProjectDir}
-                  />
-                  {branch && (
-                    <span className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-(--color-muted)">
-                      <GitBranch size={13} />
-                      <span className="font-mono text-(--color-foreground)">{branch}</span>
-                    </span>
-                  )}
-                </div>
-              }
-            />
-          </div>
-          <QuickActions t={t} onPick={onQuickPick} />
+          <p className="mt-3 max-w-[58ch] text-(length:--font-size-body) leading-(--line-height-body) text-(--color-muted) [@media(max-height:760px)]:mt-2">
+            {t("landing.subtitle")}
+          </p>
+        </header>
+
+        <div className="stagger-in mt-7 w-full [@media(max-height:760px)]:mt-5" style={{ "--i": 1 } as React.CSSProperties}>
+          <Composer
+            t={t}
+            mode="landing"
+            streaming={streaming}
+            settings={settings}
+            onPatchSettings={onPatchSettings}
+            onSend={onSend}
+            onStop={onStop}
+            workspaceRoot={pendingProject}
+            draft={draft}
+            onManageModels={onManageModels}
+            visionSupported={activeModelVision(settings)}
+            header={
+              <div className="flex min-w-0 items-center gap-2 [&>button]:h-(--layout-control-height) [&>button]:rounded-(--radius-pill) [&>button]:border [&>button]:border-(--color-hairline) [&>button]:bg-(--color-surface) [&>button]:px-2 [&>button]:text-(length:--font-size-small) [&>button]:text-(--color-muted) [&>button]:transition-colors [&>button]:duration-(--duration-quick) [&>button]:ease-(--ease-smooth-out) [&>button:hover]:border-(--color-border-hover) [&>button:hover]:bg-(--color-hover) [&>button:hover]:text-(--color-foreground) [&>button>svg:first-child]:size-(--icon-size-sm) [&>button>svg:last-child:not(:first-child)]:size-(--icon-size-xs)">
+                <ProjectPicker
+                  t={t}
+                  value={pendingProject}
+                  recent={recentProjects}
+                  onSelect={onPickProject}
+                  onOpenProject={onOpenProjectDir}
+                />
+                {branch && (
+                  <span className="inline-flex h-(--layout-control-height) shrink-0 items-center gap-1.5 rounded-(--radius-pill) border border-(--color-hairline) bg-(--color-surface) px-2 text-(length:--font-size-small) text-(--color-muted)">
+                    <GitBranch size={16} strokeWidth={1.5} />
+                    <span className="max-w-[240px] truncate font-mono text-(--color-foreground)" title={branch}>{branch}</span>
+                  </span>
+                )}
+              </div>
+            }
+          />
+          <LandingStatusRow t={t} workspaceRoot={pendingProject} contextUsage={contextUsage} />
         </div>
+        <QuickActions t={t} onPick={onQuickPick} />
       </div>
     </div>
   );

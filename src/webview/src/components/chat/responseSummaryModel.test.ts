@@ -8,6 +8,12 @@ function edit(id: string, path: string, isError = false): MessagePart[] {
     { type: "toolResult", toolCallId: id, content: "done", isError },
   ];
 }
+function command(id: string, toolName: string, isError = false): MessagePart[] {
+  return [
+    { type: "toolCall", id, toolName, args: { command: `echo ${id}` } },
+    { type: "toolResult", toolCallId: id, content: "done", isError },
+  ];
+}
 export const completed: ChatMessage = {
   id: "response", role: "assistant", createdAt: 1,
   completion: { finishReason: "stop", aborted: false },
@@ -27,6 +33,43 @@ describe("turnSummary", () => {
     expect(summary.hasErrors).toBe(true);
     expect(completed.parts).toHaveLength(9);
   });
+  it("counts command rows by their normalized bash verb", () => {
+    const summary = turnSummary({
+      ...completed,
+      parts: [
+        { type: "text", text: "Working" },
+        ...command("one", "Bash"),
+        ...command("two", "Shell"),
+        ...command("three", "Terminal", true),
+        ...edit("four", "src/a.ts"),
+        { type: "text", text: "Finished" },
+      ],
+    })!;
+    expect(summary.commandCount).toBe(3);
+  });
+
+  it.each<[string, number]>([
+    ["Bash", 1],
+    ["Shell", 1],
+    ["Terminal", 1],
+    ["Read", 0],
+    ["Edit", 0],
+  ])("counts %s rows as %i commands", (toolName, expected) => {
+    const summary = turnSummary({
+      ...completed,
+      parts: [
+        { type: "text", text: "Working" },
+        ...command("one", toolName),
+        { type: "text", text: "Finished" },
+      ],
+    })!;
+    expect(summary.commandCount).toBe(expected);
+  });
+
+  it("reports zero commands when the turn only edits files", () => {
+    expect(turnSummary(completed)!.commandCount).toBe(0);
+  });
+
   it("leaves streaming, interrupted, failed and unfinished responses uncollapsed", () => {
     expect(turnSummary({ ...completed, streaming: true })).toBeNull();
     expect(turnSummary({ ...completed, completion: undefined })).toBeNull();

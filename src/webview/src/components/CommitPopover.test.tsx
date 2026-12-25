@@ -61,9 +61,33 @@ describe("CommitPopover", () => {
     mockBridge();
     renderPopover();
     await openPopover();
-    expect(screen.getByRole("dialog", { name: "capsule.commitPush" })).toBeTruthy();
+    const dialog = screen.getByRole("dialog", { name: "capsule.commitPush" });
+    expect(dialog).not.toHaveAttribute("data-pref");
     expect(screen.getByTestId("commit-dialog-overlay").className).toContain("fixed inset-0");
-    expect(screen.getByRole("dialog", { name: "capsule.commitPush" }).className).toContain("top-1/2");
+    expect(dialog.className).toContain("top-1/2");
+  });
+
+  it("分支胶囊与增删统计保持单行，长分支名在胶囊内截断", async () => {
+    mockBridge();
+    renderPopover({ branch: "feature/一个很长的分支名称用于验证单行截断行为" });
+    await openPopover();
+    const branch = screen.getByTitle("feature/一个很长的分支名称用于验证单行截断行为");
+    expect(branch.className).toContain("whitespace-nowrap");
+    expect(branch.querySelector("span")?.className).toContain("truncate");
+    expect(screen.getByText("+10")).toBeTruthy();
+  });
+
+  it.each([
+    ["commit", "commit", /^commit.commit(?!Push)/, "commit.commitPush"],
+    ["commitPush", "push", "commit.commitPush", /^commit.commit(?!Push)/],
+  ] as const)("initialAction=%s 预选对应动作并标记焦点环", async (initialAction, pref, selectedName, otherName) => {
+    mockBridge();
+    renderPopover({ initialAction });
+    await openPopover();
+    const dialog = screen.getByRole("dialog", { name: "capsule.commitPush" });
+    expect(dialog).toHaveAttribute("data-pref", pref);
+    expect(screen.getByRole("button", { name: selectedName }).className).toContain("[outline-style:solid]");
+    expect(screen.getByRole("button", { name: otherName }).className).not.toContain("[outline-style:solid]");
   });
 
   it("无更改时提交/提交并推送禁用", async () => {

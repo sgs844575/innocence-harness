@@ -19,7 +19,11 @@ function message(overrides: Partial<ChatMessage> & { id: string; role: "user" | 
   return { parts: [{ type: "text", text: "hello" }], createdAt: 1, ...overrides } as ChatMessage;
 }
 
-const capsule = { branch: "main", isGitRepo: true, changes: { changedFiles: 2, additions: 7, deletions: 3 }, todos: [] };
+const emptyActivity = {
+  todos: { done: 0, total: 0 },
+  runs: { running: 0, finished: 0, failed: 0, finishedThisTurn: false },
+};
+const emptyRuns = { running: [], finished: [] };
 
 /** 最小合法设置（Composer/ModelPicker 需要 profiles 等必填键）。 */
 function settingsWith(overrides: Partial<HarnessSettings>): HarnessSettings {
@@ -48,7 +52,10 @@ function renderChat(messages: ChatMessage[], extra: Partial<Parameters<typeof Ch
       onStop={() => {}}
       onPermissionRespond={() => {}}
       onQuestionRespond={() => {}}
-      capsule={capsule}
+      activity={emptyActivity}
+      runsDetail={emptyRuns}
+      turnStartedAt={1}
+      onOpenDockTab={() => {}}
       {...extra}
     />,
   );
@@ -69,14 +76,20 @@ describe("ChatView", () => {
         completion: { finishReason: "stop", aborted: false },
       } as ChatMessage,
     ];
-    renderChat(messages);
+    renderChat(messages, {
+      activity: {
+        ...emptyActivity,
+        changes: { changedFiles: 2, additions: 7, deletions: 3 },
+      },
+    });
     expect(screen.getByText("hello")).toBeTruthy();
     expect(screen.getByText("完成了")).toBeTruthy();
     expect(screen.getByText("app.css")).toBeTruthy();
     expect(screen.getByText("思考")).toBeTruthy();
     expect(screen.getByText("持续了几秒")).toBeTruthy();
-    // Git 浮动面板
-    expect(screen.getByText("Git 工具")).toBeTruthy();
+    // 旧右上浮动面板退场；文件变更出现在输入卡上方的新胶囊行。
+    expect(screen.queryByText("Git 工具")).toBeNull();
+    expect(screen.getByText("2 个文件变更")).toBeTruthy();
     expect(screen.getByText("+7")).toBeTruthy();
   });
 
@@ -131,20 +144,34 @@ describe("ChatView", () => {
     expect(screen.queryByTestId("chat-waiting")).toBeNull();
   });
 
-  it("胶囊默认不出现：非 Git 且无待办/智能体/终端时不渲染", () => {
-    renderChat([message({ id: "u1", role: "user" })], {
-      capsule: { branch: null, isGitRepo: false, todos: [] },
-    });
+  it("空活动不渲染胶囊行，也不占高度", () => {
+    renderChat([message({ id: "u1", role: "user" })]);
+    expect(screen.queryByTestId("capsule-row")).toBeNull();
     expect(screen.queryByRole("complementary")).toBeNull();
     expect(screen.queryByText("Git 工具")).toBeNull();
   });
 
-  it("仅有待办清单（非 Git）时胶囊出现", () => {
+  it("仅有待办清单（非 Git）时胶囊行出现，点进程胶囊显示明细", () => {
     renderChat([message({ id: "u1", role: "user" })], {
-      capsule: { branch: null, isGitRepo: false, todos: [{ content: "任务一", status: "pending" }] },
+      activity: { ...emptyActivity, todos: { done: 0, total: 1 } },
+      todosDetail: [{ content: "任务一", status: "pending" }],
     });
-    expect(screen.getByText("活动")).toBeTruthy();
-    expect(screen.getByText("任务一")).toBeTruthy();
+    expect(screen.getByText("处理中")).toBeTruthy();
+    expect(screen.queryByRole("listitem")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "已完成 0 项，共 1 项" }));
+    expect(screen.getByRole("listitem")).toHaveTextContent("任务一");
+  });
+
+  it("对话滚动区只给底部装饰覆盖层加渐隐，不给滚动容器加遮罩", () => {
+    const { container } = renderChat([message({ id: "u1", role: "user" })]);
+    const fade = screen.getByTestId("chat-scroll-fade");
+    expect(fade.className).toContain("pointer-events-none");
+    expect(fade.className).toContain("h-(--space-6)");
+    expect(fade.className).toContain("mask-image");
+    const scroller = container.querySelector(".overflow-y-auto")!;
+    expect(scroller.className).not.toContain("mask-image");
+    expect(scroller.getAttribute("style")).not.toContain("mask-image");
+    expect(screen.getByTestId("chat-timeline").firstElementChild!.className).toContain("pt-6");
   });
 
   it("权限请求渲染批准卡并响应", () => {

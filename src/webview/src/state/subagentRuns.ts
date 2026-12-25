@@ -256,12 +256,18 @@ export function hydrateSubagentRuns(
   return next;
 }
 
-/** 运行时长 mm:ss（运行中传 now 取活值，终态传 endedAt 定值）。 */
-export function formatRunDuration(startedAt: number, end: number): string {
+/** 运行时长三档：秒 / 分秒 / 小时分（运行中传 now 取活值，终态传 endedAt 定值）。 */
+export function formatRunDuration(t: (key: string) => string, startedAt: number, end: number): string {
   const total = Math.max(0, Math.round((end - startedAt) / 1000));
-  const minutes = Math.floor(total / 60);
-  const seconds = total % 60;
-  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+  if (total < 60) return t("time.seconds").replace("{s}", String(total));
+  if (total < 3_600) {
+    return t("time.minutesSeconds")
+      .replace("{m}", String(Math.floor(total / 60)))
+      .replace("{s}", String(total % 60));
+  }
+  return t("time.hoursMinutes")
+    .replace("{h}", String(Math.floor(total / 3_600)))
+    .replace("{m}", String(Math.floor((total % 3_600) / 60)));
 }
 
 /** 面板工具轨迹行：call/result 按名配对，call 无后续 result = 进行中；

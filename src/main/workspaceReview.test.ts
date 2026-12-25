@@ -1,6 +1,6 @@
 // workspaceReview：真实临时 git 仓库的端到端用例（init→commit→改动/暂存/未跟踪）。
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -20,7 +20,8 @@ beforeAll(() => {
   git(["config", "user.name", "test"]);
   git(["config", "core.autocrlf", "false"]);
   writeFileSync(path.join(dir, "a.ts"), "hello\nworld\n", "utf8");
-  git(["add", "a.ts"]);
+  writeFileSync(path.join(dir, "gone.ts"), "tracked\n", "utf8");
+  git(["add", "a.ts", "gone.ts"]);
   git(["commit", "-m", "init"]);
 });
 
@@ -41,8 +42,10 @@ describe("workspaceReviewFiles", () => {
     expect(result).not.toBeNull();
     const modified = result!.files.find((f) => f.path === "a.ts");
     expect(modified).toMatchObject({ additions: 1, deletions: 1 });
+    expect(modified?.mtime).toBe(statSync(path.join(dir, "a.ts")).mtimeMs);
     const untracked = result!.files.find((f) => f.path === "新建.md");
     expect(untracked).toMatchObject({ additions: 3, deletions: 0, untracked: true });
+    expect(untracked?.mtime).toBe(statSync(path.join(dir, "新建.md")).mtimeMs);
   });
 
   it("已暂存：只列 index 相对 HEAD 的改动", async () => {
@@ -50,8 +53,17 @@ describe("workspaceReviewFiles", () => {
     git(["add", "b.ts"]); // 暂存新文件
     const staged = await workspaceReviewFiles(dir, "staged");
     expect(staged!.files.map((f) => f.path)).toContain("b.ts");
+    expect(staged!.files.find((f) => f.path === "b.ts")?.mtime).toBe(statSync(path.join(dir, "b.ts")).mtimeMs);
     // 未跟踪文件不进已暂存作用域
     expect(staged!.files.some((f) => f.untracked)).toBe(false);
+  });
+
+  it("已暂存删除的文件 stat 失败时仍返回条目，但不带 mtime", async () => {
+    git(["rm", "gone.ts"]);
+    const staged = await workspaceReviewFiles(dir, "staged");
+    const deleted = staged!.files.find((f) => f.path === "gone.ts");
+    expect(deleted).toMatchObject({ additions: 0, deletions: 1 });
+    expect(deleted).not.toHaveProperty("mtime");
   });
 });
 

@@ -2,9 +2,13 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GitGraphData } from "../../../shared/ipc";
+import { zhCN } from "../lib/i18n";
 import { GitGraphDialog } from "./GitGraphDialog";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const t = (key: string) => key;
 
@@ -50,6 +54,22 @@ describe("GitGraphDialog", () => {
     expect(screen.getByText("main")).toBeTruthy();
     expect(screen.getByText("HEAD→")).toBeTruthy();
     expect(screen.getByText("v1.0")).toBeTruthy();
+  });
+
+  it("相对时间使用统一字典格式（分钟 / 小时）", async () => {
+    const now = new Date(2026, 11, 25, 12, 0, 0).getTime();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const timedGraph: GitGraphData = {
+      ...graph,
+      commits: graph.commits.map((commit, index) => ({
+        ...commit,
+        at: Math.floor((now - (index === 0 ? 5 * 60_000 : 3 * 3_600_000)) / 1000),
+      })),
+    };
+    mockBridge(timedGraph);
+    render(<GitGraphDialog t={(key) => zhCN[key] ?? key} root="D:/x" onClose={() => {}} />);
+    expect(await screen.findByText("5 分钟")).toBeTruthy();
+    expect(screen.getByText("3 小时")).toBeTruthy();
   });
 
   it("非仓库/失败：显示失败态", async () => {

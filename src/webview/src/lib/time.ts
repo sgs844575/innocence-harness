@@ -1,11 +1,27 @@
-/** 时间工具：相对时间（侧栏会话行）、思考时长短描述、问候分档。 */
+/** 时间工具：相对时间、思考时长短描述、问候分档。 */
 
-export function relativeTime(timestamp: number, now = Date.now()): string {
+function calendarDay(timestamp: number): number {
+  const date = new Date(timestamp);
+  return Math.floor(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000);
+}
+
+function formatRelativeTime(
+  t: (key: string) => string,
+  timestamp: number,
+  now: number,
+): string {
   const minutes = Math.max(0, Math.floor((now - timestamp) / 60_000));
-  if (minutes < 1) return "刚刚";
-  if (minutes < 60) return `${minutes}分`;
-  const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `${hours}时` : `${Math.floor(hours / 24)}天`;
+  if (minutes < 1) return t("time.justNow");
+  const dayDelta = calendarDay(now) - calendarDay(timestamp);
+  if (dayDelta === 1) return t("time.yesterday");
+  if (dayDelta > 1) return t("time.days").replace("{n}", String(dayDelta));
+  if (minutes < 60) return t("time.minutes").replace("{n}", String(minutes));
+  return t("time.hours").replace("{n}", String(Math.floor(minutes / 60)));
+}
+
+/** 相对时间：不到一分钟 / 当天 / 昨天 / 更早，文案统一走字典五档。 */
+export function relativeTime(t: (key: string) => string, timestamp: number, now: number = Date.now()): string {
+  return formatRelativeTime(t, timestamp, now);
 }
 
 /** 思考行的「持续了几秒/十几秒」式短描述。 */

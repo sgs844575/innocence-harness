@@ -3,9 +3,12 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Composer } from "./Composer";
-import type { HarnessSettings } from "../../../shared/ipc";
+import type { ChatContextUsageSnapshot, HarnessSettings } from "../../../shared/ipc";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const settings = {
   profiles: [{ id: "p1", name: "Provider", kind: "openai", apiKey: "", baseURL: "", enabled: true, models: [{ id: "model-1", source: "preset" }] }],
@@ -66,6 +69,46 @@ describe("Composer", () => {
     renderComposer({ mode: "landing", header: <button type="button">选择项目</button> });
     expect(screen.getByRole("button", { name: "选择项目" })).toBeTruthy();
     expect(screen.getByPlaceholderText("chat.placeholder")).toBeTruthy();
+  });
+
+  it("对话页状态行：无工作区显示快捷键，有工作区显示等宽路径", () => {
+    const { rerender } = renderComposer({ workspaceRoot: "" });
+    expect(screen.getByTestId("composer-status-row")).toHaveTextContent("composer.keyboardHint");
+    rerender(
+      <Composer
+        t={t} mode="existing" streaming={false} settings={settings} onPatchSettings={() => {}}
+        onSend={() => {}} onStop={() => {}} workspaceRoot="D:/repo"
+      />,
+    );
+    const status = screen.getByTestId("composer-status-row");
+    expect(status).toHaveTextContent("D:/repo");
+    expect(status.querySelector(".font-mono")).toBeTruthy();
+  });
+
+  it("对话页状态行右侧渲染上下文环与百分比", () => {
+    const contextUsage: ChatContextUsageSnapshot = {
+      inputTokens: 320,
+      contextWindow: 1000,
+      breakdown: { systemPrompt: 0, skills: 0, systemTools: 0, mcpTools: 0, messages: 320, other: 0 },
+      cache: { inputTokens: 320, cachedInputTokens: 0 },
+    };
+    renderComposer({ contextUsage });
+    expect(screen.getByTestId("chat-context-meter")).toBeTruthy();
+    expect(screen.getByTestId("composer-status-row")).toHaveTextContent("32%");
+  });
+
+  it.each([
+    { scrollHeight: 240, expected: "160px" },
+    { scrollHeight: 12, expected: "40px" },
+  ])("输入区自动高度钳制在 40–160px：$scrollHeight → $expected", ({ scrollHeight, expected }) => {
+    renderComposer();
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    Object.defineProperty(textarea, "scrollHeight", { configurable: true, value: scrollHeight });
+    vi.spyOn(window, "getComputedStyle").mockReturnValue({
+      getPropertyValue: (name: string) => name === "--layout-input-max-height" ? "160px" : name === "--layout-input-min-height" ? "40px" : "",
+    } as CSSStyleDeclaration);
+    fireEvent.change(textarea, { target: { value: "height" } });
+    expect(textarea.style.height).toBe(expected);
   });
 
   it("「+」菜单：附件项可用（打开文件选择器），@ 项写入前导符", async () => {

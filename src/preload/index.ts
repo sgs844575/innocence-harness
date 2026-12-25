@@ -154,6 +154,7 @@ const api: InnocenceCodeApi = {
   workspaceGitCheckout: (root, branch, create) =>
     ipcRenderer.invoke(IPC.workspaceGitCheckout, root, branch, create),
   workspaceGitGraph: (root) => ipcRenderer.invoke(IPC.workspaceGitGraph, root),
+  workspaceGitStageAll: (root) => ipcRenderer.invoke(IPC.workspaceGitStageAll, root),
   workspaceGitCommit: (root, message, stageAll) =>
     ipcRenderer.invoke(IPC.workspaceGitCommit, root, message, stageAll),
   workspaceGitPush: (root) => ipcRenderer.invoke(IPC.workspaceGitPush, root),

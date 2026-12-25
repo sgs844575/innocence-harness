@@ -85,7 +85,7 @@ export function WorkbenchView({ t, api, onOpenChat, onBack }: {
         : items.length === 0 && <p role="status" className="py-12 text-center text-(--color-muted)">{label(!api ? "unavailable" : "loading")}</p>}
       {items.length > 0 && <ul aria-busy={loading || busy} className="grid gap-3 sm:grid-cols-2">{items.map((item) => <li key={item.id} className="rounded-(--radius-pop) border border-(--color-border) bg-(--color-raised) p-4">
         <p title={item.name} className="truncate font-medium text-(--color-foreground-strong)">{item.name}</p>
-        <p className="mt-1 text-[12px] text-(--color-muted)">{relativeTime(Date.parse(item.updatedAt))}</p>
+        <p className="mt-1 text-[12px] text-(--color-muted)">{relativeTime(t, Date.parse(item.updatedAt))}</p>
         <div className="mt-3 flex items-center gap-2">
           <button type="button" onClick={() => { setVersion(0); setOpenedId(item.id); }} className="rounded-lg bg-(--color-brand) px-3 py-1 text-(--color-inverse) focus-visible:outline-2 focus-visible:outline-(--color-accent)">{label("open")}</button>
           {deleting === item.id

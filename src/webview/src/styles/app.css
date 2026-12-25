@@ -16,7 +16,7 @@
 }
 
 @theme {
-  /* 中性灰阶——所有表面色的基底。 */
+  /* 中性灰阶与字体身份。 */
   --color-neutral-50: oklch(98.5% 0 0);
   --color-neutral-100: oklch(97% 0 0);
   --color-neutral-200: oklch(92.2% 0 0);
@@ -28,44 +28,104 @@
   --color-neutral-800: oklch(26.9% 0 0);
   --color-neutral-900: oklch(20.5% 0 0);
   --color-neutral-950: oklch(14.5% 0 0);
-
-  /* 字体身份：界面系统黑体，代码等宽。 */
   --font-sans: "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "Maple Mono NF CN", "Cascadia Code", Consolas, "PingFang SC", "Microsoft YaHei", monospace;
 
-  /* 语义 token（浅色默认，.dark 下覆盖）。文字三级：foreground / muted(subtle) / faint(subtlest)。 */
-  --color-background: #f8f8f8; /* 主区画布 */
-  --color-sidebar: #f0f0f0; /* 页面底/侧栏 */
-  --color-raised: #ffffff; /* 输入卡、芯片（对齐参考的 input/card 面） */
-  --color-popup: #ffffff; /* 弹层 */
-  --color-panel: #ffffff; /* 面板（终端卡等） */
-  --color-surface: #0d0d0d08; /* 用户气泡底 */
-  --color-hover: #0d0d0d0d;
-  --color-selected: #0d0d0d0d;
-  --color-foreground: var(--color-neutral-800);
-  --color-foreground-strong: #0d0d0d;
-  --color-muted: #26262699;
-  --color-faint: #26262666;
-  --color-inverse: #ffffff; /* 品牌钮上的文字 */
-  --color-brand: #000000; /* 发送钮底 */
-  --color-border: #0d0d0d1a;
-  --color-border-hover: #0d0d0d26;
-  --color-hairline: #0d0d0d0f;
+  /* 字号、字重、行高与字距。 */
+  --font-size-ui: 14px;
+  --font-size-code: 14px;
+  --font-size-display: 38px;
+  --font-size-display-compact: 32px;
+  --font-size-heading: 16px;
+  --font-size-body: 14px;
+  --font-size-small: 13px;
+  --font-size-meta: 12px;
+  --font-size-kbd: 11px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-emphasis: 600;
+  --font-weight-strong: 700;
+  --line-height-display: 1.15;
+  --line-height-heading: 1.4;
+  --line-height-body: 1.6;
+  --line-height-small: 1.5;
+  --line-height-meta: 1.4;
+  --tracking-display: -0.02em;
+  --tracking-label: 0.08em;
+  --tracking-ui: 0.01em;
+  --tracking-kbd: 0.06em;
+
+  /* 间距、圆角、图标与焦点。 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-20: 80px;
+  --radius-card: 16px;
+  --radius-pop: 12px;
+  --radius-pill: 999px;
+  --radius-control: 10px;
+  --radius-control-sm: 6px;
+  --radius-row: 8px;
+  --radius-shell: 6px;
+  --border-width-hairline: 1px;
+  --icon-size-2xs: 12px;
+  --icon-size-xs: 14px;
+  --icon-size-sm: 16px;
+  --icon-size-md: 18px;
+  --icon-size-lg: 20px;
+  --icon-stroke: 1.5;
+  --context-ring-stroke: 2.5px;
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --state-disabled-opacity: 0.45;
+  --distance-hover: 1px;
+
+  /* ref 套浅色语义 token。 */
+  --color-background: #f8f8f8;
+  --color-sidebar: #f8f8f8;
+  --color-raised: #ffffff;
+  --color-popup: #ffffff;
+  --color-panel: #ffffff;
+  --color-surface: rgba(13, 13, 13, 0.03);
+  --color-hover: rgba(13, 13, 13, 0.05);
+  --color-selected: rgba(13, 13, 13, 0.05);
+  --color-foreground: #171717;
+  --color-foreground-strong: #171717;
+  --color-muted: rgba(23, 23, 23, 0.7);
+  --color-faint: #6b707c;
+  --color-text-secondary: rgba(23, 23, 23, 0.7);
+  --color-text-tertiary: rgba(23, 23, 23, 0.4);
+  --color-inverse: #ffffff;
+  --color-brand: #17191d;
+  --color-brand-hover: #2b2e35;
+  --color-border: rgba(13, 13, 13, 0.1);
+  --color-border-hover: rgba(13, 13, 13, 0.15);
+  --color-hairline: rgba(13, 13, 13, 0.05);
   --color-accent: #0b7fff;
-  --color-mode-accent: #e07b00; /* 权限「完全访问」橙 */
+  --color-mode-accent: #a15c00;
   --color-diff-add: #1e8a3e;
   --color-diff-del: #e03131;
   --color-tool-ok: #1e8a3e;
   --color-tool-err: #e03131;
-  --color-tool-warn: #e07b00;
-  --color-inline-code: #e6e6e6;
-  --color-markdown-code: #f6f6f7;
-  --color-markdown-code-header: #eeeeef;
+  --color-tool-warn: #a15c00;
+  --color-inline-code: #e6e9ef;
+  --color-markdown-code: #f0f2f6;
+  --color-markdown-code-header: #e7eaf0;
   --color-markdown-table: #ffffff;
-  --color-markdown-table-header: #f3f3f4;
-  --color-markdown-table-border: #0d0d0d1a;
+  --color-markdown-table-header: #f0f2f6;
+  --color-markdown-table-border: #d6dae1;
   --color-markdown-table-backdrop: #0d0d0db8;
-  /* 分组颜色（用户内容着色；灰阶取 muted 色系，彩色浅底可读）。 */
+  --color-window-close: #e81123;
+  --color-on-close: #ffffff;
+  --color-shadow: #000000;
   --color-group-gray: #6b7280;
   --color-group-red: #dc2626;
   --color-group-orange: #ea580c;
@@ -73,54 +133,197 @@
   --color-group-green: #16a34a;
   --color-group-blue: #2563eb;
   --color-group-purple: #9333ea;
+  --color-status-running: var(--color-accent);
+  --color-status-pinned: var(--color-foreground-strong);
+  --color-status-idle: var(--color-faint);
+  --color-status-unread: #0066dd;
+  --color-capsule-border: rgba(13, 13, 13, 0.1);
+  --color-capsule-border-hover: rgba(13, 13, 13, 0.15);
+  --color-row-hover: rgba(13, 13, 13, 0.05);
+  --color-row-selected: rgba(13, 13, 13, 0.05);
+  /* 右缘渐隐覆盖层需要不透明底色，避免透出下层文字。 */
+  --color-row-hover-solid: #ececec;
+  --color-row-selected-solid: #ececec;
+  --color-file-code: var(--color-group-blue);
+  --color-file-doc: var(--color-group-green);
+  --color-file-config: var(--color-group-yellow);
+  --color-code-keyword: var(--color-group-purple);
+  --color-code-string: var(--color-diff-add);
+  --color-code-comment: var(--color-faint);
+  --color-code-number: var(--color-mode-accent);
   --gradient-text-strong: #000000;
   --gradient-text-soft: #00000038;
 
-  --radius-card: 16px; /* 输入卡 */
-  --radius-pop: 12px; /* 弹层 */
-  --radius-pill: 999px;
-  --shadow-pop: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
-  --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.18);
+  /* 阴影：只经语义 token 与 color-mix 混合。 */
+  --shadow-card: 0 4px 16px color-mix(in srgb, var(--color-foreground-strong) 6%, transparent);
+  --shadow-pop: 0 12px 32px color-mix(in srgb, var(--color-foreground-strong) 14%, transparent), 0 2px 8px color-mix(in srgb, var(--color-foreground-strong) 8%, transparent);
+  --shadow-brand: 0 4px 12px color-mix(in srgb, var(--color-shadow) 12%, transparent);
+  --shadow-focus: 0 0 0 3px color-mix(in srgb, var(--color-accent) 16%, transparent);
+  --shadow-composer-soft: 0 1px 3px rgb(0 0 0 / 4%), 0 6px 18px rgb(0 0 0 / 4%);
+  --shadow-status-pop: 0 4px 20px rgb(0 0 0 / 8%);
+  --shadow-frame: 0 1px 2px 0 rgb(0 0 0 / 5%);
 
-  /* streamdown（shadcn 色系）→ 本地语义 token 桥接：缺这些别名时其按钮在浅色下无色。 */
+  /* 布局尺寸。 */
+  --layout-sidebar-width: 264px;
+  --layout-titlebar-height: 48px;
+  --layout-titlebar-hit: 46px;
+  --layout-content-max: 760px;
+  --layout-composer-max: 760px;
+  --layout-timeline-max: 760px;
+  --layout-chat-padding: 32px;
+  --layout-dock-width: 340px;
+  --layout-activity-height: 32px;
+  --layout-capsule-padding-inline-start: 8px;
+  --layout-capsule-padding-inline-end: 10px;
+  --layout-capsule-gap: 6px;
+  --layout-capsule-gap-narrow: 4px;
+  --layout-capsule-max-width: 256px;
+  --layout-capsule-border-width: 0.5px;
+  --layout-capsule-blur: 12px;
+  --layout-capsule-line-height: 21px;
+  --layout-capsule-secondary-line-height: 18px;
+  --layout-capsule-pop-width: 320px;
+  --layout-capsule-pop-offset: 4px;
+  --layout-capsule-pop-edge: 12px;
+  --layout-row-gap-narrow: 4px;
+  --layout-commit-dialog-width: 448px;
+  --layout-popup-provider-width: 160px;
+  --layout-composer-padding: 12px 14px;
+  --layout-composer-min-height: 140px;
+  --layout-input-max-height: 160px;
+  --layout-input-min-height: 40px;
+  --layout-control-height: 28px;
+  --layout-send-size: 32px;
+  --layout-card-min-height: 92px;
+  --layout-card-min-height-compact: 80px;
+  --layout-search-height: 36px;
+  --layout-sidebar-row-height: 32px;
+  --layout-sidebar-section-height: 28px;
+  --layout-sidebar-icon-btn: 24px;
+  --layout-sidebar-indent: 34px;
+  --layout-sidebar-footer-gap: 10px;
+  --layout-row-padding-inline: 10px;
+  --layout-row-padding-end: 4px;
+  --layout-list-gap: 4px;
+  --layout-dot-unread: 7px;
+  --layout-menu-width: 200px;
+  --layout-group-pop-width: 224px;
+  --layout-search-dialog-width: 512px;
+  --layout-frame-border-width: 0.5px;
+  --layout-sidebar-divider-width: 0px;
+
+  /* streamdown 桥接别名。 */
   --color-muted-foreground: var(--color-muted);
   --color-primary: var(--color-brand);
   --color-primary-foreground: var(--color-inverse);
 }
 
-/* 深色主形态：页面/侧栏为灰，主区为黑（主区左侧圆角浮在灰色页面上）。 */
+/* 深色主形态：ref 套与浅色同灰度，主区不再浮于更暗侧栏之上。 */
 .dark {
-  --color-background: #0d0d0d;
-  --color-sidebar: #1e1e1e;
+  --color-neutral-50: oklch(98.5% 0 0);
+  --color-neutral-100: oklch(97% 0 0);
+  --color-neutral-200: oklch(92.2% 0 0);
+  --color-neutral-300: oklch(87% 0 0);
+  --color-neutral-400: oklch(70.8% 0 0);
+  --color-neutral-500: oklch(55.6% 0 0);
+  --color-neutral-600: oklch(43.9% 0 0);
+  --color-neutral-700: oklch(37.1% 0 0);
+  --color-neutral-800: oklch(26.9% 0 0);
+  --color-neutral-900: oklch(20.5% 0 0);
+  --color-neutral-950: oklch(14.5% 0 0);
+  --font-sans: "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "Maple Mono NF CN", "Cascadia Code", Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+  --font-size-ui: 14px;
+  --font-size-code: 14px;
+  --font-size-display: 38px;
+  --font-size-display-compact: 32px;
+  --font-size-heading: 16px;
+  --font-size-body: 14px;
+  --font-size-small: 13px;
+  --font-size-meta: 12px;
+  --font-size-kbd: 11px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-emphasis: 600;
+  --font-weight-strong: 700;
+  --line-height-display: 1.15;
+  --line-height-heading: 1.4;
+  --line-height-body: 1.6;
+  --line-height-small: 1.5;
+  --line-height-meta: 1.4;
+  --tracking-display: -0.02em;
+  --tracking-label: 0.08em;
+  --tracking-ui: 0.01em;
+  --tracking-kbd: 0.06em;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-20: 80px;
+  --radius-card: 16px;
+  --radius-pop: 12px;
+  --radius-pill: 999px;
+  --radius-control: 10px;
+  --radius-control-sm: 6px;
+  --radius-row: 8px;
+  --radius-shell: 6px;
+  --border-width-hairline: 1px;
+  --icon-size-2xs: 12px;
+  --icon-size-xs: 14px;
+  --icon-size-sm: 16px;
+  --icon-size-md: 18px;
+  --icon-size-lg: 20px;
+  --icon-stroke: 1.5;
+  --context-ring-stroke: 2.5px;
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --state-disabled-opacity: 0.45;
+  --distance-hover: 1px;
+
+  --color-background: #161616;
+  --color-sidebar: #161616;
   --color-raised: #2b2b2b;
   --color-popup: #2b2b2b;
   --color-panel: #202020;
-  --color-surface: #ffffff0d;
-  --color-hover: #ffffff0d;
-  --color-selected: #ffffff1a;
-  --color-foreground: var(--color-neutral-300);
-  --color-foreground-strong: #f8f8f8;
-  --color-muted: #d4d4d499;
-  --color-faint: #d4d4d44d;
-  --color-inverse: #000000;
-  --color-brand: #ffffff;
-  --color-border: #ffffff1a;
-  --color-border-hover: #ffffff26;
-  --color-hairline: #ffffff0d;
+  --color-surface: rgba(255, 255, 255, 0.05);
+  --color-hover: rgba(255, 255, 255, 0.05);
+  --color-selected: rgba(255, 255, 255, 0.1);
+  --color-foreground: #f5f5f5;
+  --color-foreground-strong: #f5f5f5;
+  --color-muted: rgba(222, 222, 222, 0.65);
+  --color-faint: #989ca6;
+  --color-text-secondary: rgba(222, 222, 222, 0.6);
+  --color-text-tertiary: rgba(222, 222, 222, 0.3);
+  --color-inverse: #17191d;
+  --color-brand: #f4f4f5;
+  --color-brand-hover: #f7f7f8;
+  --color-border: rgba(255, 255, 255, 0.1);
+  --color-border-hover: rgba(255, 255, 255, 0.15);
+  --color-hairline: rgba(255, 255, 255, 0.05);
   --color-accent: #4099ff;
-  --color-mode-accent: #ff8a30;
+  --color-mode-accent: #ff9a52;
   --color-diff-add: #46bf72;
   --color-diff-del: #ff5c5c;
   --color-tool-ok: #46bf72;
   --color-tool-err: #ff5c5c;
-  --color-tool-warn: #ff8a30;
-  --color-inline-code: #363636;
-  --color-markdown-code: #171717;
-  --color-markdown-code-header: #202020;
-  --color-markdown-table: #171717;
-  --color-markdown-table-header: #191919;
-  --color-markdown-table-border: #ffffff1a;
+  --color-tool-warn: #ff9a52;
+  --color-inline-code: #30333a;
+  --color-markdown-code: #15171a;
+  --color-markdown-code-header: #1e2025;
+  --color-markdown-table: #191b1f;
+  --color-markdown-table-header: #202228;
+  --color-markdown-table-border: #ffffff17;
   --color-markdown-table-backdrop: #000000b8;
+  --color-window-close: #e81123;
+  --color-on-close: #ffffff;
+  --color-shadow: #000000;
   --color-group-gray: #9ca3af;
   --color-group-red: #f87171;
   --color-group-orange: #fb923c;
@@ -128,45 +331,194 @@
   --color-group-green: #4ade80;
   --color-group-blue: #60a5fa;
   --color-group-purple: #c084fc;
+  --color-status-running: var(--color-accent);
+  --color-status-pinned: var(--color-foreground-strong);
+  --color-status-idle: var(--color-faint);
+  --color-status-unread: #80beff;
+  --color-capsule-border: rgba(255, 255, 255, 0.1);
+  --color-capsule-border-hover: rgba(255, 255, 255, 0.15);
+  --color-row-hover: rgba(255, 255, 255, 0.1);
+  --color-row-selected: rgba(255, 255, 255, 0.1);
+  /* 右缘渐隐覆盖层需要不透明底色，避免透出下层文字。 */
+  --color-row-hover-solid: #2d2d2d;
+  --color-row-selected-solid: #2d2d2d;
+  --color-file-code: var(--color-group-blue);
+  --color-file-doc: var(--color-group-green);
+  --color-file-config: var(--color-group-yellow);
+  --color-code-keyword: var(--color-group-purple);
+  --color-code-string: var(--color-diff-add);
+  --color-code-comment: var(--color-faint);
+  --color-code-number: var(--color-mode-accent);
   --gradient-text-strong: #ffffff;
   --gradient-text-soft: #ffffff38;
-  --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.4);
+
+  --shadow-card: inset 0 1px 0 color-mix(in srgb, var(--color-foreground-strong) 4%, transparent), 0 16px 40px color-mix(in srgb, var(--color-shadow) 28%, transparent);
+  --shadow-pop: 0 18px 48px color-mix(in srgb, var(--color-shadow) 48%, transparent), 0 2px 8px color-mix(in srgb, var(--color-shadow) 32%, transparent);
+  --shadow-brand: 0 4px 12px color-mix(in srgb, var(--color-shadow) 28%, transparent);
+  --shadow-focus: 0 0 0 3px color-mix(in srgb, var(--color-accent) 16%, transparent);
+  --shadow-composer-soft: none;
+  --shadow-status-pop: 0 4px 20px rgb(0 0 0 / 8%);
+  --shadow-frame: 0 1px 2px 0 rgb(0 0 0 / 5%);
+
+  --layout-sidebar-width: 264px;
+  --layout-titlebar-height: 48px;
+  --layout-titlebar-hit: 46px;
+  --layout-content-max: 760px;
+  --layout-composer-max: 760px;
+  --layout-timeline-max: 760px;
+  --layout-chat-padding: 32px;
+  --layout-dock-width: 340px;
+  --layout-activity-height: 32px;
+  --layout-capsule-padding-inline-start: 8px;
+  --layout-capsule-padding-inline-end: 10px;
+  --layout-capsule-gap: 6px;
+  --layout-capsule-gap-narrow: 4px;
+  --layout-capsule-max-width: 256px;
+  --layout-capsule-border-width: 0.5px;
+  --layout-capsule-blur: 12px;
+  --layout-capsule-line-height: 21px;
+  --layout-capsule-secondary-line-height: 18px;
+  --layout-capsule-pop-width: 320px;
+  --layout-capsule-pop-offset: 4px;
+  --layout-capsule-pop-edge: 12px;
+  --layout-row-gap-narrow: 4px;
+  --layout-commit-dialog-width: 448px;
+  --layout-popup-provider-width: 160px;
+  --layout-composer-padding: 12px 14px;
+  --layout-composer-min-height: 140px;
+  --layout-input-max-height: 160px;
+  --layout-input-min-height: 40px;
+  --layout-control-height: 28px;
+  --layout-send-size: 32px;
+  --layout-card-min-height: 92px;
+  --layout-card-min-height-compact: 80px;
+  --layout-search-height: 36px;
+  --layout-sidebar-row-height: 32px;
+  --layout-sidebar-section-height: 28px;
+  --layout-sidebar-icon-btn: 24px;
+  --layout-sidebar-indent: 34px;
+  --layout-sidebar-footer-gap: 10px;
+  --layout-row-padding-inline: 10px;
+  --layout-row-padding-end: 4px;
+  --layout-list-gap: 4px;
+  --layout-dot-unread: 7px;
+  --layout-menu-width: 200px;
+  --layout-group-pop-width: 224px;
+  --layout-search-dialog-width: 512px;
+  --layout-frame-border-width: 0.5px;
+  --layout-sidebar-divider-width: 0px;
+
+  --color-muted-foreground: var(--color-muted);
+  --color-primary: var(--color-brand);
+  --color-primary-foreground: var(--color-inverse);
 }
 
-/* 暗色界面里内嵌的浅色作用域（代码预览的浅色卡）：重新声明浅色 token。
-   与 @theme 的浅色默认值同步（新增语义 token 时两侧都要加）。 */
+/* 暗色界面里内嵌的浅色作用域：与 @theme 的 ref 浅色值逐项同步。 */
 .light-scope {
+  --color-neutral-50: oklch(98.5% 0 0);
+  --color-neutral-100: oklch(97% 0 0);
+  --color-neutral-200: oklch(92.2% 0 0);
+  --color-neutral-300: oklch(87% 0 0);
+  --color-neutral-400: oklch(70.8% 0 0);
+  --color-neutral-500: oklch(55.6% 0 0);
+  --color-neutral-600: oklch(43.9% 0 0);
+  --color-neutral-700: oklch(37.1% 0 0);
+  --color-neutral-800: oklch(26.9% 0 0);
+  --color-neutral-900: oklch(20.5% 0 0);
+  --color-neutral-950: oklch(14.5% 0 0);
+  --font-sans: "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "Maple Mono NF CN", "Cascadia Code", Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+  --font-size-ui: 14px;
+  --font-size-code: 14px;
+  --font-size-display: 38px;
+  --font-size-display-compact: 32px;
+  --font-size-heading: 16px;
+  --font-size-body: 14px;
+  --font-size-small: 13px;
+  --font-size-meta: 12px;
+  --font-size-kbd: 11px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-emphasis: 600;
+  --font-weight-strong: 700;
+  --line-height-display: 1.15;
+  --line-height-heading: 1.4;
+  --line-height-body: 1.6;
+  --line-height-small: 1.5;
+  --line-height-meta: 1.4;
+  --tracking-display: -0.02em;
+  --tracking-label: 0.08em;
+  --tracking-ui: 0.01em;
+  --tracking-kbd: 0.06em;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-20: 80px;
+  --radius-card: 16px;
+  --radius-pop: 12px;
+  --radius-pill: 999px;
+  --radius-control: 10px;
+  --radius-control-sm: 6px;
+  --radius-row: 8px;
+  --radius-shell: 6px;
+  --border-width-hairline: 1px;
+  --icon-size-2xs: 12px;
+  --icon-size-xs: 14px;
+  --icon-size-sm: 16px;
+  --icon-size-md: 18px;
+  --icon-size-lg: 20px;
+  --icon-stroke: 1.5;
+  --context-ring-stroke: 2.5px;
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --state-disabled-opacity: 0.45;
+  --distance-hover: 1px;
+
   --color-background: #f8f8f8;
-  --color-sidebar: #f0f0f0;
+  --color-sidebar: #f8f8f8;
   --color-raised: #ffffff;
   --color-popup: #ffffff;
   --color-panel: #ffffff;
-  --color-surface: #0d0d0d08;
-  --color-hover: #0d0d0d0d;
-  --color-selected: #0d0d0d0d;
-  --color-foreground: var(--color-neutral-800);
-  --color-foreground-strong: #0d0d0d;
-  --color-muted: #26262699;
-  --color-faint: #26262666;
+  --color-surface: rgba(13, 13, 13, 0.03);
+  --color-hover: rgba(13, 13, 13, 0.05);
+  --color-selected: rgba(13, 13, 13, 0.05);
+  --color-foreground: #171717;
+  --color-foreground-strong: #171717;
+  --color-muted: rgba(23, 23, 23, 0.7);
+  --color-faint: #6b707c;
+  --color-text-secondary: rgba(23, 23, 23, 0.7);
+  --color-text-tertiary: rgba(23, 23, 23, 0.4);
   --color-inverse: #ffffff;
-  --color-brand: #000000;
-  --color-border: #0d0d0d1a;
-  --color-border-hover: #0d0d0d26;
-  --color-hairline: #0d0d0d0f;
+  --color-brand: #17191d;
+  --color-brand-hover: #2b2e35;
+  --color-border: rgba(13, 13, 13, 0.1);
+  --color-border-hover: rgba(13, 13, 13, 0.15);
+  --color-hairline: rgba(13, 13, 13, 0.05);
   --color-accent: #0b7fff;
-  --color-mode-accent: #e07b00;
+  --color-mode-accent: #a15c00;
   --color-diff-add: #1e8a3e;
   --color-diff-del: #e03131;
   --color-tool-ok: #1e8a3e;
   --color-tool-err: #e03131;
-  --color-tool-warn: #e07b00;
-  --color-inline-code: #e6e6e6;
-  --color-markdown-code: #f6f6f7;
-  --color-markdown-code-header: #eeeeef;
+  --color-tool-warn: #a15c00;
+  --color-inline-code: #e6e9ef;
+  --color-markdown-code: #f0f2f6;
+  --color-markdown-code-header: #e7eaf0;
   --color-markdown-table: #ffffff;
-  --color-markdown-table-header: #f3f3f4;
-  --color-markdown-table-border: #0d0d0d1a;
+  --color-markdown-table-header: #f0f2f6;
+  --color-markdown-table-border: #d6dae1;
   --color-markdown-table-backdrop: #0d0d0db8;
+  --color-window-close: #e81123;
+  --color-on-close: #ffffff;
+  --color-shadow: #000000;
   --color-group-gray: #6b7280;
   --color-group-red: #dc2626;
   --color-group-orange: #ea580c;
@@ -174,18 +526,90 @@
   --color-group-green: #16a34a;
   --color-group-blue: #2563eb;
   --color-group-purple: #9333ea;
-  --color-primary: var(--color-brand);
-  --color-primary-foreground: var(--color-inverse);
+  --color-status-running: var(--color-accent);
+  --color-status-pinned: var(--color-foreground-strong);
+  --color-status-idle: var(--color-faint);
+  --color-status-unread: #0066dd;
+  --color-capsule-border: rgba(13, 13, 13, 0.1);
+  --color-capsule-border-hover: rgba(13, 13, 13, 0.15);
+  --color-row-hover: rgba(13, 13, 13, 0.05);
+  --color-row-selected: rgba(13, 13, 13, 0.05);
+  /* 右缘渐隐覆盖层需要不透明底色，避免透出下层文字。 */
+  --color-row-hover-solid: #ececec;
+  --color-row-selected-solid: #ececec;
+  --color-file-code: var(--color-group-blue);
+  --color-file-doc: var(--color-group-green);
+  --color-file-config: var(--color-group-yellow);
+  --color-code-keyword: var(--color-group-purple);
+  --color-code-string: var(--color-diff-add);
+  --color-code-comment: var(--color-faint);
+  --color-code-number: var(--color-mode-accent);
   --gradient-text-strong: #000000;
   --gradient-text-soft: #00000038;
-  --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.18);
+
+  --shadow-card: 0 4px 16px color-mix(in srgb, var(--color-foreground-strong) 6%, transparent);
+  --shadow-pop: 0 12px 32px color-mix(in srgb, var(--color-foreground-strong) 14%, transparent), 0 2px 8px color-mix(in srgb, var(--color-foreground-strong) 8%, transparent);
+  --shadow-brand: 0 4px 12px color-mix(in srgb, var(--color-shadow) 12%, transparent);
+  --shadow-focus: 0 0 0 3px color-mix(in srgb, var(--color-accent) 16%, transparent);
+  --shadow-composer-soft: 0 1px 3px rgb(0 0 0 / 4%), 0 6px 18px rgb(0 0 0 / 4%);
+  --shadow-status-pop: 0 4px 20px rgb(0 0 0 / 8%);
+  --shadow-frame: 0 1px 2px 0 rgb(0 0 0 / 5%);
+
+  --layout-sidebar-width: 264px;
+  --layout-titlebar-height: 48px;
+  --layout-titlebar-hit: 46px;
+  --layout-content-max: 760px;
+  --layout-composer-max: 760px;
+  --layout-timeline-max: 760px;
+  --layout-chat-padding: 32px;
+  --layout-dock-width: 340px;
+  --layout-activity-height: 32px;
+  --layout-capsule-padding-inline-start: 8px;
+  --layout-capsule-padding-inline-end: 10px;
+  --layout-capsule-gap: 6px;
+  --layout-capsule-gap-narrow: 4px;
+  --layout-capsule-max-width: 256px;
+  --layout-capsule-border-width: 0.5px;
+  --layout-capsule-blur: 12px;
+  --layout-capsule-line-height: 21px;
+  --layout-capsule-secondary-line-height: 18px;
+  --layout-capsule-pop-width: 320px;
+  --layout-capsule-pop-offset: 4px;
+  --layout-capsule-pop-edge: 12px;
+  --layout-row-gap-narrow: 4px;
+  --layout-commit-dialog-width: 448px;
+  --layout-popup-provider-width: 160px;
+  --layout-composer-padding: 12px 14px;
+  --layout-composer-min-height: 140px;
+  --layout-input-max-height: 160px;
+  --layout-input-min-height: 40px;
+  --layout-control-height: 28px;
+  --layout-send-size: 32px;
+  --layout-card-min-height: 92px;
+  --layout-card-min-height-compact: 80px;
+  --layout-search-height: 36px;
+  --layout-sidebar-row-height: 32px;
+  --layout-sidebar-section-height: 28px;
+  --layout-sidebar-icon-btn: 24px;
+  --layout-sidebar-indent: 34px;
+  --layout-sidebar-footer-gap: 10px;
+  --layout-row-padding-inline: 10px;
+  --layout-row-padding-end: 4px;
+  --layout-list-gap: 4px;
+  --layout-dot-unread: 7px;
+  --layout-menu-width: 200px;
+  --layout-group-pop-width: 224px;
+  --layout-search-dialog-width: 512px;
+  --layout-frame-border-width: 0.5px;
+  --layout-sidebar-divider-width: 0px;
+
+  --color-muted-foreground: var(--color-muted);
+  --color-primary: var(--color-brand);
+  --color-primary-foreground: var(--color-inverse);
 }
 
 @layer base {
   :root {
-    /* 界面/代码字号（外观设置注入 documentElement 内联值覆盖）。 */
-    --font-size-ui: 14px;
-    --font-size-code: 14px;
     /* 动效 token 标尺（transitions.dev 体系）：所有动画/过渡只引用这些变量，不硬编码 ms。 */
     --duration-stagger: 40ms; /* 逐级错峰间隔 */
     --duration-micro: 80ms; /* 微延迟 */
@@ -227,6 +651,12 @@
   #root {
     height: 100dvh;
     overflow: hidden;
+  }
+
+  button:focus-visible,
+  textarea:focus-visible {
+    outline: var(--focus-ring-width) solid var(--color-accent);
+    outline-offset: var(--focus-ring-offset);
   }
 }
 
@@ -420,6 +850,34 @@
     }
   }
 
+  /* 右侧抽屉：从视口右缘滑入，宽度过渡由宿主布局负责。 */
+  .drawer-in[data-state="open"] {
+    animation: drawer-open var(--duration-fast) var(--ease-smooth-out);
+  }
+  .drawer-in[data-state="closed"] {
+    animation: drawer-close var(--duration-quick) var(--ease-smooth-out);
+  }
+  @keyframes drawer-open {
+    from {
+      opacity: 0;
+      transform: translateX(var(--distance-medium));
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes drawer-close {
+    from {
+      opacity: 1;
+      transform: none;
+    }
+    to {
+      opacity: 0;
+      transform: translateX(var(--distance-medium));
+    }
+  }
+
   /* 模态开合（modal 片段）：居中缩放，开慢关快。 */
   .modal-in[data-state="open"] {
     animation: modal-open var(--duration-fast) var(--ease-smooth-out);
@@ -566,30 +1024,6 @@
     }
     to {
       transform: translateX(100%);
-    }
-  }
-
-  /* 侧栏分组拖拽：accent 落点指示线（上/下缘由组件定位）+ 落定位移动画。 */
-  .drop-indicator {
-    position: absolute;
-    left: 4px;
-    right: 4px;
-    height: 2px;
-    border-radius: 1px;
-    background: var(--color-accent);
-    pointer-events: none;
-  }
-  .drop-settle {
-    animation: drop-settle var(--duration-fast) var(--ease-smooth-out);
-  }
-  @keyframes drop-settle {
-    from {
-      opacity: 0.4;
-      transform: translateY(var(--distance-micro));
-    }
-    to {
-      opacity: 1;
-      transform: none;
     }
   }
 
@@ -867,28 +1301,18 @@
   padding: 0.5rem 0.625rem;
 }
 
-/* 会话行标题悬停轮播：超长文本缓慢来回滚动（距离/时长由组件内联变量注入）。 */
-@keyframes marquee-x {
-  from {
-    transform: translateX(0);
-  }
-  to {
-    transform: translateX(var(--marquee-x, 0px));
-  }
-}
-.marquee-title {
-  animation: marquee-x var(--marquee-duration, 6s) ease-in-out 0.4s infinite alternate;
-}
+/* 会话行标题悬停轮播已退场；超长标题统一使用 OverflowFade 覆盖层。 */
 
 @media (prefers-reduced-motion: reduce) {
   .dropdown-in,
+  .drawer-in,
   .modal-in,
+  .animate-spin,
   .toast-in,
   .rise-in,
   .stagger-in,
   .text-swap,
-  .icon-swap,
-  .drop-settle {
+  .icon-swap {
     animation: none;
   }
   .acc-panel {
@@ -905,8 +1329,5 @@
     animation: none;
     background: none;
     color: var(--color-foreground);
-  }
-  .marquee-title {
-    animation: none;
   }
 }

@@ -2,13 +2,14 @@
 // （chat/settings/automation）+ 搜索浮层 + 错误 toast。
 import { startSkillCreation } from "./state/skillCreation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AppInfo, ThemeMode } from "../../shared/ipc";
+import type { AppInfo, InnocenceCodeApi, ReviewFileEntry, ThemeMode } from "../../shared/ipc";
 import type { HarnessSettingsPatch } from "../../shared/settingsPatch";
 import { api, hasBridge } from "./lib/ipc";
 import { createT } from "./lib/i18n";
 import { applyTheme } from "./lib/theme";
 import { AppShell, type ShellView } from "./components/AppShell";
 import { TitleBar } from "./components/TitleBar";
+import { TitleBarCommitButton } from "./components/TitleBarCommitButton";
 import { WorkspaceEditorLauncher } from "./components/EditorLauncher";
 import { Sidebar } from "./components/Sidebar";
 import { Landing } from "./components/Landing";
@@ -26,7 +27,10 @@ import { useSidebarState } from "./state/useSidebarState";
 import { useArchivedSessionGuard } from "./state/useArchivedSessionGuard";
 import { loadUiState, patchUiState } from "./state/uiState";
 import { useSubagentRuns } from "./state/useSubagentRuns";
-import { groupRunsByLiveness, runForTaskRow, runsForSession, type SubagentRun, type TaskRowClue } from "./state/subagentRuns";
+import { useProjectChanges } from "./state/useProjectChanges";
+import { groupRunsByLiveness, runForTaskRow, runsForSession, type TaskRowClue } from "./state/subagentRuns";
+import { finishedThisTurn, type CapsuleInput } from "./state/capsuleRow";
+import type { CapsuleRunRow, PrimaryDockTab } from "./components/capsule/CapsuleRow";
 import { RightDock } from "./components/RightDock";
 import { clampDockWidth, DEFAULT_DOCK_WIDTH, type DockFilePayload, type DockTabInstance, type DockTabKind } from "./state/dockTabs";
 import { AuxChatView } from "./components/AuxChatView";
@@ -38,7 +42,6 @@ import { BrowserAccess } from "./components/settings/BrowserAccess";
 import { latestTodos, type ToolRowModel } from "./components/chat/toolRows";
 import { streamDisplayFromSettings } from "./components/chat/toolGrouping";
 import type { ComposerDraft } from "./components/Composer";
-import type { CapsuleSubagentItem, GitCapsuleData } from "./components/GitCapsule";
 import { BranchPicker } from "./components/BranchPicker";
 import { GitGraphDialog } from "./components/GitGraphDialog";
 import { AppMenu } from "./components/AppMenu";
@@ -50,6 +53,48 @@ import { DEFAULT_CODE_THEME_DARK, DEFAULT_CODE_THEME_LIGHT } from "../../shared/
 const APP_NAME = "InnocenceHarness";
 /** 「…」菜单「反馈问题」入口。 */
 const ISSUES_URL = "https://github.com/sgs844575/innocence-harness/issues";
+
+type GitChanges = NonNullable<Awaited<ReturnType<InnocenceCodeApi["workspaceGitChanges"]>>>;
+
+interface SessionGitState {
+  root: string;
+  branch: string | null;
+  changes?: GitChanges;
+}
+
+interface ReviewFilesState {
+  root: string;
+  loaded: boolean;
+  files: ReviewFileEntry[];
+}
+
+/** 两个审查作用域按路径合并；同路径增删数相加，修改时间取最新。 */
+function mergeReviewFiles(
+  unstaged: readonly ReviewFileEntry[],
+  staged: readonly ReviewFileEntry[],
+): ReviewFileEntry[] {
+  const byPath = new Map<string, ReviewFileEntry>();
+  for (const file of [...unstaged, ...staged]) {
+    const existing = byPath.get(file.path);
+    if (!existing) {
+      byPath.set(file.path, { ...file });
+      continue;
+    }
+    const mtime = existing.mtime === undefined
+      ? file.mtime
+      : file.mtime === undefined
+        ? existing.mtime
+        : Math.max(existing.mtime, file.mtime);
+    byPath.set(file.path, {
+      ...existing,
+      additions: existing.additions + file.additions,
+      deletions: existing.deletions + file.deletions,
+      untracked: existing.untracked === true || file.untracked === true,
+      ...(mtime !== undefined ? { mtime } : {}),
+    });
+  }
+  return [...byPath.values()];
+}
 
 export function App(): React.JSX.Element {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
@@ -108,6 +153,7 @@ export function App(): React.JSX.Element {
   const [dockOpen, setDockOpen] = useState(false);
   const [dockTabs, setDockTabs] = useState<DockTabInstance[]>([]);
   const [activeDockTabId, setActiveDockTabId] = useState<string | null>(null);
+  const [lastTerminalTabId, setLastTerminalTabId] = useState<string | null>(null);
   const dockTabsRef = useRef(dockTabs);
   dockTabsRef.current = dockTabs;
   const nextTerminalSeqRef = useRef(0);
@@ -152,7 +198,7 @@ export function App(): React.JSX.Element {
   const newDockTab = useCallback(
     (kind: DockTabKind) => {
       setDockOpen(true);
-      if (kind === "subagents" || kind === "review") {
+      if (kind === "subagents" || kind === "review" || kind === "todo") {
         if (kind === "subagents") setSubagentsArchive(false);
         setDockTabs((tabs) =>
           tabs.some((tab) => tab.id === kind)
@@ -178,6 +224,7 @@ export function App(): React.JSX.Element {
         };
         setDockTabs((tabs) => [...tabs, tab]);
         setActiveDockTabId(tab.id);
+        if (kind === "terminal") setLastTerminalTabId(tab.id);
         return;
       }
       if (kind === "browser") {
@@ -208,6 +255,14 @@ export function App(): React.JSX.Element {
     [sessions.sessions, sessions.activeId, sessions.pendingProject, t, showError],
   );
 
+  /** 激活实例 chip；终端被激活时同步固定「终端」页签的最近实例锚点。 */
+  const activateDockTab = useCallback((id: string) => {
+    setActiveDockTabId(id);
+    if (dockTabsRef.current.find((tab) => tab.id === id)?.kind === "terminal") {
+      setLastTerminalTabId(id);
+    }
+  }, []);
+
   /** 关闭 dock 标签：aux 标签连同其会话删除（运行时资源由 sessionDelete 释放）。 */
   const closeDockTab = useCallback((id: string) => {
     const tab = dockTabsRef.current.find((candidate) => candidate.id === id);
@@ -215,6 +270,12 @@ export function App(): React.JSX.Element {
     const next = dockTabsRef.current.filter((candidate) => candidate.id !== id);
     setDockTabs(next);
     setActiveDockTabId((current) => (current === id ? (next.at(-1)?.id ?? null) : current));
+    setLastTerminalTabId((current) => {
+      if (current !== id) return current;
+      return next
+        .filter((candidate) => candidate.kind === "terminal")
+        .sort((a, b) => b.createdAt - a.createdAt)[0]?.id ?? null;
+    });
   }, []);
 
   /** 浏览器标签的页面标题/favicon 回写（chip 文案/图标）。 */
@@ -261,7 +322,30 @@ export function App(): React.JSX.Element {
     setSubagentsArchive(true);
   }, [newDockTab]);
 
-  /** 胶囊存活行「暂停」钮：取消该子代理运行（终态经 lifecycle 事件回流面板）。 */
+  /** 胶囊与固定页签共用的命令出口：打开对应停靠页，子代理可带定位选项。 */
+  const openPrimaryDockTab = useCallback(
+    (tab: PrimaryDockTab, opts?: { archive?: boolean; runId?: string }) => {
+      if (tab === "subagents") {
+        if (opts?.runId) openSubagentChild(opts.runId);
+        else if (opts?.archive) openCapsuleSubagents();
+        else newDockTab("subagents");
+        return;
+      }
+      if (tab === "terminal") {
+        const terminal = dockTabsRef.current.find((candidate) => candidate.id === lastTerminalTabId)
+          ?? dockTabsRef.current
+            .filter((candidate) => candidate.kind === "terminal")
+            .sort((a, b) => b.createdAt - a.createdAt)[0];
+        if (terminal) activateDockTab(terminal.id);
+        else newDockTab("terminal");
+        return;
+      }
+      newDockTab(tab);
+    },
+    [activateDockTab, lastTerminalTabId, newDockTab, openCapsuleSubagents, openSubagentChild],
+  );
+
+  /** 胶囊存活行「停止」钮：取消该子代理运行（终态经 lifecycle 事件回流面板）。 */
   const cancelSubagent = useCallback(
     (childId: string) => {
       if (!hasBridge() || sessions.activeId === null) return;
@@ -277,22 +361,6 @@ export function App(): React.JSX.Element {
     patchUiState({ terminalPanelOpen });
   }, [terminalPanelOpen]);
   const toggleTerminalPanel = useCallback(() => setTerminalPanelOpen((value) => !value), []);
-  /** 底部面板内存活的终端数（TerminalPanel 上报；收合不杀 shell，仍计为存活）。 */
-  const [panelTerminalCount, setPanelTerminalCount] = useState(0);
-  const handlePanelTerminalsChange = useCallback((count: number) => setPanelTerminalCount(count), []);
-
-  /** 胶囊「终端」行：底部面板有存活终端 → 展开面板实时展示；否则激活 dock 终端标签。 */
-  const openCapsuleTerminals = useCallback(() => {
-    if (panelTerminalCount > 0) {
-      setTerminalPanelOpen(true);
-      return;
-    }
-    const firstTerminal = dockTabsRef.current.find((tab) => tab.kind === "terminal");
-    if (firstTerminal) {
-      setActiveDockTabId(firstTerminal.id);
-      setDockOpen(true);
-    }
-  }, [panelTerminalCount]);
 
   /** 时间线文件行：在 dock 打开/刷新该文件的标签（编辑/写入 = 修改内容，读取 = 原文）。 */
   const openDockFile = useCallback((row: ToolRowModel) => {
@@ -463,87 +531,147 @@ export function App(): React.JSX.Element {
     };
   }, [sessions.pendingProject]);
 
-  // Git 浮动面板：会话根（回落全局工作区）的分支 + 更改统计；流式结束后刷新。
+  // 会话根（回落全局工作区）的分支 + 更改统计；流式结束后刷新。
   const activeSession = sessions.sessions.find((session) => session.id === sessions.activeId);
   const sessionRoot = activeSession?.workspaceRoot?.trim() || settings?.workspaceRoot?.trim() || "";
   // 标题栏项目/分支胶囊只反映会话自身绑定的项目（不回落全局工作区），与侧边栏
-  // 「任务」分组口径一致；Git 胶囊/终端/审查仍用 sessionRoot（agent 实际工作目录）。
+  // 「任务」分组口径一致；提交/审查仍用 sessionRoot（agent 实际工作目录）。
   const titleProjectRoot = activeSession?.workspaceRoot?.trim() ?? "";
-  const [capsuleGit, setCapsuleGit] = useState<Pick<GitCapsuleData, "branch" | "changes">>({ branch: null });
-  // 分支面板检出成功后自增，驱动 Git 数据重拉。
+  const [sessionGit, setSessionGit] = useState<SessionGitState>({ root: "", branch: null });
+  const [reviewFiles, setReviewFiles] = useState<ReviewFilesState>({ root: "", loaded: false, files: [] });
+  // 分支面板检出、暂存或提交成功后自增，驱动 Git 数据重拉。
   const [gitTick, setGitTick] = useState(0);
+  const [streamEndTick, setStreamEndTick] = useState(0);
+  const wasStreamingRef = useRef(chat.streaming);
+  useEffect(() => {
+    if (wasStreamingRef.current && !chat.streaming) setStreamEndTick((tick) => tick + 1);
+    wasStreamingRef.current = chat.streaming;
+  }, [chat.streaming]);
   // Git 图谱对话框：非 null = 打开（值为目标工作区根）。
   const [graphRoot, setGraphRoot] = useState<string | null>(null);
+  // 更改页与标题栏共用同一个提交弹层；外部打开请求携带预选动作。
+  const [commitRequest, setCommitRequest] = useState<{ id: number; initialAction?: "commit" | "commitPush" } | null>(null);
+
   useEffect(() => {
     if (!hasBridge() || sessionRoot === "") {
-      setCapsuleGit({ branch: null });
+      setSessionGit({ root: "", branch: null });
+      setReviewFiles({ root: "", loaded: false, files: [] });
       return;
     }
     let cancelled = false;
+    setSessionGit({ root: sessionRoot, branch: null });
+    setReviewFiles({ root: sessionRoot, loaded: false, files: [] });
     void api.workspaceGitBranch(sessionRoot).then((branch) => {
-      if (!cancelled) setCapsuleGit((current) => ({ ...current, branch }));
-    }).catch(() => undefined);
+      if (!cancelled) setSessionGit((current) => current.root === sessionRoot ? { ...current, branch } : current);
+    }).catch(() => {
+      if (!cancelled) setSessionGit((current) => current.root === sessionRoot ? { ...current, branch: null } : current);
+    });
     void api.workspaceGitChanges(sessionRoot).then((changes) => {
-      // 非 Git 仓库返回 null 也要落（清掉上一仓库的残留统计），否则
-      // 切换项目后 isGitRepo 会被旧数据钉住。
-      if (!cancelled) setCapsuleGit((current) => ({ ...current, changes: changes ?? undefined }));
-    }).catch(() => undefined);
+      if (!cancelled) setSessionGit((current) => current.root === sessionRoot ? { ...current, changes: changes ?? undefined } : current);
+    }).catch(() => {
+      if (!cancelled) setSessionGit((current) => current.root === sessionRoot ? { ...current, changes: undefined } : current);
+    });
+    void Promise.all([
+      api.workspaceGitReviewFiles(sessionRoot, "unstaged").catch(() => null),
+      api.workspaceGitReviewFiles(sessionRoot, "staged").catch(() => null),
+    ]).then(([unstaged, staged]) => {
+      if (cancelled) return;
+      if (!unstaged && !staged) {
+        setReviewFiles({ root: sessionRoot, loaded: false, files: [] });
+        return;
+      }
+      setReviewFiles({
+        root: sessionRoot,
+        loaded: true,
+        files: mergeReviewFiles(unstaged?.files ?? [], staged?.files ?? []),
+      });
+    });
     return () => {
       cancelled = true;
     };
-  }, [sessionRoot, sessions.activeId, chat.streaming, gitTick]);
+  }, [sessionRoot, sessions.activeId, gitTick, streamEndTick]);
 
-  const capsule: GitCapsuleData = useMemo(() => {
-    const terminalCount = panelTerminalCount + dockTabs.filter((tab) => tab.kind === "terminal").length;
-    // 胶囊智能体段逐运行行：存活（带暂停钮）在上、已结束在下，各自新→旧。
-    const groups = groupRunsByLiveness(activeRuns);
-    const toCapsuleItem = (run: SubagentRun): CapsuleSubagentItem => ({
+  const branch = sessionGit.root === sessionRoot ? sessionGit.branch : null;
+  const changes = sessionGit.root === sessionRoot ? sessionGit.changes : undefined;
+  const filesDetail = reviewFiles.root === sessionRoot && reviewFiles.loaded ? reviewFiles.files : undefined;
+  const isGitRepo = branch !== null || changes !== undefined || (reviewFiles.root === sessionRoot && reviewFiles.loaded);
+  const todos = useMemo(() => latestTodos(chat.messages), [chat.messages]);
+  const runGroups = useMemo(() => groupRunsByLiveness(activeRuns), [activeRuns]);
+  const turnStartedAt = useMemo(() => {
+    for (let index = chat.messages.length - 1; index >= 0; index -= 1) {
+      const message = chat.messages[index]!;
+      if (message.role === "user") return message.createdAt;
+    }
+    return 0;
+  }, [chat.messages]);
+  const runsDetail = useMemo<{ running: CapsuleRunRow[]; finished: CapsuleRunRow[] }>(() => {
+    const toRow = (run: (typeof activeRuns)[number]): CapsuleRunRow => ({
       childId: run.childId,
       title: run.description || run.agentType || t("dock.subagents"),
       status: run.status,
       startedAt: run.startedAt,
+      ...(run.endedAt !== undefined ? { endedAt: run.endedAt } : {}),
     });
     return {
-      branch: capsuleGit.branch,
-      // 空仓（无提交）branch 为 null 但 changes 可统计——两者皆空才视为非 Git。
-      isGitRepo: capsuleGit.branch !== null || capsuleGit.changes !== undefined,
-      changes: capsuleGit.changes,
-      todos: latestTodos(chat.messages),
-      ...(activeRuns.length > 0
-        ? {
-            subagents: {
-              running: groups.running.map(toCapsuleItem),
-              completed: groups.completed.map(toCapsuleItem),
-            },
-          }
-        : {}),
-      ...(terminalCount > 0 ? { terminals: { count: terminalCount } } : {}),
-      // 分支行交互选择器：root + 检出回调 + 错误回调 + 图谱入口。
-      root: sessionRoot,
-      onBranchSwitched: () => setGitTick((tick) => tick + 1),
-      // 提交面板：提交/推送成功后同样自增重拉 Git 数据。
-      onCommitted: () => setGitTick((tick) => tick + 1),
-      onError: showError,
-      onOpenGraph: sessionRoot !== "" ? () => setGraphRoot(sessionRoot) : undefined,
-      onOpenSubagentRun: openSubagentChild,
-      onCancelSubagent: hasBridge() ? cancelSubagent : undefined,
-      onOpenSubagents: openCapsuleSubagents,
-      onOpenTerminals: openCapsuleTerminals,
+      running: runGroups.running.map(toRow),
+      finished: runGroups.completed.map(toRow),
     };
-  }, [
-    capsuleGit,
-    chat.messages,
-    activeRuns,
-    dockTabs,
-    panelTerminalCount,
-    sessionRoot,
-    showError,
-    t,
-    openSubagentChild,
-    cancelSubagent,
-    openCapsuleSubagents,
-    openCapsuleTerminals,
-  ]);
+  }, [runGroups, t]);
+  const activity = useMemo<CapsuleInput>(() => ({
+    todos: {
+      done: todos.filter((todo) => todo.status === "completed").length,
+      total: todos.length,
+    },
+    changes: changes ? {
+      changedFiles: changes.changedFiles,
+      additions: changes.additions,
+      deletions: changes.deletions,
+    } : undefined,
+    runs: {
+      running: runGroups.running.length,
+      finished: runGroups.completed.length,
+      failed: runGroups.completed.filter((run) => run.status === "failed").length,
+      finishedThisTurn: finishedThisTurn(activeRuns, turnStartedAt),
+    },
+  }), [activeRuns, changes, runGroups, todos, turnStartedAt]);
+
+  const projectRoots = useMemo(
+    () => [...new Set(sessions.sessions.map((session) => session.workspaceRoot?.trim() ?? "").filter((root) => root !== ""))],
+    [sessions.sessions],
+  );
+  const changesByRoot = useProjectChanges(projectRoots, `${gitTick}:${streamEndTick}:${sessions.activeId}`);
+  const dockBadges = useMemo(() => ({
+    review: changes?.changedFiles ?? filesDetail?.length ?? 0,
+    todo: todos.filter((todo) => todo.status === "in_progress").length,
+    subagents: runGroups.running.length,
+    terminal: dockTabs.filter((tab) => tab.kind === "terminal").length,
+  }), [changes?.changedFiles, dockTabs, filesDetail?.length, runGroups.running.length, todos]);
+
+  const openCommit = useCallback((preset: "commit" | "commitPush") => {
+    setCommitRequest((current) => ({ id: (current?.id ?? 0) + 1, initialAction: preset }));
+    // 更改页内切分支不会回流 App；打开共用弹层时同步一次当前分支，避免显示旧值。
+    if (hasBridge() && sessionRoot !== "") {
+      void api.workspaceGitBranch(sessionRoot).then((nextBranch) => {
+        if (nextBranch !== null) {
+          setSessionGit((current) => current.root === sessionRoot ? { ...current, branch: nextBranch } : current);
+        }
+      }).catch(() => undefined);
+    }
+  }, [sessionRoot]);
+
+  const stageAll = useCallback(async () => {
+    if (!hasBridge() || sessionRoot === "") return;
+    try {
+      const result = await api.workspaceGitStageAll(sessionRoot);
+      if (!result.ok) {
+        showError(result.error || t("dock.tile.unavailable"));
+        return;
+      }
+      setGitTick((tick) => tick + 1);
+    } catch (error) {
+      showError(error instanceof Error ? error.message : String(error));
+    }
+  }, [sessionRoot, showError, t]);
 
   const runningIds = useMemo<ReadonlySet<string>>(
     () => new Set(chat.streaming && sessions.activeId ? [sessions.activeId] : []),
@@ -692,7 +820,7 @@ export function App(): React.JSX.Element {
             lineNumbers: settings?.codeLineNumbers !== false,
           }}
           grouping={streamDisplayFromSettings(settings).grouping}
-          onActivateTab={setActiveDockTabId}
+          onActivateTab={activateDockTab}
           onCloseTab={closeDockTab}
           onNewTab={newDockTab}
           runs={activeRuns}
@@ -701,6 +829,12 @@ export function App(): React.JSX.Element {
           onOpenFile={openDockFile}
           subagentsArchive={subagentsArchive}
           onSubagentsArchive={setSubagentsArchive}
+          onCancelRun={cancelSubagent}
+          activeTerminalId={lastTerminalTabId}
+          badges={dockBadges}
+          todos={todos}
+          onCloseDock={() => setDockOpen(false)}
+          onShowHome={() => setActiveDockTabId(null)}
           renderAuxTab={(tab) => (
             <AuxChatView
               t={t}
@@ -715,9 +849,12 @@ export function App(): React.JSX.Element {
             <ReviewView
               t={t}
               workspaceRoot={sessionRoot}
-              reloadSignal={`${gitTick}:${chat.streaming}`}
-              loadFiles={(root, scope) => api.workspaceGitReviewFiles(root, scope)}
-              loadDiff={(root, scope, relPath) => api.workspaceGitReviewDiff(root, scope, relPath)}
+              reloadSignal={`${gitTick}:${streamEndTick}`}
+              loadFiles={(root, scope) => hasBridge() ? api.workspaceGitReviewFiles(root, scope) : Promise.resolve(null)}
+              loadDiff={(root, scope, relPath) => hasBridge() ? api.workspaceGitReviewDiff(root, scope, relPath) : Promise.resolve(null)}
+              branch={branch}
+              onStageAll={hasBridge() && sessionRoot !== "" ? stageAll : undefined}
+              onOpenCommit={openCommit}
             />
           )}
           renderTerminalTab={(tab) => (
@@ -765,16 +902,36 @@ export function App(): React.JSX.Element {
           landing={landing || view !== "chat"}
           title={activeSession?.title ?? ""}
           project={titleProjectRoot ? projectName(titleProjectRoot) : ""}
-          branch={landing || view !== "chat" || titleProjectRoot === "" ? null : capsuleGit.branch}
+          branch={landing || view !== "chat" || titleProjectRoot === "" ? null : branch}
           branchSlot={
             landing || view !== "chat" || titleProjectRoot === "" ? undefined : (
               <BranchPicker
                 t={t}
                 root={titleProjectRoot}
-                current={capsuleGit.branch}
+                current={branch}
                 onSwitched={() => setGitTick((tick) => tick + 1)}
                 onError={showError}
                 onOpenGraph={titleProjectRoot !== "" ? () => setGraphRoot(titleProjectRoot) : undefined}
+              />
+            )
+          }
+          commitSlot={
+            landing || view !== "chat" ? undefined : (
+              <TitleBarCommitButton
+                t={t}
+                root={sessionRoot}
+                branch={branch}
+                changes={changes}
+                disabled={!isGitRepo}
+                onSwitched={() => setGitTick((tick) => tick + 1)}
+                onCommitted={() => setGitTick((tick) => tick + 1)}
+                onError={showError}
+                onOpenGraph={sessionRoot !== "" ? () => setGraphRoot(sessionRoot) : undefined}
+                initialAction={commitRequest?.initialAction}
+                openRequest={commitRequest?.id}
+                onOpenChange={(open) => {
+                  if (!open) setCommitRequest(null);
+                }}
               />
             )
           }
@@ -821,6 +978,7 @@ export function App(): React.JSX.Element {
             pinned={sidebar.pinned}
             unread={sidebar.unread}
             groups={sidebar.groups}
+            changesByRoot={changesByRoot}
             onSelect={selectSession}
             onNew={() => {
               sessions.newSession();
@@ -962,6 +1120,7 @@ export function App(): React.JSX.Element {
               draft={draft}
               onQuickPick={(prompt) => setDraft({ text: prompt, nonce: Date.now() })}
               onManageModels={openModelSettings}
+              contextUsage={chat.contextUsage}
             />
           );
         }
@@ -980,7 +1139,13 @@ export function App(): React.JSX.Element {
             onStop={() => void chat.stop()}
             onPermissionRespond={(requestId, choice) => void chat.respondPermission(requestId, choice)}
             onQuestionRespond={(requestId, response) => void chat.respondQuestion(requestId, response)}
-            capsule={capsule}
+            activity={activity}
+            runsDetail={runsDetail}
+            filesDetail={filesDetail}
+            todosDetail={todos}
+            turnStartedAt={turnStartedAt}
+            onOpenDockTab={openPrimaryDockTab}
+            onCancelRun={cancelSubagent}
             onManageModels={openModelSettings}
             onOpenSubagent={openSubagentRun}
             onOpenFile={openDockFile}
@@ -993,7 +1158,6 @@ export function App(): React.JSX.Element {
                 fontSize={settings?.codeFontSize}
                 fontFamily={terminalFont}
                 onClose={() => setTerminalPanelOpen(false)}
-                onTerminalsChange={handlePanelTerminalsChange}
               />
             }
           />

@@ -80,7 +80,7 @@ export function SearchDialog({
       />
       <div
         data-state={state}
-        className="modal-in relative h-fit w-[512px] rounded-(--radius-pop) border border-(--color-border) bg-(--color-popup) shadow-(--shadow-pop)"
+        className="modal-in relative h-fit w-(--layout-search-dialog-width) rounded-(--radius-pop) border border-(--color-border) bg-(--color-popup) shadow-(--shadow-pop)"
       >
         <div className="flex items-center gap-2 border-b border-(--color-hairline) px-3.5 py-2.5">
           <Search size={14} className="shrink-0 text-(--color-muted)" />
@@ -142,7 +142,7 @@ export function SearchDialog({
                 >
                   <span className="min-w-0 flex-1 truncate">{session.title}</span>
                   <time className="shrink-0 text-(--color-faint)" dateTime={new Date(session.updatedAt).toISOString()}>
-                    {relativeTime(session.updatedAt)}
+                    {relativeTime(t, session.updatedAt)}
                   </time>
                 </button>
               </li>

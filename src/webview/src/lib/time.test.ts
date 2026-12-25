@@ -1,14 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { formatThinkingDuration, greetingKeyForHour, relativeTime } from "./time";
-import { enUS, zhCN } from "./i18n";
+import { createT, enUS, zhCN } from "./i18n";
 
 describe("relativeTime", () => {
-  it("分钟/小时/天 三档", () => {
-    const now = 1_000_000_000_000;
-    expect(relativeTime(now - 30_000, now)).toBe("刚刚");
-    expect(relativeTime(now - 5 * 60_000, now)).toBe("5分");
-    expect(relativeTime(now - 3 * 3_600_000, now)).toBe("3时");
-    expect(relativeTime(now - 2 * 86_400_000, now)).toBe("2天");
+  const now = new Date(2026, 11, 25, 12, 0, 0).getTime();
+  const zh = createT("zh-CN");
+  const en = createT("en-US");
+
+  it.each([
+    ["不到一分钟", now - 30_000, now, "刚刚", "just now"],
+    ["正好一分钟", now - 60_000, now, "1 分钟", "1 min"],
+    ["当天分钟", now - 5 * 60_000, now, "5 分钟", "5 min"],
+    ["当天小时", now - 3 * 3_600_000, now, "3 小时", "3 h"],
+    ["跨自然日但不足一小时", new Date(2026, 11, 24, 23, 15).getTime(), new Date(2026, 11, 25, 0, 10).getTime(), "昨天", "Yesterday"],
+    ["前一个自然日", new Date(2026, 11, 24, 0, 0).getTime(), now, "昨天", "Yesterday"],
+    ["更早的自然日", new Date(2026, 11, 23, 12, 0).getTime(), now, "2 天", "2 d"],
+    ["未来时间按刚刚处理", now + 30_000, now, "刚刚", "just now"],
+  ])("%s", (_name, timestamp, at, expectedZh, expectedEn) => {
+    expect(relativeTime(zh, timestamp, at)).toBe(expectedZh);
+    expect(relativeTime(en, timestamp, at)).toBe(expectedEn);
   });
 });
 

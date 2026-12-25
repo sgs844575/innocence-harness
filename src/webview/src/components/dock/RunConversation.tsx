@@ -163,9 +163,9 @@ export function RunConversation({
         <span className="min-w-0 flex-1 truncate text-(--color-foreground)">
           {run.description || run.agentType || t("dock.subagents")}
         </span>
-        <span className="shrink-0 text-[12px] text-(--color-faint)">
-          {t(`dock.status.${run.status}`)} ·{" "}
-          <span className="font-mono tabular-nums">{formatRunDuration(run.startedAt, run.endedAt ?? Date.now())}</span>
+        <span className="shrink-0 text-(length:--font-size-meta) text-(--color-faint)">
+          {t("capsule.subagents.elapsed")}{" "}
+          <span className="font-mono tabular-nums">{formatRunDuration(t, run.startedAt, run.endedAt ?? Date.now())}</span>
         </span>
       </div>
       <div className="min-h-0 flex-1">

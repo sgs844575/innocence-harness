@@ -1,0 +1,50 @@
+import { CalendarClock, LayoutDashboard, MessageSquarePlus } from "lucide-react";
+
+/** 侧栏顶部导航：新建任务 / 自动化 / 工作台，会话搜索移到列表头。 */
+export function SidebarNav({
+  t,
+  onNew,
+  onAutomation,
+  onWorkbench,
+}: {
+  t: (key: string) => string;
+  onNew: () => void;
+  onAutomation: () => void;
+  onWorkbench: () => void;
+}): React.JSX.Element {
+  const items: readonly {
+    icon: typeof MessageSquarePlus;
+    key: string;
+    action: () => void;
+    kbd?: string;
+  }[] = [
+    { icon: MessageSquarePlus, key: "sidebar.nav.newChat", action: onNew, kbd: "Ctrl+N" },
+    { icon: CalendarClock, key: "sidebar.nav.automation", action: onAutomation },
+    { icon: LayoutDashboard, key: "sidebar.nav.workbench", action: onWorkbench },
+  ];
+
+  return (
+    <nav className="flex shrink-0 flex-col gap-(--layout-list-gap) px-2 py-3">
+      {items.map(({ icon: Icon, key, action, kbd }) => (
+        <button
+          key={key}
+          type="button"
+          onClick={action}
+          title={kbd ? `${t(key)} (${kbd})` : t(key)}
+          className="flex h-(--layout-sidebar-row-height) min-w-0 items-center gap-2 rounded-(--radius-row) px-(--layout-row-padding-inline) text-left text-(length:--font-size-body) whitespace-nowrap text-(--color-foreground) transition-colors duration-(--duration-quick) ease-(--ease-smooth-out) hover:bg-(--color-row-hover) motion-reduce:transition-none"
+        >
+          <Icon size={16} strokeWidth={1.5} className="shrink-0 text-(--color-muted)" aria-hidden />
+          <span className="min-w-0 flex-1 truncate">{t(key)}</span>
+          {kbd && (
+            <kbd
+              aria-hidden
+              className="ml-auto font-sans text-(length:--font-size-kbd) font-(--font-weight-regular) tracking-(--tracking-kbd) text-(--color-text-tertiary)"
+            >
+              {kbd}
+            </kbd>
+          )}
+        </button>
+      ))}
+    </nav>
+  );
+}

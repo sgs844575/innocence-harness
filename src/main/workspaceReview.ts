@@ -70,6 +70,16 @@ async function untrackedFiles(root: string): Promise<ReviewFileEntry[]> {
   return files;
 }
 
+/** 补文件修改时间；单条 stat 失败（如已暂存删除）只省略 mtime，不丢列表条目。 */
+async function withFileMtime(root: string, file: ReviewFileEntry): Promise<ReviewFileEntry> {
+  try {
+    const stat = await fs.stat(path.resolve(root, file.path));
+    return { ...file, mtime: stat.mtimeMs };
+  } catch {
+    return file;
+  }
+}
+
 /** 审查面板文件列表；非 Git 仓库 → null（面板空态）。 */
 export async function workspaceReviewFiles(
   root: string,
@@ -80,7 +90,7 @@ export async function workspaceReviewFiles(
     const numstat = await git(root, scope === "staged" ? ["diff", "--cached", "--numstat"] : ["diff", "--numstat"]);
     const files = parseNumstat(numstat);
     if (scope === "unstaged") files.push(...(await untrackedFiles(root)));
-    return { files };
+    return { files: await Promise.all(files.map((file) => withFileMtime(root, file))) };
   } catch {
     return null;
   }

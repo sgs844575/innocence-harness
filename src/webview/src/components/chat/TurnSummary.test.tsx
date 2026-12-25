@@ -9,6 +9,7 @@ import { streamDisplayFromSettings } from "./toolGrouping";
 
 afterEach(cleanup);
 const t = (key: string) => key;
+const summaryT = (key: string) => key === "turn.summary" ? "已编辑 {files} 个文件，运行了 {commands} 条命令" : key;
 const message: ChatMessage = {
   id: "summary", role: "assistant", createdAt: 1,
   completion: { finishReason: "stop", aborted: false },
@@ -16,25 +17,54 @@ const message: ChatMessage = {
     { type: "text", text: "Progress" },
     { type: "toolCall", id: "edit", toolName: "Edit", args: { file_path: "src/a.ts", old_string: "old", new_string: "new" } },
     { type: "toolResult", toolCallId: "edit", content: "done", isError: false },
+    { type: "toolCall", id: "bash", toolName: "Bash", args: { command: "npm test" } },
+    { type: "toolResult", toolCallId: "bash", content: "passed", isError: false },
     { type: "text", text: "Conclusion" },
   ],
 };
 
-it("keeps the conclusion outside collapsed history and opens the original change from the summary", () => {
+it("开启后显示一行摘要，展开工具行与文件差异，并保留文件变更卡口径说明", () => {
   const onOpenFile = vi.fn();
   const stream = streamDisplayFromSettings({ ...DEFAULT_SETTINGS, aggregateResponse: true });
-  const { container, rerender } = render(<MessageItem t={t} message={message} stream={stream} onOpenFile={onOpenFile} />);
-  expect(container.querySelector("details")!.open).toBe(false);
-  expect(screen.getByText("Progress").closest("details")).toBeTruthy();
-  expect(screen.getByText("Conclusion").closest("details")).toBeNull();
+  const { container, rerender } = render(<MessageItem t={summaryT} message={message} stream={stream} onOpenFile={onOpenFile} />);
+  const toggle = screen.getByRole("button", { name: /已编辑 1 个文件，运行了 1 条命令/ });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByText("Progress").closest(".acc-panel")).toHaveAttribute("data-open", "false");
+  expect(screen.getByText("Progress").closest(".acc-panel")).toHaveAttribute("inert");
+  expect(screen.getByText("Conclusion").closest(".acc-panel")).toBeNull();
+  expect(screen.getByText("chat.summary.counts")).toBeTruthy();
+
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(document.getElementById(toggle.getAttribute("aria-controls")!)).toHaveAttribute("data-open", "true");
+  expect(within(document.getElementById(toggle.getAttribute("aria-controls")!)!).getAllByText("npm test").length).toBeGreaterThan(0);
+
   const card = screen.getByRole("region", { name: "chat.summary.changes" });
   const file = card.querySelector("details")!;
   fireEvent.click(file.querySelector("summary")!);
+  fireEvent.click(within(file).getByRole("button", { name: "tool.preview" }));
+  expect(within(file).getByText("old")).toBeTruthy();
+  expect(within(file).getByText("new")).toBeTruthy();
   // File controls retain the original tool invocation and diff payload.
   fireEvent.click(within(file).getByRole("button", { name: "tool.openFile" }));
   expect(onOpenFile).toHaveBeenCalledWith(expect.objectContaining({ id: "edit", filePath: "src/a.ts", diff: { removed: "old", added: "new" } }));
-  rerender(<MessageItem t={t} message={message} stream={{ ...stream, aggregateResponse: false }} />);
+  expect(container.querySelectorAll("details")).toHaveLength(1);
+
+  rerender(<MessageItem t={summaryT} message={message} stream={{ ...stream, aggregateResponse: false }} />);
+  expect(screen.queryByRole("button", { name: /已编辑 1 个文件/ })).toBeNull();
   expect(screen.queryByRole("region", { name: "chat.summary.changes" })).toBeNull();
+  expect(screen.getByText("Progress").closest(".acc-panel")).toBeNull();
+});
+
+it("工具失败时摘要默认展开，错误过程不会被收起", () => {
+  const failed: ChatMessage = {
+    ...message,
+    parts: message.parts.map((part) => part.type === "toolResult" && part.toolCallId === "edit" ? { ...part, isError: true } : part),
+  };
+  const stream = streamDisplayFromSettings({ ...DEFAULT_SETTINGS, aggregateResponse: true });
+  render(<MessageItem t={summaryT} message={failed} stream={stream} />);
+  expect(screen.getByRole("button", { name: /已编辑 0 个文件/ })).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText("Progress").closest(".acc-panel")).toHaveAttribute("data-open", "true");
 });
 
 it("defaults off, persists normalized settings and exposes a settings toggle", () => {

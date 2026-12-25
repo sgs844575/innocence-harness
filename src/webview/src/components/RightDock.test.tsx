@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RightDock } from "./RightDock";
 import {
@@ -71,9 +71,10 @@ describe("clampDockWidth / relativeTabTime / dockTabTitle", () => {
     expect(relativeTabTime(t, 1000, now)).toBe(new Date(1000).toTimeString().slice(0, 5));
   });
 
-  it("标签标题：子代理/审查用字典键；辅助对话按存活 aux 标签动态编号", () => {
+  it("标签标题：子代理/审查/进程用字典键；辅助对话按存活 aux 标签动态编号", () => {
     expect(dockTabTitle(t, subagentsTab, [subagentsTab])).toBe("dock.subagents");
     expect(dockTabTitle(t, { id: "review", kind: "review", createdAt: 1 }, [])).toBe("dock.tile.review");
+    expect(dockTabTitle(t, { id: "todo", kind: "todo", createdAt: 1 }, [])).toBe("capsule.process");
     // 单个 aux 默认 1；两个并存按顺序 1/2；关掉第一个后第二个递补为 1。
     expect(dockTabTitle(t, auxTab, [auxTab])).toBe("dock.tile.chat 1");
     expect(dockTabTitle(t, auxTab, [auxTab, auxTab2])).toBe("dock.tile.chat 1");
@@ -101,15 +102,15 @@ describe("RightDock 首页（无激活标签）", () => {
     const onNewTab = vi.fn();
     render(<RightDock {...baseProps} t={t} tabs={[]} activeTabId={null} onNewTab={onNewTab} />);
     expect(screen.getByText("dock.home.title")).toBeTruthy();
-    fireEvent.click(screen.getByText("dock.tile.chat"));
+    fireEvent.click(screen.getByRole("button", { name: "dock.tile.chat" }));
     expect(onNewTab).toHaveBeenCalledWith("aux");
-    fireEvent.click(screen.getByText("dock.subagents"));
+    fireEvent.click(screen.getByRole("button", { name: "dock.subagents" }));
     expect(onNewTab).toHaveBeenCalledWith("subagents");
-    fireEvent.click(screen.getByText("dock.tile.review"));
+    fireEvent.click(screen.getByRole("button", { name: "dock.tile.review" }));
     expect(onNewTab).toHaveBeenCalledWith("review");
-    fireEvent.click(screen.getByText("dock.tile.terminal"));
+    fireEvent.click(screen.getByRole("button", { name: "dock.tile.terminal" }));
     expect(onNewTab).toHaveBeenCalledWith("terminal");
-    fireEvent.click(screen.getByText("dock.tile.browser"));
+    fireEvent.click(screen.getByRole("button", { name: "dock.tile.browser" }));
     expect(onNewTab).toHaveBeenCalledWith("browser");
   });
 
@@ -121,43 +122,120 @@ describe("RightDock 首页（无激活标签）", () => {
   });
 });
 
-describe("RightDock 标签条", () => {
-  it("chip 横排：点击激活、X 关闭", () => {
-    const onActivateTab = vi.fn();
-    const onCloseTab = vi.fn();
-    render(
-      <RightDock {...baseProps} t={t} tabs={[subagentsTab, auxTab]} activeTabId="subagents"
-        onActivateTab={onActivateTab} onCloseTab={onCloseTab} />,
-    );
-    fireEvent.click(screen.getByText("dock.tile.chat 1"));
-    expect(onActivateTab).toHaveBeenCalledWith("aux:sess1");
-    fireEvent.click(screen.getAllByLabelText("dock.closeTab")[0]!);
-    expect(onCloseTab).toHaveBeenCalledWith("subagents");
-  });
-
-  it("ˇ 弹出打开的标签页列表：搜索过滤、点击激活、行内 X 关闭", () => {
-    const onActivateTab = vi.fn();
-    const onCloseTab = vi.fn();
-    render(
-      <RightDock {...baseProps} t={t} tabs={[subagentsTab, auxTab]} activeTabId="subagents"
-        onActivateTab={onActivateTab} onCloseTab={onCloseTab} />,
-    );
-    fireEvent.click(screen.getByLabelText("dock.tabs.open"));
-    // 两行都在（带相对时间），搜索 "chat" 后只剩辅助对话行
-    expect(screen.getAllByText("dock.tile.chat 1").length).toBeGreaterThan(0);
-    fireEvent.change(screen.getByLabelText("dock.tabs.search"), { target: { value: "chat" } });
-    expect(screen.queryByText("dock.subagents", { selector: "li span" })).toBeNull();
-    const row = screen.getByText("dock.tile.chat 1", { selector: "li span" });
-    fireEvent.click(row);
-    expect(onActivateTab).toHaveBeenCalledWith("aux:sess1");
-  });
-
-  it("＋ 弹出类型菜单：五种类型全部可开", () => {
+describe("RightDock 两行页签头", () => {
+  it("第一行是四个固定页签，点击审查/进程/智能体交给宿主打开", () => {
     const onNewTab = vi.fn();
-    render(<RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents" onNewTab={onNewTab} />);
+    render(
+      <RightDock {...baseProps} t={t} tabs={[subagentsTab, auxTab]} activeTabId="subagents" onNewTab={onNewTab} />,
+    );
+    const tablist = screen.getByRole("tablist", { name: "dock.tabs.aria" });
+    const tabs = within(tablist).getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "capsule.changes",
+      "capsule.process",
+      "capsule.subagents",
+      "dock.tile.terminal",
+    ]);
+    expect(within(tablist).getByRole("tab", { name: "capsule.subagents" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(within(tablist).getByRole("tab", { name: "capsule.changes" }));
+    fireEvent.click(within(tablist).getByRole("tab", { name: "capsule.process" }));
+    expect(onNewTab.mock.calls).toEqual([["review"], ["todo"]]);
+  });
+
+  it("固定页签徽标只显示正数，进程 0 不占位", () => {
+    render(
+      <RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents"
+        badges={{ review: 2, todo: 0, subagents: 0, terminal: 3 }} />,
+    );
+    expect(screen.getByRole("tab", { name: /capsule.changes/ }).textContent).toContain("2");
+    expect(screen.getByRole("tab", { name: "capsule.process" }).textContent).toBe("capsule.process");
+    expect(screen.getByRole("tab", { name: "capsule.subagents" }).textContent).toBe("capsule.subagents");
+    expect(screen.getByRole("tab", { name: /dock.tile.terminal/ }).textContent).toContain("3");
+  });
+
+  it("第二行实例 chip 可激活、关闭，固定页签不重复占实例行", () => {
+    const onActivateTab = vi.fn();
+    const onCloseTab = vi.fn();
+    const fileTab: DockTabInstance = { id: "file:src/styles/app.css", kind: "file", file: { path: "src/styles/app.css" }, createdAt: 5 };
+    const browserTab: DockTabInstance = { id: "browser_1", kind: "browser", title: "示例页", createdAt: 6 };
+    const terminalTab: DockTabInstance = { id: "term_1", kind: "terminal", title: "项目终端", createdAt: 7 };
+    render(
+      <RightDock {...baseProps} t={t} tabs={[subagentsTab, auxTab, fileTab, browserTab, terminalTab]}
+        activeTabId="aux:sess1" onActivateTab={onActivateTab} onCloseTab={onCloseTab} />,
+    );
+    fireEvent.click(screen.getByText("app.css"));
+    expect(onActivateTab).toHaveBeenCalledWith(fileTab.id);
+    const fileChip = screen.getByText("app.css").closest("div")!;
+    fireEvent.click(within(fileChip as HTMLElement).getByLabelText("dock.closeTab"));
+    expect(onCloseTab).toHaveBeenCalledWith(fileTab.id);
+    expect(screen.getByText("示例页")).toBeTruthy();
+    expect(screen.getByText("项目终端")).toBeTruthy();
+  });
+
+  it("＋ 菜单只保留首页/辅助对话/浏览器，首页回到无激活实例", () => {
+    const onNewTab = vi.fn();
+    const onShowHome = vi.fn();
+    render(
+      <RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents" onNewTab={onNewTab} onShowHome={onShowHome} />,
+    );
     fireEvent.click(screen.getByLabelText("dock.home.title"));
-    fireEvent.click(screen.getByText("dock.tile.browser"));
+    const menu = within(screen.getByRole("dialog"));
+    expect(menu.queryByText("dock.tile.review")).toBeNull();
+    expect(menu.queryByText("dock.tile.terminal")).toBeNull();
+    fireEvent.click(menu.getByText("dock.tile.browser"));
     expect(onNewTab).toHaveBeenCalledWith("browser");
+    fireEvent.click(screen.getByLabelText("dock.home.title"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByText("dock.home.title"));
+    expect(onShowHome).toHaveBeenCalledOnce();
+  });
+
+  it("面板关闭钮调用 onCloseDock；未接线时禁用并说明原因", () => {
+    const onCloseDock = vi.fn();
+    const { rerender } = render(
+      <RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents" onCloseDock={onCloseDock} />,
+    );
+    fireEvent.click(screen.getByLabelText("dock.close"));
+    expect(onCloseDock).toHaveBeenCalledOnce();
+    rerender(<RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents" />);
+    expect(screen.getByLabelText("dock.close").hasAttribute("disabled")).toBe(true);
+    expect(screen.getByLabelText("dock.close").getAttribute("aria-description")).toBe("dock.tile.unavailable");
+  });
+
+  it("终端代理激活最近实例；没有实例时创建首个终端", () => {
+    const onActivateTab = vi.fn();
+    const onNewTab = vi.fn();
+    const first: DockTabInstance = { id: "term_1", kind: "terminal", title: "第一终端", createdAt: 1 };
+    const recent: DockTabInstance = { id: "term_2", kind: "terminal", title: "最近终端", createdAt: 2 };
+    const { rerender } = render(
+      <RightDock {...baseProps} t={t} tabs={[first, recent]} activeTabId={recent.id} activeTerminalId={recent.id}
+        onActivateTab={onActivateTab} onNewTab={onNewTab} />,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "dock.tile.terminal" }));
+    expect(onActivateTab).toHaveBeenCalledWith(recent.id);
+    rerender(<RightDock {...baseProps} t={t} tabs={[]} activeTabId={null} onActivateTab={onActivateTab} onNewTab={onNewTab} />);
+    fireEvent.click(screen.getByRole("tab", { name: "dock.tile.terminal" }));
+    expect(onNewTab).toHaveBeenCalledWith("terminal");
+  });
+});
+
+describe("RightDock 进程标签", () => {
+  it("渲染复用 TodoList 的三态清单与完成计数", () => {
+    const todoTab: DockTabInstance = { id: "todo", kind: "todo", createdAt: 1 };
+    render(
+      <RightDock {...baseProps} t={t} tabs={[todoTab]} activeTabId="todo"
+        todos={[
+          { content: "读取会话索引", status: "completed" },
+          { content: "运行回归测试", status: "in_progress" },
+          { content: "提交并验证结果", status: "pending" },
+        ]} />,
+    );
+    expect(screen.getByRole("heading", { name: "capsule.process" })).toBeTruthy();
+    expect(screen.getByText("1/3")).toBeTruthy();
+    expect(screen.getAllByRole("listitem").map((item) => (item as HTMLElement).dataset.status)).toEqual([
+      "completed",
+      "in_progress",
+      "pending",
+    ]);
   });
 });
 
@@ -167,15 +245,33 @@ describe("RightDock 子代理标签", () => {
     expect(screen.getByText("dock.empty")).toBeTruthy();
   });
 
-  it("列表视图：预设徽章 + 描述 + 状态与时长 + 尾部预览 + 活跃计数", () => {
+  it("列表视图：运行前缀 + 两行文案 + 无卡片底色的列表行 + 活跃计数", () => {
     const { container } = render(
       <RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents" runs={[runningRun]} />,
     );
-    expect(screen.getByText("explore")).toBeTruthy();
-    expect(screen.getByText("定位 Write 渲染")).toBeTruthy();
-    expect(screen.getByText(/dock\.status\.running/)).toBeTruthy();
-    expect(container.querySelector(".line-clamp-2")?.textContent).toContain("正在读取文件");
-    expect(screen.getByText("1")).toBeTruthy();
+    const row = screen.getByText("定位 Write 渲染").closest("div")!;
+    expect(screen.getByText(/capsule\.subagents\.elapsed/)).toBeTruthy();
+    expect(screen.queryByText("explore")).toBeNull();
+    expect(screen.queryByText(/dock\.status\.running/)).toBeNull();
+    expect(container.querySelector(".line-clamp-2")).toBeNull();
+    expect(row.className).toContain("min-h-(--space-8)");
+    expect(row.className).toContain("text-(length:--font-size-small)");
+    expect(row.className).toContain("text-(--color-muted)");
+    expect(row.className).not.toContain("bg-(--color-raised)");
+    expect(row.className).not.toContain("rounded-(--radius-control)");
+    expect(within(screen.getByRole("tab", { name: /capsule.subagents/ })).getByText("1")).toBeTruthy();
+  });
+
+  it("运行行唯一控制是停止，回调走 subagent:cancel 宿主入口且没有暂停/恢复", () => {
+    const onCancelRun = vi.fn();
+    render(
+      <RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents"
+        runs={[runningRun]} onCancelRun={onCancelRun} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "capsule.stop 定位 Write 渲染" }));
+    expect(onCancelRun).toHaveBeenCalledWith("c1");
+    expect(screen.queryByText("capsule.subagents.pause")).toBeNull();
+    expect(screen.queryByText(/恢复/)).toBeNull();
   });
 
   it("列表主视图：只展示进行中的子代理（倒序），终态全部收进「查看全部」行", () => {
@@ -206,6 +302,7 @@ describe("RightDock 子代理标签", () => {
     // 「查看全部」行携带终态计数 2。
     const viewAll = screen.getByRole("button", { name: /dock\.subagents\.viewAll/ });
     expect(viewAll.textContent).toContain("2");
+    expect(viewAll.className).toContain("text-(--color-accent)");
   });
 
   it("「查看全部」进入归档视图：终态倒序（含各自状态标），返回钮回主列表", () => {
@@ -237,8 +334,11 @@ describe("RightDock 子代理标签", () => {
     expect(screen.queryByText("定位 Write 渲染")).toBeNull();
     const order = [screen.getByText("较新失败"), screen.getByText("较早完成")];
     expect(order[0]!.compareDocumentPosition(order[1]!) & 4).toBeTruthy();
-    expect(screen.getByText(/dock\.status\.failed/)).toBeTruthy();
-    expect(screen.getByText(/dock\.status\.completed/)).toBeTruthy();
+    const failedRow = screen.getByText("较新失败").closest("div")!;
+    const completedRow = screen.getByText("较早完成").closest("div")!;
+    expect(within(failedRow).getByText(/dock\.status\.failed.*time\./)).toBeTruthy();
+    expect(within(completedRow).getByText(/dock\.status\.completed.*time\./)).toBeTruthy();
+    expect(screen.queryByText("explore")).toBeNull();
     fireEvent.click(screen.getByLabelText("dock.back"));
     expect(onSubagentsArchive).toHaveBeenCalledWith(false);
   });
@@ -264,6 +364,9 @@ describe("RightDock 子代理标签", () => {
     );
     expect(container.textContent).toContain("结论全文");
     expect(screen.getByText("去查代码")).toBeTruthy();
+    const elapsed = screen.getByText(/capsule\.subagents\.elapsed/);
+    expect(elapsed.className).toContain("text-(length:--font-size-meta)");
+    expect(screen.queryByText(/dock\.status\.completed/)).toBeNull();
     // 工具轨迹动词走 i18n（verbKeyFor），不再裸显原始工具名。
     expect(screen.getByText("tool.verb.read")).toBeTruthy();
     expect(screen.queryByText("Read")).toBeNull();
@@ -368,14 +471,14 @@ describe("RightDock 子代理标签", () => {
     expect(screen.getByText("继续任务")).toBeTruthy();
   });
 
-  it("对话视图失败态：错误块 + 失败状态", () => {
+  it("对话视图失败态：错误块 + 运行时长头部", () => {
     const { container } = render(
       <RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents"
         runs={[{ ...doneRun, childId: "c3", status: "failed", final: undefined, error: "模型失败" }]}
         selectedChildId="c3" />,
     );
     expect(container.textContent).toContain("模型失败");
-    expect(screen.getByText(/dock\.status\.failed/)).toBeTruthy();
+    expect(screen.getByText(/capsule\.subagents\.elapsed/)).toBeTruthy();
   });
 
   it("正文按段与工具轨迹穿插（text 条目），末个正文帧带 hover 复制 + 时间戳", () => {

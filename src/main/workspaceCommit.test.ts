@@ -1,9 +1,14 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   countPorcelain,
   lastLine,
   workspaceGitCommit,
   workspaceGitPush,
+  workspaceGitStageAll,
   workspaceGitSummary,
 } from "./workspaceCommit";
 
@@ -39,6 +44,45 @@ describe("lastLine", () => {
   it("取末个非空行；全空返回空串", () => {
     expect(lastLine("first\nlast\n\n")).toBe("last");
     expect(lastLine("\n  \n")).toBe("");
+  });
+});
+
+describe("workspaceGitStageAll", () => {
+  it("执行 add -A 并返回成功结果", async () => {
+    const { exec, calls } = fakeExec({ "add -A": {} });
+    expect(await workspaceGitStageAll("D:/x", { exec })).toEqual({ ok: true });
+    expect(calls.map((args) => args.join(" "))).toEqual(["add -A"]);
+  });
+
+  it("add 失败返回 stderr 末行且不抛异常", async () => {
+    const { exec } = fakeExec({ "add -A": gitError("fatal: line one\nerror: locked index\n") });
+    expect(await workspaceGitStageAll("D:/x", { exec })).toEqual({ ok: false, error: "error: locked index" });
+  });
+
+  it("临时仓库：全部暂存含未跟踪文件，staged/unstaged 计数互换且不创建提交", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "ic-stage-all-"));
+    const gitAt = (args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "pipe" }).toString();
+    try {
+      execFileSync("git", ["init", dir], { stdio: "pipe" });
+      gitAt(["config", "user.email", "test@example.invalid"]);
+      gitAt(["config", "user.name", "test"]);
+      gitAt(["config", "core.autocrlf", "false"]);
+      writeFileSync(path.join(dir, "a.ts"), "hello\n", "utf8");
+      gitAt(["add", "a.ts"]);
+      gitAt(["commit", "-m", "init"]);
+      const headBefore = gitAt(["rev-parse", "HEAD"]);
+
+      writeFileSync(path.join(dir, "a.ts"), "changed\n", "utf8");
+      writeFileSync(path.join(dir, "new.ts"), "new\n", "utf8");
+      expect(countPorcelain(gitAt(["status", "--porcelain"]))).toEqual({ changed: 2, staged: 0, unstaged: 2 });
+
+      expect(await workspaceGitStageAll(dir)).toEqual({ ok: true });
+      expect(countPorcelain(gitAt(["status", "--porcelain"]))).toEqual({ changed: 2, staged: 2, unstaged: 0 });
+      expect(gitAt(["diff", "--cached", "--name-only"]).trim().split("\n").sort()).toEqual(["a.ts", "new.ts"]);
+      expect(gitAt(["rev-parse", "HEAD"])).toBe(headBefore);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

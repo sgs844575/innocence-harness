@@ -1,10 +1,10 @@
-// 提交对话框（Git 胶囊「提交或推送」行触发，居中模态展示）：头部 = 交互式分支胶囊
+// 提交对话框（标题栏提交按钮或更改页底部触发，居中模态展示）：头部 = 交互式分支胶囊
 // （复用标题栏/分支行同一 BranchPickerPopover 面板）+ 增删统计；提交信息输入
 // （留空自动生成，右上 Sparkles 走 workspaceGitCommitMessage，Ctrl/Cmd+Enter = 提交）；
 // 「包含未暂存的更改」勾选；三行动作 = 提交 / 提交并推送 / 推送。
 // 提交成功清空输入并回调 onCommitted（宿主重拉 Git 数据）；提交并推送里推送失败
 // 只提示推送错误——提交已落盘，仍按成功收尾。
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import * as RadixDialog from "@radix-ui/react-dialog";
 import {
   ChevronDown,
@@ -32,6 +32,12 @@ export interface CommitPopoverProps {
   onError: (message: string) => void;
   /** 分支面板「Git 图谱」入口（透传）。 */
   onOpenGraph?: () => void;
+  /** 从更改页进入时预选动作；缺省不标记焦点，保持原行为。 */
+  initialAction?: "commit" | "commitPush";
+  /** 外部打开请求信号：每次递增即打开同一个弹层。 */
+  openRequest?: number;
+  /** 弹层开合变化（宿主据此清理外部请求与预选动作）。 */
+  onOpenChange?: (open: boolean) => void;
   /** 触发器元素（必须是可挂 ref 的单元素，如 button）。 */
   trigger: React.ReactNode;
 }
@@ -39,7 +45,8 @@ export interface CommitPopoverProps {
 type BusyKind = "commit" | "commit-push" | "push" | "generate";
 
 const actionRow =
-  "flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-45";
+  "flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-(--color-accent) focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45";
+const presetOutline = "outline-2 outline-offset-2 outline-(--color-accent) [outline-style:solid]";
 
 export function CommitPopover({
   t,
@@ -50,12 +57,24 @@ export function CommitPopover({
   onCommitted,
   onError,
   onOpenGraph,
+  initialAction,
+  openRequest,
+  onOpenChange,
   trigger,
 }: CommitPopoverProps): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [includeUnstaged, setIncludeUnstaged] = useState(true);
   const [busy, setBusy] = useState<BusyKind | null>(null);
+
+  useEffect(() => {
+    if (openRequest !== undefined && openRequest > 0) setOpen(true);
+  }, [openRequest]);
+
+  const handleOpenChange = (next: boolean): void => {
+    setOpen(next);
+    onOpenChange?.(next);
+  };
 
   const staged = changes?.stagedFiles;
   const unstaged = changes?.unstagedFiles;
@@ -139,7 +158,7 @@ export function CommitPopover({
   };
 
   return (
-    <RadixDialog.Root open={open} onOpenChange={setOpen}>
+    <RadixDialog.Root open={open} onOpenChange={handleOpenChange}>
       <RadixDialog.Trigger asChild>{trigger}</RadixDialog.Trigger>
       <RadixDialog.Portal>
         <RadixDialog.Overlay
@@ -148,7 +167,8 @@ export function CommitPopover({
         />
         <RadixDialog.Content
           aria-describedby={undefined}
-          className="modal-in fixed top-1/2 left-1/2 z-50 w-[448px] max-w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 rounded-(--radius-pop) border border-(--color-border) bg-(--color-popup) p-3 shadow-(--shadow-pop) outline-none"
+          data-pref={initialAction === "commitPush" ? "push" : initialAction}
+          className="modal-in fixed top-1/2 left-1/2 z-50 w-(--layout-commit-dialog-width) max-w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 rounded-(--radius-pop) border border-(--color-border) bg-(--color-popup) p-3 shadow-(--shadow-pop) outline-none"
         >
           <RadixDialog.Title className="sr-only">{t("capsule.commitPush")}</RadixDialog.Title>
           {/* 头部：分支胶囊（嵌套分支面板）+ 增删统计。 */}
@@ -164,10 +184,10 @@ export function CommitPopover({
                 <button
                   type="button"
                   title={branch ?? t("capsule.branch.unknown")}
-                  className="flex h-7 min-w-0 items-center gap-2 rounded-full bg-(--color-raised) px-3 whitespace-nowrap text-(--color-foreground) outline-none hover:bg-(--color-hover)"
+                  className="flex h-(--layout-control-height) min-w-0 max-w-full items-center gap-2 rounded-(--radius-pill) border border-(--color-hairline) bg-(--color-raised) px-2 whitespace-nowrap text-(--color-foreground) outline-none hover:bg-(--color-hover)"
                 >
                   <GitBranch size={13} strokeWidth={1.3} className="shrink-0 text-(--color-muted)" />
-                  <span className="max-w-[140px] truncate font-mono">{branch ?? t("capsule.branch.unknown")}</span>
+                  <span className="min-w-0 truncate font-mono">{branch ?? t("capsule.branch.unknown")}</span>
                   <ChevronDown size={12} className="shrink-0 text-(--color-faint)" />
                 </button>
               }
@@ -237,7 +257,9 @@ export function CommitPopover({
               disabled={!canCommit || busy !== null}
               aria-description={!canCommit && busy === null ? t("commit.nothing") : undefined}
               onClick={() => run("commit")}
-              className={`${actionRow} bg-(--color-raised) text-(--color-foreground) hover:bg-(--color-hover)`}
+              className={`${actionRow} bg-(--color-raised) text-(--color-foreground) hover:bg-(--color-hover) ${
+                initialAction === "commit" ? presetOutline : ""
+              }`}
             >
               {busy === "commit" ? (
                 <LoaderCircle size={13} className="shrink-0 animate-spin" />
@@ -252,7 +274,9 @@ export function CommitPopover({
               disabled={!canCommit || busy !== null}
               aria-description={!canCommit && busy === null ? t("commit.nothing") : undefined}
               onClick={() => run("commit-push")}
-              className={`${actionRow} text-(--color-foreground) hover:bg-(--color-hover)`}
+              className={`${actionRow} text-(--color-foreground) hover:bg-(--color-hover) ${
+                initialAction === "commitPush" ? presetOutline : ""
+              }`}
             >
               {busy === "commit-push" ? (
                 <LoaderCircle size={13} className="shrink-0 animate-spin" />

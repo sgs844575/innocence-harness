@@ -1,9 +1,10 @@
-// 窗口顶栏（48px，无边框拖拽区）：左段 logo（折叠侧栏）+ 前进/后退存根；
-// 会话态显示 标题 → 项目胶囊 → 分支胶囊 → … 菜单；右端编辑器芯片 + dock 开关 +
-// 应用菜单（⌄）+ 窗口控制。落地态中段留空。纯 props-in/events-out。
-import { useRef, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, ChevronDown, Code, FolderGit2, GitBranch, MoreHorizontal, PanelRightClose, PanelRightOpen, SquareTerminal } from "lucide-react";
+// 窗口顶栏（48px，无边框拖拽区）：左段 logo（折叠侧栏）；
+// 会话态显示 标题 → 项目胶囊 → 分支胶囊 → … 菜单；右端提交按钮 + 编辑器芯片 +
+// dock 开关 + 应用菜单（⌄）+ 窗口控制。落地态中段留空。纯 props-in/events-out。
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronDown, Code, FolderGit2, GitBranch, MoreHorizontal, PanelRightClose, PanelRightOpen, SquareTerminal } from "lucide-react";
 import logoUrl from "../../../../logo.svg";
+import { TITLEBAR_INLINE_TOOLS_MIN } from "../state/shellLayout";
 import { WindowControls } from "./WindowControls";
 
 export interface TitleBarMenuItem {
@@ -28,6 +29,8 @@ interface Props {
   branch?: string | null;
   /** 分支胶囊位（分支面板等交互内容）；缺省渲染静态分支胶囊。 */
   branchSlot?: ReactNode;
+  /** 会话态提交按钮（App 注入 Git 语义与回调）；落地/设置等页面不渲染。 */
+  commitSlot?: ReactNode;
   /** 「…」菜单项（缺省 = 按钮不渲染）。 */
   menuItems?: TitleBarMenuItem[];
   onOpenExternalEditor?: () => void;
@@ -43,7 +46,7 @@ interface Props {
 }
 
 const pill =
-  "app-no-drag ml-3 flex h-7 shrink-0 items-center gap-2 rounded-full bg-(--color-raised) px-3 whitespace-nowrap text-(--color-foreground)";
+  "app-no-drag ml-3 flex h-7 items-center gap-2 rounded-full bg-(--color-raised) px-3 whitespace-nowrap text-(--color-foreground)";
 
 export function TitleBar({
   t,
@@ -55,6 +58,7 @@ export function TitleBar({
   project,
   branch,
   branchSlot,
+  commitSlot,
   menuItems,
   onOpenExternalEditor,
   externalEditor,
@@ -65,14 +69,21 @@ export function TitleBar({
   appMenu,
 }: Props): React.JSX.Element {
   const menuRef = useRef<HTMLDetailsElement>(null);
+  const [inlineTools, setInlineTools] = useState(() => window.innerWidth >= TITLEBAR_INLINE_TOOLS_MIN);
+  useEffect(() => {
+    const onResize = (): void => setInlineTools(window.innerWidth >= TITLEBAR_INLINE_TOOLS_MIN);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   return (
-    <header className="app-drag relative z-30 flex h-12 shrink-0 items-stretch">
-      {/* 左段：侧栏展开时透明落于灰色页面（直通窗顶）；收缩时并入黑色主区，整条顶栏成一体。
-          折叠宽 120px 与内容等宽（46 侧栏开关 + 16 间距 + 48 前进后退 + 10 内边距）——
-          数值端点才能与下方侧栏列同 token 同步过渡（auto 不可动画，会跳变）。 */}
+    <header className="app-drag relative z-30 flex h-12 min-w-0 shrink-0 items-stretch">
+      {/* 左段：侧栏展开时透明落于灰色页面（直通窗顶）；收缩时并入主区。
+          折叠宽与全高 46px 开关一致，不再为已删除的前进/后退留空。 */}
       <div
-        className={`app-no-drag flex h-full shrink-0 items-center gap-4 pr-2.5 transition-[width,background-color] duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none ${
-          sidebarOpen ? "w-[265px]" : "w-[120px] bg-(--color-background)"
+        className={`app-no-drag flex h-full shrink-0 items-center transition-[width,background-color] duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none ${
+          sidebarOpen
+            ? "w-(--layout-sidebar-width) [@media(max-width:760px)]:w-(--layout-titlebar-hit) [@media(max-width:760px)]:bg-(--color-background)"
+            : "w-(--layout-titlebar-hit) bg-(--color-background)"
         }`}
       >
         {/* 侧栏开关：与窗口控制同规格的全高 46px 命中区，贴左缘。 */}
@@ -82,30 +93,24 @@ export function TitleBar({
           aria-label={sidebarOpen ? t("sidebar.close") : t("sidebar.open")}
           aria-pressed={sidebarOpen}
           title={sidebarOpen ? t("sidebar.close") : t("sidebar.open")}
-          className="grid w-[46px] shrink-0 self-stretch place-items-center hover:bg-(--color-hover)"
+          className="grid w-(--layout-titlebar-hit) shrink-0 self-stretch place-items-center hover:bg-(--color-hover)"
         >
           <img src={logoUrl} alt="" className="size-[15px] rounded-[3px]" />
         </button>
-        <div className="flex items-center gap-[18px]">
-          <button type="button" disabled aria-label={t("titlebar.back")} title={t("titlebar.back")} className="text-(--color-muted) disabled:opacity-60">
-            <ArrowLeft size={15} strokeWidth={1.3} />
-          </button>
-          <button type="button" disabled aria-label={t("titlebar.forward")} title={t("titlebar.forward")} className="text-(--color-faint)">
-            <ArrowRight size={15} strokeWidth={1.3} />
-          </button>
-        </div>
       </div>
 
-      {/* 右段：黑色主区的一部分（与 main 连成一体），侧栏展开时左上 12px 圆角。 */}
+      {/* 右段：与 main 同色同描边，侧栏展开时左上 6px 圆角。 */}
       <div
         className={`flex min-w-0 flex-1 items-center bg-(--color-background) transition-[border-radius] duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none ${
-          sidebarOpen ? "rounded-tl-[12px]" : "rounded-none"
+          sidebarOpen
+            ? "rounded-tl-(--radius-shell) border-l-[length:var(--layout-frame-border-width)] border-t-[length:var(--layout-frame-border-width)] border-r-[length:var(--layout-frame-border-width)] border-(--color-border) shadow-(--shadow-frame) [@media(max-width:760px)]:rounded-none [@media(max-width:760px)]:border-0 [@media(max-width:760px)]:shadow-none"
+            : "rounded-none border-0 shadow-none"
         }`}
       >
       {!landing && (
-        <div className="app-no-drag flex min-w-0 items-center pl-4">
+        <div className="app-no-drag flex min-w-0 flex-1 items-center gap-2 pl-4">
           {title && (
-            <span className="min-w-0 max-w-[40%] truncate font-bold whitespace-nowrap text-(--color-foreground-strong)" title={title}>
+            <span className="min-w-0 truncate font-(--font-weight-emphasis) whitespace-nowrap text-(--color-foreground-strong)" title={title}>
               {title}
             </span>
           )}
@@ -113,17 +118,21 @@ export function TitleBar({
             /* 项目胶囊：静态展示（无下拉箭头），文字在胶囊内上下左右居中。 */
             <span className={`${pill} min-w-0 justify-center`} title={`${t("titlebar.project")} ${project}`}>
               <FolderGit2 size={14} strokeWidth={1.3} className="shrink-0 text-(--color-muted)" />
-              <span className="max-w-[180px] truncate text-center leading-7">{project}</span>
+              <span className="min-w-0 max-w-[180px] truncate text-center leading-7">{project}</span>
             </span>
           )}
-          {branchSlot ??
-            (branch && (
-              <span className={pill} title={branch}>
-                <GitBranch size={14} strokeWidth={1.3} className="shrink-0 text-(--color-muted)" />
-                <span className="max-w-[140px] truncate font-mono">{branch}</span>
-                <ChevronDown size={12} className="text-(--color-faint)" />
-              </span>
-            ))}
+          {(branchSlot ?? branch) && (
+            <div className="flex shrink-0 items-center [@media(max-width:900px)]:hidden">
+              {branchSlot ??
+                (branch && (
+                  <span className={pill} title={branch}>
+                    <GitBranch size={14} strokeWidth={1.3} className="shrink-0 text-(--color-muted)" />
+                    <span className="max-w-[140px] truncate font-mono">{branch}</span>
+                    <ChevronDown size={12} className="text-(--color-faint)" />
+                  </span>
+                ))}
+            </div>
+          )}
           {menuItems && menuItems.length > 0 && (
             <details ref={menuRef} className="relative ml-2 shrink-0">
               <summary
@@ -159,9 +168,10 @@ export function TitleBar({
         </div>
       )}
 
-      <div className="flex-1" />
+      {!landing && commitSlot}
 
-      {/* 右簇：编辑器芯片（未配置时禁用）+ dock 开关（会话态）+ 自绘窗口控制。 */}
+      <div className="ml-auto flex shrink-0 items-center">
+      {/* 右簇：提交按钮（App 注入）+ 编辑器芯片（未配置时禁用）+ dock 开关（会话态）+ 自绘窗口控制。 */}
       {externalEditor ?? <button
         type="button"
         aria-label={t("titlebar.externalEditor")}
@@ -173,7 +183,7 @@ export function TitleBar({
         <Code size={15} strokeWidth={1.5} />
         <ChevronDown size={12} className="text-(--color-muted)" />
       </button>}
-      {!landing && onToggleTerminal && (
+      {!landing && inlineTools && onToggleTerminal && (
         <button
           type="button"
           onClick={onToggleTerminal}
@@ -187,7 +197,7 @@ export function TitleBar({
           <SquareTerminal size={15} strokeWidth={1.5} />
         </button>
       )}
-      {!landing && onToggleDock && (
+      {!landing && inlineTools && onToggleDock && (
         <button
           type="button"
           onClick={onToggleDock}
@@ -208,6 +218,7 @@ export function TitleBar({
       )}
       {appMenu}
       <WindowControls platform={platform} />
+      </div>
       </div>
     </header>
   );

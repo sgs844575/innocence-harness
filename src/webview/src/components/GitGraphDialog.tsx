@@ -169,7 +169,7 @@ export function GitGraphDialog({
                     <span className="min-w-0 shrink truncate text-(--color-foreground)">{commit.subject}</span>
                     {commit.refs.map((ref) => refBadge(ref, ref.kind === "branch" && ref.name === data.head))}
                     <span className="ml-auto w-28 shrink-0 truncate text-right text-(--color-muted)">{commit.author}</span>
-                    <span className="w-14 shrink-0 text-right text-(--color-faint)">{relativeTime(commit.at * 1000)}</span>
+                    <span className="w-14 shrink-0 text-right text-(--color-faint)">{relativeTime(t, commit.at * 1000)}</span>
                     <span className="w-16 shrink-0 font-mono text-(--color-faint)">{commit.hash.slice(0, 7)}</span>
                   </div>
                 ))}

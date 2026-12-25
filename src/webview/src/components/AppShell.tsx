@@ -1,8 +1,9 @@
-// 应用外壳：顶栏 + 侧栏列（265px，可折叠消失）+ 主区（chat/settings/automation）。
+// 应用外壳：顶栏 + 侧栏列（264px，可折叠消失）+ 主区（chat/settings/automation）。
 // 视图切换与 Ctrl+K / Ctrl+N / Ctrl+O 快捷键归这里；内容节点由 App 注入。
 // 侧栏开合随 uiState 持久化——重启后保持上次关闭时的折叠状态。
 import { useCallback, useEffect, useState } from "react";
 import { loadUiState, patchUiState } from "../state/uiState";
+import { isDockDrawer } from "../state/shellLayout";
 
 export type ShellView = "chat" | "settings" | "automation" | "workbench";
 
@@ -57,6 +58,14 @@ export function AppShell({ titleBar, sidebar, main, onNewSession, onOpenSearch, 
     patchUiState({ sidebarOpen });
   }, [sidebarOpen]);
 
+  // 视口 ≤1084 时右侧面板改为覆盖抽屉；侧栏开合不改变这个平铺断点。
+  const [dockDrawer, setDockDrawer] = useState(() => isDockDrawer(window.innerWidth));
+  useEffect(() => {
+    const onResize = (): void => setDockDrawer(isDockDrawer(window.innerWidth));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
   const backToChat = useCallback(() => changeView("chat"), [changeView]);
   const openSettings = useCallback(() => changeView("settings"), [changeView]);
   const openAutomation = useCallback(() => changeView("automation"), [changeView]);
@@ -85,28 +94,42 @@ export function AppShell({ titleBar, sidebar, main, onNewSession, onOpenSearch, 
   }, [onNewSession, onOpenSearch, onOpenWorkspace, backToChat]);
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-(--color-sidebar) text-(--color-foreground)">
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-(--color-sidebar) text-(--color-foreground)">
       {titleBar(nav)}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* 侧栏与页面同为灰色（无描边）；主区黑色，左缘 12px 圆角浮起。
-            内层固定 265px：宽度动画只裁剪、不重排（重排会在动画中挤压文字变形）。 */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {/* 侧栏与页面同为灰色（无描边）；主区带发丝描边、左侧上下两个圆角浮起。
+            内层固定 264px：宽度动画只裁剪、不重排（重排会在动画中挤压文字变形）。 */}
         <div
           className={`shrink-0 overflow-hidden transition-[width] duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none ${
-            sidebarOpen ? "w-[265px]" : "w-0"
+            sidebarOpen ? "w-(--layout-sidebar-width) [@media(max-width:760px)]:w-0" : "w-0"
           }`}
         >
-          <div className="h-full w-[265px]">{sidebar}</div>
+          <div className="h-full w-(--layout-sidebar-width)">{sidebar}</div>
         </div>
         <main
           className={`relative flex min-w-0 flex-1 flex-col overflow-hidden bg-(--color-background) transition-[border-radius] duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none ${
-            sidebarOpen ? "rounded-bl-[12px]" : "rounded-none"
+            sidebarOpen
+              ? "rounded-bl-(--radius-shell) border-x-[length:var(--layout-frame-border-width)] border-b-[length:var(--layout-frame-border-width)] border-(--color-border) shadow-(--shadow-frame) [@media(max-width:760px)]:rounded-none [@media(max-width:760px)]:border-0 [@media(max-width:760px)]:shadow-none"
+              : "rounded-none border-0 shadow-none"
           }`}
         >
           {main(nav)}
         </main>
-        {/* 右侧 dock（子代理面板等）：与侧栏同模式——外层宽度变化只裁剪，
-            内层定宽不重排；拖拽调宽期间关过渡。 */}
-        {dock !== undefined && (
+        {/* 右侧 dock：宽视口与侧栏同模式只裁剪内层；窄视口覆盖主区并从右缘滑出。 */}
+        {dock !== undefined && (dockDrawer ? (
+          <div
+            data-testid="dock-drawer"
+            data-state={dockOpen ? "open" : "closed"}
+            aria-hidden={!dockOpen}
+            inert={!dockOpen}
+            style={{ width: dockWidth }}
+            className={`drawer-in absolute inset-y-0 right-0 z-40 max-w-full overflow-hidden shadow-(--shadow-pop) transition-transform duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none ${
+              dockOpen ? "translate-x-0" : "pointer-events-none translate-x-full"
+            }`}
+          >
+            <div className="h-full" style={{ width: dockWidth }}>{dock}</div>
+          </div>
+        ) : (
           <div
             style={{ width: dockOpen ? dockWidth : 0 }}
             className={`shrink-0 overflow-hidden ${
@@ -115,7 +138,7 @@ export function AppShell({ titleBar, sidebar, main, onNewSession, onOpenSearch, 
           >
             <div className="h-full" style={{ width: dockWidth }}>{dock}</div>
           </div>
-        )}
+        ))}
       </div>
       {overlay}
       {toast && (

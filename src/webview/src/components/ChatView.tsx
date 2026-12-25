@@ -1,4 +1,4 @@
-// 会话页：消息时间线 + 左缘虚线刻度 + 右上 Git 浮动面板 + 底部输入卡；
+// 会话页：消息时间线 + 左缘虚线刻度 + 输入卡上方活动胶囊行 + 底部输入卡；
 // 中断的末条助手消息带「继续」图标钮；上滚脱离贴底时出回到底部钮；发送即回贴底。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
@@ -7,10 +7,9 @@ import { MessageItem } from "./MessageItem";
 import { Composer } from "./Composer";
 import { PermissionCard } from "./PermissionCard";
 import { QuestionCard } from "./QuestionCard";
-import { GitCapsule, type GitCapsuleData } from "./GitCapsule";
+import { CapsuleRow, type CapsuleRowProps } from "./capsule/CapsuleRow";
 import { ChatDashes } from "./chat/ChatDashes";
 import { WaitingRow } from "./chat/WaitingRow";
-import { capsuleHasContent, capsuleRightGutter, CAPSULE_SQUEEZE_MIN_WIDTH } from "./chat/chatLayout";
 import { streamDisplayFromSettings } from "./chat/toolGrouping";
 import { activeModelVision } from "../lib/modelVision";
 import type { ToolRowModel } from "./chat/toolRows";
@@ -38,7 +37,14 @@ interface Props {
   onPermissionRespond: (requestId: string, choice: PermissionChoice) => void;
   /** 询问卡作答（null = 跳过）。 */
   onQuestionRespond: (requestId: string, response: ChatQuestionResponse) => void;
-  capsule: GitCapsuleData;
+  /** 输入卡上方活动胶囊行的视图模型；明细由 App 计算后透传。 */
+  activity: CapsuleRowProps["input"];
+  runsDetail: CapsuleRowProps["runsDetail"];
+  filesDetail?: CapsuleRowProps["filesDetail"];
+  todosDetail?: CapsuleRowProps["todosDetail"];
+  turnStartedAt: number;
+  onOpenDockTab: CapsuleRowProps["onOpenDockTab"];
+  onCancelRun?: CapsuleRowProps["onCancelRun"];
   onManageModels?: () => void;
   /** 子代理工具行：在右侧面板中查看该次运行（载荷含关联键/标题/结果文本，
    *  无法唯一确定时落归档列表）。 */
@@ -65,7 +71,13 @@ export function ChatView({
   onStop,
   onPermissionRespond,
   onQuestionRespond,
-  capsule,
+  activity,
+  runsDetail,
+  filesDetail,
+  todosDetail,
+  turnStartedAt,
+  onOpenDockTab,
+  onCancelRun,
   onManageModels,
   onOpenSubagent,
   onOpenFile,
@@ -73,34 +85,6 @@ export function ChatView({
   contextUsage,
 }: Props): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  // 胶囊开合（受控）：展开时按胶囊尺寸挤压内容列，宽度不够则不挤。
-  // 阈值（1280px，对齐参考容器断点）两侧自动开合：窄窗收成芯片、宽窗展开面板；
-  // 阈值不变时用户手动开关保持有效。
-  const [capsuleOpen, setCapsuleOpen] = useState(true);
-  const [containerWidth, setContainerWidth] = useState(0);
-  // 胶囊默认不出现：Git 仓库/待办/智能体/终端任一成立才显示，不显示时不挤压内容列。
-  const capsuleShown = capsuleHasContent(capsule);
-  const rightGutter = capsuleShown ? capsuleRightGutter(containerWidth, capsuleOpen) : 0;
-  const squeezedRef = useRef<boolean | null>(null);
-
-  useEffect(() => {
-    const body = bodyRef.current;
-    if (!body || typeof ResizeObserver === "undefined") return;
-    const apply = (width: number) => {
-      if (width <= 0) return;
-      setContainerWidth(width);
-      const squeezed = width >= CAPSULE_SQUEEZE_MIN_WIDTH;
-      if (squeezedRef.current !== squeezed) {
-        squeezedRef.current = squeezed;
-        setCapsuleOpen(squeezed);
-      }
-    };
-    apply(body.getBoundingClientRect().width);
-    const observer = new ResizeObserver(([entry]) => apply(entry?.contentRect.width ?? 0));
-    observer.observe(body);
-    return () => observer.disconnect();
-  }, []);
   // 贴底策略：用户上滚（scrollTop 减小）→ 暂停跟随；回到底部（距底 <48px）→ 恢复。
   const [pinned, setPinned] = useState(true);
   const lastScrollTop = useRef(0);
@@ -200,7 +184,7 @@ export function ChatView({
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
-      <div ref={bodyRef} className="relative min-h-0 flex-1">
+      <div className="relative min-h-0 flex-1">
         {messages.length > 0 && (
           <div className="absolute left-[12px] top-1/2 z-[5] -translate-y-1/2">
             <ChatDashes fraction={scrollFraction} onSeek={seekTo} />
@@ -210,12 +194,11 @@ export function ChatView({
           ref={scrollRef}
           onScroll={onScroll}
           className="scrollbar-thin h-full min-w-0 overflow-y-auto"
-          style={{ paddingLeft: 24, paddingRight: 24 + rightGutter }}
+          style={{ paddingLeft: 24, paddingRight: 24 }}
         >
           <div data-testid="chat-timeline" className={`${columnClass} pb-8`}>
-            {/* 首内容顶部留白 56px（参考 turn 的 pt-14）：避开右上悬浮的
-                胶囊/芯片，窄窗下用户气泡不被遮盖。 */}
-            <div className="space-y-5 pt-14">
+            {/* 首内容顶部留白 24px；右上浮动胶囊已退场，不再为它预留避让空间。 */}
+            <div className="space-y-5 pt-6">
               {messages.map((message) => (
                 <MessageItem
                   key={message.id}
@@ -238,7 +221,12 @@ export function ChatView({
             </div>
           </div>
         </div>
-        {capsuleShown && <GitCapsule t={t} data={capsule} open={capsuleOpen} onToggleOpen={setCapsuleOpen} />}
+        {/* 底部 24px 渐隐只画在装饰覆盖层上；滚动容器与文字保持无遮罩渲染。 */}
+        <div
+          aria-hidden
+          data-testid="chat-scroll-fade"
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-[1] h-(--space-6) bg-(--color-background) [-webkit-mask-image:linear-gradient(to_bottom,transparent,black)] [mask-image:linear-gradient(to_bottom,transparent,black)]"
+        />
         {!pinned && (
           <button
             type="button"
@@ -248,10 +236,8 @@ export function ChatView({
               setPinned(true);
               scrollToBottom("smooth");
             }}
-            // 会话列在扣除胶囊右侧边距后的内容盒内居中（内容盒中心 = 50% − 边距/2），
-            // 按钮须对齐会话中心而非整个容器中心，否则胶囊开启时按钮偏右半个边距。
-            style={{ left: `calc(50% - ${rightGutter / 2}px)` }}
-            className="dropdown-in origin-bottom absolute bottom-4 z-[5] grid size-8 -translate-x-1/2 place-items-center rounded-full border border-(--color-border) bg-(--color-raised) text-(--color-muted) shadow-(--shadow-pop) hover:text-(--color-foreground)"
+            // 会话列居中；浮动胶囊退场后不再为右侧槽位偏移。
+            className="dropdown-in origin-bottom absolute bottom-4 left-1/2 z-[5] grid size-8 -translate-x-1/2 place-items-center rounded-full border border-(--color-border) bg-(--color-raised) text-(--color-muted) shadow-(--shadow-pop) hover:text-(--color-foreground)"
             data-state="open"
           >
             <ArrowDown size={14} strokeWidth={1.5} />
@@ -260,7 +246,7 @@ export function ChatView({
       </div>
 
       {(permission || question) && (
-        <div className="shrink-0 space-y-2 pb-2" style={{ paddingLeft: 24, paddingRight: 24 + rightGutter }}>
+        <div className="shrink-0 space-y-2 pb-2" style={{ paddingLeft: 24, paddingRight: 24 }}>
           <div className={columnClass}>
             {permission && (
               <PermissionCard t={t} request={permission} onRespond={onPermissionRespond} />
@@ -272,8 +258,18 @@ export function ChatView({
         </div>
       )}
 
-      <div className="shrink-0 pb-[clamp(10px,1.5vw,16px)]" style={{ paddingLeft: 24, paddingRight: 24 + rightGutter }}>
+      <div className="shrink-0 pb-[clamp(10px,1.5vw,16px)]" style={{ paddingLeft: 24, paddingRight: 24 }}>
         <div className={columnClass}>
+          <CapsuleRow
+            t={t}
+            input={activity}
+            runsDetail={runsDetail}
+            filesDetail={filesDetail}
+            todosDetail={todosDetail}
+            turnStartedAt={turnStartedAt}
+            onOpenDockTab={onOpenDockTab}
+            onCancelRun={onCancelRun}
+          />
           <Composer
             t={t}
             mode="existing"

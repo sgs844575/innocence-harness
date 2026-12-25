@@ -27,5 +27,6 @@ export function turnSummary(message: ChatMessage) {
     file.deletions += row.deletions ?? 0;
     files.set(file.path, file);
   }
-  return { conclusionIndex, files: [...files.values()], hasErrors: rows.some((row) => row.isError) };
+  const commandCount = rows.filter((row) => row.verbKey === "tool.verb.bash").length;
+  return { conclusionIndex, files: [...files.values()], commandCount, hasErrors: rows.some((row) => row.isError) };
 }

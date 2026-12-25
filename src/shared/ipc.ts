@@ -85,6 +85,8 @@ export const IPC = {
   workspaceGitCheckout: "workspace:git-checkout",
   /** Git 图谱对话框：全分支提交图数据（非仓库/失败 → null）。 */
   workspaceGitGraph: "workspace:git-graph",
+  /** 更改页：全部暂存（含未跟踪文件；失败返回 error 摘要）。 */
+  workspaceGitStageAll: "workspace:git-stage-all",
   /** 提交面板：提交（stageAll 时先 add -A；message 为空时自动生成）。 */
   workspaceGitCommit: "workspace:git-commit",
   /** 提交面板：推送（无上游时自动 --set-upstream origin HEAD）。 */
@@ -292,6 +294,8 @@ export interface ReviewFileEntry {
   additions: number;
   deletions: number;
   untracked?: boolean;
+  /** 工作区文件的修改时间（epoch ms）；stat 失败时省略。 */
+  mtime?: number;
 }
 
 /** 单文件 diff：patch = git unified diff 文本；untracked = 新文件全文。 */
@@ -886,6 +890,8 @@ export interface InnocenceCodeApi extends SkillSettingsApi, CommandSettingsApi, 
   workspaceGitCheckout(root: string, branch: string, create?: boolean): Promise<{ ok: boolean; branch?: string; error?: string }>;
   /** Git 图谱：全分支拓扑序提交列表（封顶截断）；非 Git 仓库或失败返回 null。 */
   workspaceGitGraph(root: string): Promise<GitGraphData | null>;
+  /** 全部暂存（含未跟踪文件）；失败返回 error 摘要，不向渲染层抛异常。 */
+  workspaceGitStageAll(root: string): Promise<WorkspaceGitActionResult>;
   /** 提交更改（stageAll=true 时先暂存全部；message 为空时 AI 生成提交信息）。 */
   workspaceGitCommit(root: string, message: string, stageAll: boolean): Promise<WorkspaceGitActionResult>;
   /** 推送当前分支（无上游时自动 --set-upstream origin HEAD）。 */

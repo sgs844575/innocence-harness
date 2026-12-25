@@ -1,8 +1,14 @@
 // 右侧 dock 的纯数据/工具模块（与组件分离：组件文件混入非组件导出会让
 // vite Fast Refresh 失效）。标签实例模型、标题/相对时间推导、宽度钳制。
 
+/** dock 固定页签；终端页签是最近终端实例的代理。 */
+export type PrimaryDockTab = "review" | "todo" | "subagents" | "terminal";
+
+/** 固定页签的渲染顺序。 */
+export const PRIMARY_DOCK_TABS: readonly PrimaryDockTab[] = ["review", "todo", "subagents", "terminal"];
+
 /** dock 标签类型。 */
-export type DockTabKind = "subagents" | "aux" | "review" | "file" | "terminal" | "browser";
+export type DockTabKind = PrimaryDockTab | "aux" | "file" | "browser";
 
 /** 「文件」标签的载荷：修改内容（编辑/写入行的删除/新增原文）或原文（读取行结果）。 */
 export interface DockFilePayload {
@@ -41,6 +47,7 @@ export const clampDockWidth = (width: number): number =>
 export function dockTabTitle(t: (key: string) => string, tab: DockTabInstance, tabs?: readonly DockTabInstance[]): string {
   if (tab.kind === "subagents") return t("dock.subagents");
   if (tab.kind === "review") return t("dock.tile.review");
+  if (tab.kind === "todo") return t("capsule.process");
   if (tab.kind === "terminal") return tab.title ?? t("dock.tile.terminal");
   if (tab.kind === "browser") return tab.title ?? t("dock.tile.browser");
   if (tab.kind === "file") {

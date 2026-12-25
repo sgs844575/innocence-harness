@@ -89,7 +89,7 @@ export async function createMainWindow(onRendererReady?: () => void): Promise<Br
     minHeight: MIN_WINDOW_HEIGHT,
     show: false,
     // 窗口底色 = 页面灰（侧栏色）；黑主区由网页层圆角浮起。
-    backgroundColor: resolved === "dark" ? "#1e1e1e" : "#f0f0f0",
+    backgroundColor: resolved === "dark" ? "#161616" : "#f8f8f8",
     ...(iconPath ? { icon: iconPath } : {}),
     // 自绘窗口控制：Win/Linux 无边框 + 网页内控制钮（TitleBar 渲染，
     // window:* IPC 驱动）；macOS 保留系统红绿灯（hiddenInset）。

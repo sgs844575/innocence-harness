@@ -1,16 +1,20 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "../../../shared/ipc";
+import { loadUiState } from "../state/uiState";
 import { Sidebar } from "./Sidebar";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
-const t = (key: string) => key;
+const t = (key: string) => (key === "changes.lines" ? "{a} lines added, {d} lines deleted" : key);
 
 const sessions: Session[] = [
-  { id: "s1", title: "重构页面", createdAt: 0, updatedAt: 200, messageCount: 3, workspaceRoot: "D:/alpha" },
-  { id: "s2", title: "修 bug", createdAt: 0, updatedAt: 100, messageCount: 1, workspaceRoot: "" },
+  { id: "s1", title: "重构页面", createdAt: 10, updatedAt: 200, messageCount: 3, workspaceRoot: "D:/alpha" },
+  { id: "s2", title: "修 bug", createdAt: 20, updatedAt: 100, messageCount: 1, workspaceRoot: "" },
 ];
 
 function renderSidebar(extra: Partial<Parameters<typeof Sidebar>[0]> = {}) {
@@ -34,14 +38,38 @@ function renderSidebar(extra: Partial<Parameters<typeof Sidebar>[0]> = {}) {
   );
 }
 
+function openListMenu(): void {
+  fireEvent.click(screen.getByRole("button", { name: "sidebar.view" }));
+}
+
+function groupActions(overrides: Partial<Parameters<typeof Sidebar>[0]["groupActions"]> = {}) {
+  return {
+    createGroup: vi.fn(),
+    moveSession: vi.fn(),
+    moveToTop: vi.fn(),
+    newSessionInGroup: vi.fn(),
+    deleteGroup: vi.fn(),
+    ...overrides,
+  };
+}
+
 describe("Sidebar", () => {
-  it("菜单块四项与快捷键注记", () => {
+  it("保留 full-sidebar 契约，导航只列新建任务/自动化/工作台", () => {
     renderSidebar();
-    expect(screen.getByRole("button", { name: /sidebar.nav.newChat/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /sidebar.nav.search/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /sidebar.nav.automation/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /sidebar.nav.workbench/ })).toBeTruthy();
-    expect(screen.getByText("Ctrl+N")).toBeTruthy();
+    expect(screen.getByTestId("full-sidebar").getAttribute("aria-label")).toBe("sidebar.label");
+    const nav = screen.getByRole("navigation");
+    expect(within(nav).getByRole("button", { name: /sidebar.nav.newChat/ })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: /sidebar.nav.automation/ })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: /sidebar.nav.workbench/ })).toBeTruthy();
+    expect(within(nav).queryByRole("button", { name: /sidebar.nav.search/ })).toBeNull();
+    expect(within(nav).getByText("Ctrl+N")).toBeTruthy();
+  });
+
+  it("列表头放大镜打开现有会话搜索", () => {
+    const onSearch = vi.fn();
+    renderSidebar({ onSearch });
+    fireEvent.click(screen.getByRole("button", { name: "sidebar.nav.search" }));
+    expect(onSearch).toHaveBeenCalledTimes(1);
   });
 
   it("项目树按项目分组，点击会话选中", () => {
@@ -53,54 +81,122 @@ describe("Sidebar", () => {
     expect(onSelect).toHaveBeenCalledWith("s2");
   });
 
-  it("筛选钮弹出视图/排序面板，时间线视图扁平列出会话", () => {
+  it("单菜单切换项目/分组/时间线并持久化", () => {
     renderSidebar();
-    // 项目树默认渲染项目分节
-    expect(screen.getByText("alpha")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "sidebar.filter" }));
+    openListMenu();
     expect(screen.getByRole("button", { name: /sidebar.view.tree/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /sidebar.sort.updated/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /sidebar.view.byGroup/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /sidebar.view.timeline/ })).toBeTruthy();
+    expect(screen.getByText("sidebar.sort")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /sidebar.archived/ })).toBeTruthy();
+
     fireEvent.click(screen.getByRole("button", { name: /sidebar.view.timeline/ }));
-    // 时间线：无项目分节头，会话平铺
     expect(screen.queryByText("alpha")).toBeNull();
     expect(screen.getByRole("button", { name: /重构页面/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /修 bug/ })).toBeTruthy();
+    expect(loadUiState().sidebarLayout).toBe("timeline");
+
+    openListMenu();
+    fireEvent.click(screen.getByRole("button", { name: /sidebar.view.byGroup/ }));
+    expect(loadUiState().sidebarView).toBe("groups");
+    expect(screen.getByText("sidebar.ungrouped")).toBeTruthy();
+
+    openListMenu();
+    fireEvent.click(screen.getByRole("button", { name: /sidebar.view.tree/ }));
+    expect(loadUiState().sidebarView).toBe("projects");
+    expect(loadUiState().sidebarLayout).toBe("tree");
+    expect(screen.getByText("alpha")).toBeTruthy();
   });
 
-  it("底部用户行与设置入口", () => {
-    const onOpenSettings = vi.fn();
-    renderSidebar({ onOpenSettings });
-    expect(screen.getByText("user.you")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "sidebar.settings" }));
-    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  it("时间线沿用置顶排前，但不渲染全局已置顶分区", () => {
+    renderSidebar({ pinned: { s2: true } });
+    openListMenu();
+    fireEvent.click(screen.getByRole("button", { name: /sidebar.view.timeline/ }));
+    const rows = screen.getAllByRole("button", { name: /重构页面|修 bug/ });
+    expect(rows[0]?.textContent).toContain("修 bug");
+    expect(rows[1]?.textContent).toContain("重构页面");
+    expect(screen.queryByRole("heading", { name: "sidebar.pinned.title" })).toBeNull();
+    expect(screen.getByRole("button", { name: /修 bug/ }).closest("li")?.getAttribute("data-slot-state")).toBe("pin");
   });
 
-  it("分组视图列出持久分组，未分组会话平铺无节头", () => {
-    renderSidebar({ groups: [{ id: "g1", name: "评审", collapsed: false, sessionIds: ["s1"] }] });
-    fireEvent.click(screen.getByRole("button", { name: "sidebar.groups" }));
-    expect(screen.getByText("评审")).toBeTruthy();
-    // 组内成员与未分组会话都直接列出（未分组无「sidebar.ungrouped」节头）。
-    expect(screen.getByRole("button", { name: /重构页面/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /修 bug/ })).toBeTruthy();
-    expect(screen.queryByText("sidebar.ungrouped")).toBeNull();
+  it("排序切换立即生效并在重挂载后保持", () => {
+    const ordered: Session[] = [
+      { id: "new", title: "较新创建", createdAt: 300, updatedAt: 100, messageCount: 0, workspaceRoot: "D:/alpha" },
+      { id: "old", title: "较旧创建", createdAt: 200, updatedAt: 400, messageCount: 0, workspaceRoot: "D:/alpha" },
+    ];
+    const first = renderSidebar({ sessions: ordered });
+    expect(screen.getByRole("button", { name: /较旧创建/ })).toBeTruthy();
+    openListMenu();
+    fireEvent.click(screen.getByRole("button", { name: /sidebar.sort.created/ }));
+    expect(loadUiState().sidebarSort).toBe("created");
+    const rows = screen.getAllByRole("button", { name: /创建/ }).map((button) => button.textContent);
+    expect(rows[0]).toContain("较新创建");
+    first.unmount();
+
+    renderSidebar({ sessions: ordered });
+    openListMenu();
+    expect(screen.getByRole("button", { name: /sidebar.sort.created/ }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("收起全部 ⇄ 展开全部", () => {
+  it("置顶会话集中到全局已置顶分区且不再出现在原项目/任务分区", () => {
+    renderSidebar({ pinned: { s1: true, s2: true } });
+    const pinned = screen.getByRole("heading", { name: "sidebar.pinned.title" }).closest("section")!;
+    expect(within(pinned).getByRole("button", { name: /重构页面/ })).toBeTruthy();
+    expect(within(pinned).getByRole("button", { name: /修 bug/ })).toBeTruthy();
+    expect(within(screen.getByText("alpha").closest("section")!).queryByRole("button", { name: /重构页面/ })).toBeNull();
+    expect(screen.queryByText("sidebar.noProject")).toBeNull();
+    expect(screen.getByText("sidebar.noTasks")).toBeTruthy();
+  });
+
+  it("每项目默认三条，显示更多展开全部且当前会话始终可见", () => {
+    const many = Array.from({ length: 5 }, (_, index) => ({
+      id: `s${index + 1}`,
+      title: `任务 ${index + 1}`,
+      createdAt: index,
+      updatedAt: 500 - index,
+      messageCount: 0,
+      workspaceRoot: "D:/alpha",
+    }));
+    renderSidebar({ sessions: many, activeId: "s5" });
+    expect(screen.getByRole("button", { name: /任务 1/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /任务 3/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /任务 5/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /任务 4/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "sidebar.showMore" }));
+    expect(screen.getByRole("button", { name: /任务 4/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "sidebar.showMore" })).toBeNull();
+  });
+
+  it("完全没有会话时显示引导与打开项目按钮", () => {
+    const onNewProject = vi.fn();
+    renderSidebar({ sessions: [], onNewProject });
+    expect(screen.getByText("sidebar.emptyLanding.guide")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /project.open/ }));
+    expect(onNewProject).toHaveBeenCalledTimes(1);
+  });
+
+  it("已置顶与任务分区只在有内容时出现", () => {
+    renderSidebar({ sessions: [sessions[0]!] });
+    expect(screen.queryByRole("heading", { name: "sidebar.pinned.title" })).toBeNull();
+    expect(screen.queryByText("sidebar.noProject")).toBeNull();
+    expect(screen.getByText("sidebar.group.projects")).toBeTruthy();
+  });
+
+  it("收起全部与展开全部覆盖项目及任务分区", () => {
     renderSidebar();
-    expect(screen.getByRole("button", { name: /重构页面/ })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "sidebar.collapseAll" }));
     expect(screen.queryByRole("button", { name: /重构页面/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /修 bug/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "sidebar.expandAll" }));
     expect(screen.getByRole("button", { name: /重构页面/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /修 bug/ })).toBeTruthy();
   });
 
-  it("归档图标把内容区整切为归档列表（标题+项目+恢复/删除）", () => {
+  it("归档菜单切换整列表，恢复与删除动作保持可用", () => {
     const onRestore = vi.fn();
     const onDelete = vi.fn();
     renderSidebar({ archived: { s1: true }, onRestore, onDelete });
-    fireEvent.click(screen.getByRole("button", { name: "sidebar.archived" }));
-    // 常规会话树消失（修 bug 不在归档里，也不再显示）；归档行带项目名与操作。
+    openListMenu();
+    fireEvent.click(screen.getByRole("button", { name: /sidebar.archived/ }));
     expect(screen.queryByRole("button", { name: /修 bug/ })).toBeNull();
     expect(screen.getByRole("button", { name: "重构页面" })).toBeTruthy();
     expect(screen.getByText("alpha")).toBeTruthy();
@@ -108,104 +204,94 @@ describe("Sidebar", () => {
     expect(onRestore).toHaveBeenCalledWith("s1");
     fireEvent.click(screen.getByRole("button", { name: "sidebar.delete" }));
     expect(onDelete).toHaveBeenCalledWith("s1");
-    // 再点归档图标返回常规视图。
-    fireEvent.click(screen.getByRole("button", { name: "sidebar.archived" }));
+    openListMenu();
+    fireEvent.click(screen.getByRole("button", { name: /sidebar.archived/ }));
     expect(screen.getByRole("button", { name: /修 bug/ })).toBeTruthy();
   });
 
-  it("项目行悬停动作：… 菜单 / 文件树 / 新建任务；任务组不渲染", () => {
+  it("归档列表保持调用方传入的原始顺序", () => {
+    const archivedSessions = [sessions[1]!, sessions[0]!];
+    renderSidebar({ sessions: archivedSessions, archived: { s1: true, s2: true }, pinned: { s1: true } });
+    openListMenu();
+    fireEvent.click(screen.getByRole("button", { name: /sidebar.archived/ }));
+    const rows = screen.getAllByRole("button", { name: /重构页面|修 bug/ });
+    expect(rows[0]?.textContent).toContain("修 bug");
+    expect(rows[1]?.textContent).toContain("重构页面");
+  });
+
+  it("项目行显示增删徽标，当前会话行替换时间，其他会话仍显示时间", () => {
+    renderSidebar({
+      activeId: "s1",
+      changesByRoot: { "D:/alpha": { additions: 128, deletions: 36 } },
+    });
+    expect(screen.getAllByRole("img", { name: /lines added/ })).toHaveLength(2);
+    const activeRow = screen.getByRole("button", { name: /重构页面/ }).closest("li")!;
+    expect(within(activeRow).queryByRole("time")).toBeNull();
+    expect(within(activeRow).getByText("+128")).toBeTruthy();
+    const otherRow = screen.getByRole("button", { name: /修 bug/ }).closest("li")!;
+    expect(within(otherRow).getByRole("time")).toBeTruthy();
+  });
+
+  it("取不到项目统计时不渲染徽标或会话行增删数", () => {
+    renderSidebar({ activeId: "s1", changesByRoot: { "D:/alpha": undefined } });
+    expect(screen.queryByRole("img", { name: /lines added/ })).toBeNull();
+    expect(within(screen.getByRole("button", { name: /重构页面/ }).closest("li")!).getByRole("time")).toBeTruthy();
+  });
+
+  it("项目行悬停动作：项目菜单/浏览文件/新建任务保持可用", () => {
     const onNewTaskInProject = vi.fn();
     const onRevealProject = vi.fn();
     const onOpenProjectFile = vi.fn();
     renderSidebar({ onNewTaskInProject, onRevealProject, onOpenProjectFile });
-    // 仅真实项目根（D:/alpha）有动作钮，任务组（无根）没有。
-    expect(screen.getAllByRole("button", { name: "sidebar.project.newTask" })).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "sidebar.project.newTask" }));
+    fireEvent.click(screen.getByRole("button", { name: "sidebar.project.newTask", hidden: true }));
     expect(onNewTaskInProject).toHaveBeenCalledWith("D:/alpha");
-    // … 菜单（Radix 触发器 pointerdown 打开）：在资源管理器中打开回传项目根。
-    fireEvent.pointerDown(screen.getByRole("button", { name: "sidebar.project.menu" }), { button: 0, ctrlKey: false });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "sidebar.project.menu", hidden: true }), { button: 0, ctrlKey: false });
     fireEvent.click(screen.getByText("titlebar.menu.openExplorer"));
     expect(onRevealProject).toHaveBeenCalledWith("D:/alpha");
-    // 文件树：进入后内容区整切为 FileExplorer（返回任务顶行）。
-    fireEvent.click(screen.getByRole("button", { name: "sidebar.project.files" }));
+    fireEvent.click(screen.getByRole("button", { name: "sidebar.project.files", hidden: true }));
     expect(screen.getByRole("button", { name: /sidebar.files.back/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /重构页面/ })).toBeNull();
   });
 
-  it("项目树外包「项目/任务」顶层分组，+ 钮分别新建项目/新会话", () => {
+  it("项目与任务分区头分别提供新建项目/新建会话，不再拖拽顶层分组", () => {
     const onNew = vi.fn();
     const onNewProject = vi.fn();
-    renderSidebar({ onNew, onNewProject });
-    // 两个分组头：项目（含 alpha 分节）与任务（含无项目会话）。
+    const { container } = renderSidebar({ onNew, onNewProject });
     expect(screen.getByText("sidebar.group.projects")).toBeTruthy();
     expect(screen.getByText("sidebar.noProject")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "sidebar.group.newSession" }));
     expect(onNew).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "sidebar.group.newProject" }));
     expect(onNewProject).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("button[draggable]")).toBeNull();
   });
 
-  it("分组头折叠隐藏整组内容", () => {
-    renderSidebar();
-    fireEvent.click(screen.getByRole("button", { name: /sidebar.collapse sidebar.noProject/ }));
-    expect(screen.queryByRole("button", { name: /修 bug/ })).toBeNull();
-    // 项目组不受影响
-    expect(screen.getByRole("button", { name: /重构页面/ })).toBeTruthy();
-  });
-
-  it("拖拽手柄上下调整分组顺序", () => {
-    renderSidebar();
-    const projectsHeader = screen.getByText("sidebar.group.projects");
-    const tasksHeader = screen.getByText("sidebar.noProject");
-    // 初始：项目在前，任务在后。
-    expect(projectsHeader.compareDocumentPosition(tasksHeader) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const tasksRow = tasksHeader.parentElement as HTMLElement;
-    const grip = tasksRow.querySelector("button[draggable]") as HTMLElement;
-    const projectsRow = projectsHeader.parentElement as HTMLElement;
-    fireEvent.dragStart(grip);
-    // 拖动中：被拖分组行半透明；悬到目标行出现 accent 落点指示线。
-    expect(tasksRow.className).toContain("opacity-40");
-    fireEvent.dragOver(projectsRow);
-    expect(projectsRow.querySelector(".drop-indicator")).toBeTruthy();
-    fireEvent.drop(projectsRow);
-    // 调整后：任务在前，项目在后；拖动结束指示线消失。
-    expect(projectsRow.querySelector(".drop-indicator")).toBeNull();
-    expect(
-      screen.getByText("sidebar.noProject").compareDocumentPosition(screen.getByText("sidebar.group.projects")) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-  });
-
-  it("分组视图隐藏收起全部/筛选（仅保留 # 与归档）", () => {
+  it("分组视图显示分区头、未分组标签与新建分组入口", () => {
     renderSidebar({
-      groupActions: { createGroup: vi.fn(), moveSession: vi.fn(), moveToTop: vi.fn(), newSessionInGroup: vi.fn(), deleteGroup: vi.fn() },
+      groups: [{ id: "g1", name: "评审", collapsed: false, sessionIds: ["s1"] }],
+      groupActions: groupActions(),
     });
-    // 项目视图（默认）：两钮在。
-    expect(screen.getByRole("button", { name: "sidebar.collapseAll" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "sidebar.filter" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "sidebar.groups" }));
-    // 分组视图：两钮移除，新建分组与归档保留。
-    expect(screen.queryByRole("button", { name: "sidebar.collapseAll" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "sidebar.filter" })).toBeNull();
+    openListMenu();
+    fireEvent.click(screen.getByRole("button", { name: /sidebar.view.byGroup/ }));
+    expect(screen.getByRole("heading", { name: "sidebar.groups" })).toBeTruthy();
+    expect(screen.getByText("评审")).toBeTruthy();
+    expect(screen.getByText("sidebar.ungrouped")).toBeTruthy();
     expect(screen.getByRole("button", { name: "sidebar.group.create" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "sidebar.archived" })).toBeTruthy();
   });
 
-  it("分组视图：「#」弹窗新建分组（命名 + 选色）", () => {
+  it("新建分组弹层保留名称与七色选择", () => {
     const createGroup = vi.fn();
-    renderSidebar({
-      groupActions: { createGroup, moveSession: vi.fn(), moveToTop: vi.fn(), newSessionInGroup: vi.fn(), deleteGroup: vi.fn() },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "sidebar.groups" }));
+    renderSidebar({ groupActions: groupActions({ createGroup }) });
+    openListMenu();
+    fireEvent.click(screen.getByRole("button", { name: /sidebar.view.byGroup/ }));
     fireEvent.click(screen.getByRole("button", { name: "sidebar.group.create" }));
-    // 弹窗：名称输入 + 七色；选红色后提交。
     fireEvent.change(screen.getByLabelText("sidebar.group.namePlaceholder"), { target: { value: "前端组" } });
     fireEvent.click(screen.getByRole("button", { name: /sidebar.group.color.red/ }));
     fireEvent.click(screen.getAllByRole("button", { name: "sidebar.group.create" })[1]!);
     expect(createGroup).toHaveBeenCalledWith("前端组", "red");
   });
 
-  it("分组内行悬停动作：移动到顶部 / 移出分组；空分组虚线提示可点新建", () => {
+  it("分组内行动作与空分组提示保持可用", () => {
     const moveToTop = vi.fn();
     const moveSession = vi.fn();
     const newSessionInGroup = vi.fn();
@@ -215,31 +301,31 @@ describe("Sidebar", () => {
         { id: "g1", name: "评审", collapsed: false, sessionIds: ["s1"] },
         { id: "g2", name: "空组", collapsed: false, sessionIds: [] },
       ],
-      groupActions: { createGroup: vi.fn(), moveSession, moveToTop, newSessionInGroup, deleteGroup },
+      groupActions: groupActions({ moveToTop, moveSession, newSessionInGroup, deleteGroup }),
     });
-    fireEvent.click(screen.getByRole("button", { name: "sidebar.groups" }));
-    fireEvent.click(screen.getByRole("button", { name: "sidebar.group.moveToTop" }));
+    openListMenu();
+    fireEvent.click(screen.getByRole("button", { name: /sidebar.view.byGroup/ }));
+    fireEvent.click(screen.getByRole("button", { name: "sidebar.group.moveToTop", hidden: true }));
     expect(moveToTop).toHaveBeenCalledWith("g1", "s1");
-    fireEvent.click(screen.getByRole("button", { name: "sidebar.group.remove" }));
+    fireEvent.click(screen.getByRole("button", { name: "sidebar.group.remove", hidden: true }));
     expect(moveSession).toHaveBeenCalledWith("s1", null);
-    // 空分组：虚线提示「新建任务，或拖拽到这里。」点击 = 组内新建。
     fireEvent.click(screen.getByRole("button", { name: "sidebar.group.empty" }));
     expect(newSessionInGroup).toHaveBeenCalledWith("g2");
-    // 分组头悬停动作：⊕新建会话 / 删除分组（无数量统计显示）。
-    fireEvent.click(screen.getAllByRole("button", { name: "sidebar.group.newSession" })[0]!);
+    const reviewSection = screen.getByText("评审").closest("section")!;
+    fireEvent.click(within(reviewSection).getByRole("button", { name: "sidebar.group.newSession", hidden: true }));
     expect(newSessionInGroup).toHaveBeenCalledWith("g1");
-    fireEvent.click(screen.getAllByRole("button", { name: "sidebar.group.delete" })[0]!);
+    fireEvent.click(within(reviewSection).getByRole("button", { name: "sidebar.group.delete", hidden: true }));
     expect(deleteGroup).toHaveBeenCalledWith("g1");
-    expect(screen.getByText("评审").parentElement?.textContent).not.toMatch(/评审\s*1/);
   });
 
-  it("拖拽未分组会话到分组节 → moveSession 入组", () => {
+  it("拖拽未分组会话到分组节仍移入分组", () => {
     const moveSession = vi.fn();
     renderSidebar({
       groups: [{ id: "g1", name: "评审", collapsed: false, sessionIds: ["s1"] }],
-      groupActions: { createGroup: vi.fn(), moveSession, moveToTop: vi.fn(), newSessionInGroup: vi.fn(), deleteGroup: vi.fn() },
+      groupActions: groupActions({ moveSession }),
     });
-    fireEvent.click(screen.getByRole("button", { name: "sidebar.groups" }));
+    openListMenu();
+    fireEvent.click(screen.getByRole("button", { name: /sidebar.view.byGroup/ }));
     const sourceRow = screen.getByRole("button", { name: /修 bug/ }).closest("li")!;
     const targetSection = screen.getByText("评审").closest("section")!;
     const dataTransfer = {
@@ -254,5 +340,14 @@ describe("Sidebar", () => {
     fireEvent.dragOver(targetSection, { dataTransfer });
     fireEvent.drop(targetSection, { dataTransfer });
     expect(moveSession).toHaveBeenCalledWith("s2", "g1");
+  });
+
+  it("底部用户行与设置入口", () => {
+    const onOpenSettings = vi.fn();
+    renderSidebar({ onOpenSettings });
+    expect(screen.getByText("user.you")).toBeTruthy();
+    expect(screen.getByText("sidebar.localMode")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "sidebar.settings" }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 });

@@ -3,6 +3,7 @@
 // 提交信息留空时经注入的 generate 回调自动生成（宿主接 AI 服务，见 harnessGlue）。
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import type { WorkspaceGitActionResult } from "../shared/ipc";
 
 const execFileAsync = promisify(execFile);
 
@@ -64,6 +65,20 @@ export async function workspaceGitSummary(
   }
 }
 
+/** 全部暂存（含未跟踪文件）；失败回传结果对象，不向调用方抛异常。 */
+export async function workspaceGitStageAll(
+  root: string,
+  opts: WorkspaceGitExecOptions = {},
+): Promise<WorkspaceGitActionResult> {
+  const exec = opts.exec ?? execFileAsync;
+  try {
+    await exec("git", ["-C", root, "add", "-A"], { windowsHide: true });
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: lastLine(errorText(error, "stderr")) || "add failed" };
+  }
+}
+
 /** 提交：message 为空时先取摘要并交给 generate 生成；stageAll 时先 add -A。 */
 export async function workspaceGitCommit(
   root: string,
@@ -84,11 +99,8 @@ export async function workspaceGitCommit(
     }
   }
   if (stageAll) {
-    try {
-      await exec("git", ["-C", root, "add", "-A"], { windowsHide: true });
-    } catch (error) {
-      return { ok: false, error: lastLine(errorText(error, "stderr")) || "add failed" };
-    }
+    const staged = await workspaceGitStageAll(root, { exec });
+    if (!staged.ok) return staged;
   }
   try {
     const { stdout } = await exec("git", ["-C", root, "commit", "-m", text], { windowsHide: true });

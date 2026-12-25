@@ -32,7 +32,7 @@ export function WindowControls({ platform }: { platform?: string }): React.JSX.E
         aria-label="关闭"
         title="关闭"
         onClick={invoke(() => api.closeWindow())}
-        className="grid w-[46px] place-items-center text-(--color-muted) hover:bg-[#e81123] hover:text-white"
+        className="grid w-[46px] place-items-center text-(--color-muted) hover:bg-(--color-window-close) hover:text-(--color-on-close)"
       >
         <X size={16} strokeWidth={1.3} />
       </button>

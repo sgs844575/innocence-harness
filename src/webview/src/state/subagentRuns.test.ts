@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SubagentLifecycleEvent, SubagentStatus } from "../../../shared/ipc";
+import { createT } from "../lib/i18n";
 import {
   filterHydrationEntries,
   formatRunDuration,
@@ -432,8 +433,23 @@ describe("runConversationChunks", () => {
 });
 
 describe("formatRunDuration", () => {
-  it("mm:ss 格式", () => {
-    expect(formatRunDuration(1000, 1000)).toBe("0:00");
-    expect(formatRunDuration(1000, 66_200)).toBe("1:05");
+  const zh = createT("zh-CN");
+  const en = createT("en-US");
+
+  it.each([
+    [0, "0 秒", "0s"],
+    [47, "47 秒", "47s"],
+    [60, "1 分 0 秒", "1m 0s"],
+    [65, "1 分 5 秒", "1m 5s"],
+    [3_599, "59 分 59 秒", "59m 59s"],
+    [3_600, "1 小时 0 分", "1h 0m"],
+    [4_334, "1 小时 12 分", "1h 12m"],
+  ])("formats %i seconds with the three localized duration keys", (seconds, expectedZh, expectedEn) => {
+    expect(formatRunDuration(zh, 1_000, 1_000 + seconds * 1_000)).toBe(expectedZh);
+    expect(formatRunDuration(en, 1_000, 1_000 + seconds * 1_000)).toBe(expectedEn);
+  });
+
+  it("clamps negative durations to zero", () => {
+    expect(formatRunDuration(zh, 2_000, 1_000)).toBe("0 秒");
   });
 });
