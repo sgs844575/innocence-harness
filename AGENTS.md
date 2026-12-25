@@ -1,5 +1,72 @@
 # InnocenceHarness Repository Guidelines
 
+## Overview
+
+InnocenceHarness is a desktop AI coding-assistant client (Electron + React) built on an in-repo agent harness. The repository is an npm-workspace monorepo — `packages/*` and `vendor/*`, every package named `@innocenceharness/<name>` — whose kernel, spine, and capability plugins are loaded at runtime from a staging tree instead of being wired through hard-coded host imports (rule 3). Dependencies point one way only: host → plugins / providers / tools / runtime → kernel + spine.
+
+- `vendor/kernel*` — framework layer: the plugin kernel (context / fiber / effects / events) plus its loader, logger, schema, timer, group, HMR, and YAML-include companions.
+- `packages/harness-*` — spine services and runtime contracts: tools, permissions, providers, session, skills, system prompt, agent, agent loop, model runtime, context meter, auth, automation, background jobs, language servers, diagnostics. `harness-electron` is the host adapter (per-route `AgentSession` runtime that works only through injected ports); `harness-plugin-catalog` is the plugin marketplace and installer service.
+- `packages/plugin-*`, `packages/tools-*`, `packages/provider-*` — capability plugins; `plugin-example` is the distribution template.
+- Other `packages/*` — the task system (`task-core`, `task-git`, `task-workspace`, `task-cli`), `terminal-pty`, `secure-storage-node`, `attachment-runtime` / `attachment-node`, `agent-presets`, `notify-channel`.
+- `src/main` (Electron main: composition root, IPC handlers, boot in `pluginBoot/`), `src/preload`, `src/shared` (IPC channel and type contracts shared by main and preload), `src/webview` (React UI).
+- `scripts/` (`build-plugins.mjs` staging pipeline; `packaging/` version counter, output preflight, smoke), `tests/` (top-level acceptance tests), `tools/` (packaged smoke launcher), `assets/` (icons), `forge.config.ts`, `vite.*.config.ts`.
+
+## Commands
+
+Node.js ≥ 22 is required (packaging scripts run through `node --experimental-strip-types`). There is no ESLint or Prettier config — `npm run lint` is an alias of the typecheck — so match the surrounding formatting by hand.
+
+| Command | Purpose |
+|---|---|
+| `npm start` / `npm run dev` | Dev run (Vite dev server + Electron); the `pre*` hook rebuilds the plugin staging tree first |
+| `npm run build:plugins` | Prebuild kernel, spine, and capability plugins into `build/dist/resources/{node_modules,plugins}` and emit `plugins/manifest.json` (packaging copies the tree to `resources/`); incremental via `build/dist/.plugins-cache.json`, `PLUGINS_BUILD_CLEAN=1` forces a full rebuild |
+| `npm test` | Whole-repository Vitest run from the single root config (`--maxWorkers=10`); `npm run test:watch` for watch mode |
+| `npx vitest run <path>` | Focused run, e.g. `npx vitest run packages/tools-fs` or `npx vitest run src/main/sessionFiles.test.ts` |
+| `npm run typecheck` | Host code: `src`, `tests`, and the build configs |
+| `npm run typecheck:packages` | Every workspace package's own `typecheck` script |
+| `npm run package` | Package to `out/` — read the first gotcha below before running it merely to verify |
+| `npm run make` | Windows installer and zip distributables |
+| `npm run package:smoke` | Run the packaged build's smoke entry and require its clean-exit marker |
+
+## Conventions And Gotchas
+
+- **`npm run package` mutates the working tree.** `prepackage` removes the previous `out/InnocenceHarness-*` output (a locked directory — typically the packaged app still running — aborts with exit code 2) and rebuilds the staging tree; `postpackage` then increments the patch version in the root `package.json` (`scripts/packaging/bumpPatchVersion.ts`: the artifact carries the pre-bump version, `major.minor` stays manual, a prerelease version aborts the bump). After a verification run leave that one-line diff in place and report it — do not revert or commit it unasked.
+- **Staging registry.** A workspace package reaches the staging tree only when it is listed in `scripts/build-plugins.mjs`: `LIBS` for kernel and spine libraries that staged dists import by bare specifier, `PLUGINS` (`{ dir, id }`) for capability plugins, and `BUILTIN_DESCRIPTORS` for the plugins the boot manifest exposes (`core: true` = not toggleable; an agent-mode plugin's staging id must equal the mode id it registers, or selection silently falls back to the base prompt). Staging ids differ from directory names (`packages/tools-fs` → `fs`). The build fails on an unregistered builtin id, a package outside the `@innocenceharness/` scope, or a missing `dist/index.js`.
+- **Packaged-app-only failures.** Anything the main process or a staged dist loads at runtime from `node_modules` must be whitelisted by hand: the `ignore` filter and `asar.unpack` in `forge.config.ts`, the externals in `vite.main.config.ts`, a declaration in the root `package.json`, and — for bare specifiers imported by staged dists — `EXTERNAL_RUNTIME_PACKAGES` in `scripts/build-plugins.mjs`. A missing entry resolves in dev through the repo root `node_modules` and fails only inside the packaged app (`ERR_MODULE_NOT_FOUND`).
+- **Import specifiers.** Relative imports are extensionless (`./edit`) in `src/` and in every staged package — `tsconfig.build.json` turns off `allowImportingTsExtensions`, and the staging build appends `.js` to the emitted dist. The exceptions are the packages the staging pipeline does not emit (`task-*`, `secure-storage-node`) and the scripts Node runs directly (`scripts/packaging/*.ts`), which import siblings with explicit `.ts` suffixes. Match the package you are in.
+- **Package layout.** Every workspace package is `"type": "module"` with `main`/`exports` pointing at `./src/index.ts` (dev-time source imports; the staging copy rewrites them to `./dist/index.js`), a `tsconfig.json` that typechecks `src` + `tests`, and — when staged — a `tsconfig.build.json` that emits `src` only. Package tests live in a `tests/` directory, never beside the sources; host tests are colocated `*.test.ts`. All tests run from the single root Vitest config (Node environment by default — component tests opt in per file with a `// @vitest-environment jsdom` docblock). `tests/*.acceptance.test.ts` skip unless `INNOCENCEHARNESS_PACKAGE_DIR` points at a packaged `out/` directory.
+- **UI strings go through the dictionaries.** Add every user-facing key to both `zhCN` and `enUS` in `src/webview/src/lib/i18n.ts` (feature slices live in the sibling `*I18n.ts` modules) — `i18n.test.ts` fails on any key-set mismatch. Native menu strings live in `src/main/locales/{zh-CN,en-US}.json`.
+- **Provider SDKs stay out of the renderer.** `src/main/dependency-boundaries.test.ts` rejects `ai`, `@ai-sdk/*`, and tracing imports under `src/webview/src`, `src/shared`, `packages/task-core/src`, and `packages/task-workspace/src`.
+- **Commit messages and comments.** Commit subjects follow `type(范围): 中文描述` — a conventional-commit type with a Chinese scope and subject, e.g. `feat(模型运行时): …` or `fix(Edit 工具): …`. Code comments are predominantly Chinese; LLM-facing prompt text is English (rule 16).
+- **Ignored by default.** `.gitignore` drops every `*.md` except `AGENTS.md` and `README.md`, plus `*.txt` / `*.pdf`, the generated `build/`, `out/`, `.vite/`, and `dist/` trees, and the agent directories `.zcode/`, `.agents`, `.claude`, `.superpowers/`, `docs/`, `documentation/` — anything written there stays local (rule 14).
+- **Read before editing a package:** its own `README.md` — most packages and the kernel family ship one (purpose, public API, wiring, constraints); `vendor/kernel/README.md` for fiber and effect semantics; `packages/harness-electron/README.md` for the session runtime; `packages/harness-plugin-catalog/README.md` for marketplace and installation rules.
+
+## Virtual Development Team
+
+Feature development runs as a small-but-complete virtual R&D team of role subagents (the user's "N 子代理虚拟开发团队" handbook). The main session is the **Technical Director / Orchestrator (技术总监 / 编排者)**: it decomposes the work, routes artifacts between roles, reports milestones to the user, and is the only party that talks to the user and touches Git state. Roles are spawned with `Agent`, kept alive across a feature with `SendMessage`, and return structured artifacts with fixed labeled sections instead of conversation.
+
+| Role | Subagent type | Owns |
+|---|---|---|
+| 产品经理 Product Manager | `team-product-manager` | the what and why — requirement brief, user stories, testable acceptance criteria, non-goals, the questions only the user can answer |
+| 美术/UI 设计师 Product Designer | `team-ui-designer` | every visible surface — theme analysis, high-fidelity prototype in both themes, handoff spec, design QA on the built result |
+| 架构师 Architect | `team-architect` | the how at system level — placement, contracts, compatibility, work packages, test strategy |
+| 开发工程师 Developer | `team-developer` | implementation with tests and self-verification; several instances may run on independent work packages |
+| 测试工程师 QA Engineer | `team-qa-engineer` | independent verification — test plan from the acceptance criteria, the rule-10 checks, regression, defects; modifies tests only |
+| 代码审查员 Code Reviewer | `team-code-reviewer` | read-only review of the diff against these rules; approves or requests changes |
+| 发布工程师 Release Engineer | `team-release-engineer` | packaging and smoke verification when rule 10 requires it; reports the version-counter side effect |
+
+Which roles join a feature is decided by its complexity and importance; QA and Reviewer always join. Project management (task breakdown, progress) and business analysis are folded into the orchestrator and the product manager.
+
+**Two inviolable iron rules (两条不可逾越的团队铁律):**
+
+1. **UI prototype first (UI 原型先行).** Before any UI feature is coded, the designer produces a high-fidelity prototype (kept under `.zcode/prototypes/<feature-id>/`) and the user signs it off. No sign-off, no UI code.
+2. **Every feature is committed (每功能必提交 Git).** Once QA and Reviewer have both signed off, the orchestrator makes one atomic `git commit` immediately — staged by explicit path so unrelated working-tree changes stay untouched (rule 11). The next feature does not start before that commit.
+
+**Pipeline.** Requirement brief → [UI: prototype → user sign-off] in parallel with [non-trivial: technical design + prototype feasibility] → work packages → developer → QA and Reviewer in parallel → [packaging-affecting: release verification] → commit → merge → next feature. Sign-offs are valid only for the exact diff tested or reviewed; any later change voids them.
+
+**Branching.** One branch per feature off `main`; once the feature is thoroughly problem-free (彻底没问题) — at minimum QA and Reviewer sign-off on the final state with the rule-10 checks green — merge into `main` and delete the branch. Pushing is never part of the workflow without the user's explicit request.
+
+**Role cards.** Each role's full definition — mission, responsibilities, hard boundaries, workflow, artifact templates with examples, quality gate, escalation rules, repository knowledge — is a subagent definition at `.zcode/agents/team-<role>.md` (workspace-local and gitignored, loaded as the `team-*` agent types). Read the card before dispatching a role; when a `team-*` type is unavailable, spawn a general-purpose subagent briefed from the card — or, in a checkout without the cards, from the table above. Edit a card in its file first, then keep this section in step.
+
 ## Architecture
 
 1. **Prefer plugins for reusable capabilities.** New providers, tools, skills, policies, message processors, and reusable domain capabilities should live in independently testable `packages/*` modules and register through the vendor kernel family and harness spine extension points. Pure presentation, host lifecycle code, and narrowly scoped changes inside an existing responsibility may remain in the host. Document any exception in the change summary.
@@ -24,7 +91,7 @@
 
 9. **Require non-UI tests for domain behavior.** Every plugin or domain capability needs Node/Vitest coverage that does not start Electron or render React. Cover registration and the primary behavior with fake ports, fake runtime hooks, mock providers, or CLI-style `AgentSession` integration tests. UI tests supplement rather than replace these tests.
 
-10. **Verify package and host boundaries.** New workspace packages belong under `packages/*` and need `package.json`, `tsconfig.json`, a `typecheck` script, and tests appropriate to their responsibility. Before completion run `npm test`, `npm run typecheck`, and `npm run typecheck:packages`. Also run `npm run package` when changing Electron main/preload code, packaging, native resources, workspace bundling, or embedded browser binaries.
+10. **Verify package and host boundaries.** New workspace packages belong under `packages/*` and need `package.json` (named `@innocenceharness/<name>`), `tsconfig.json`, `tsconfig.build.json` when the package is staged, a `typecheck` script, and tests appropriate to its responsibility under `tests/`; a plugin, or a library that staged dists import, also needs its entry in `scripts/build-plugins.mjs` (see Conventions And Gotchas). Before completion run `npm test`, `npm run typecheck`, and `npm run typecheck:packages`. Also run `npm run package` when changing Electron main/preload code, packaging, native resources, workspace bundling, or embedded browser binaries — it increments the root patch version on success, so expect and report the resulting `package.json` diff.
 
 ## Editing Safety
 
