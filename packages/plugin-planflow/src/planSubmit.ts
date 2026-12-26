@@ -12,10 +12,10 @@ export const PLAN_SUBMIT_TOOL_NAME = "plan_submit";
 function requirePlan(args: Record<string, unknown>): { plan: string; summary?: string } {
   const received = JSON.stringify(args);
   if (typeof args.plan !== "string" || args.plan.trim().length === 0) {
-    throw new Error(`缺少必填参数 plan（非空字符串）；收到 ${received}`);
+    throw new Error(`Missing required parameter "plan": expected a non-empty string; received ${received}`);
   }
   if (args.summary !== undefined && typeof args.summary !== "string") {
-    throw new Error(`可选参数 summary 必须是字符串；收到 ${received}`);
+    throw new Error(`Optional parameter "summary" must be a string; received ${received}`);
   }
   return args.summary === undefined ? { plan: args.plan } : { plan: args.plan, summary: args.summary };
 }
@@ -42,7 +42,7 @@ export const SUBMIT_CONFIRMATION = [
 export const planSubmitTool: Tool = {
   name: PLAN_SUBMIT_TOOL_NAME,
   description:
-    "提交计划全文供用户在权限卡上审批：批准后进入实现阶段，被拒时按反馈修订后重新提交。",
+    "Submit the complete plan for approval: approval opens the implementation stage; if rejected, revise the plan using the feedback and submit it again.",
   // 纯会话状态：计划全文只留档 transcript，无工作区/进程/网络副作用——
   // readOnly 是"无外部副作用"的诚实分类；plan 档内本资源经引擎特例
   // （kind plan 跳过 plan 短路）直达 ask 级权限卡，用户在该卡上的回答
@@ -52,8 +52,8 @@ export const planSubmitTool: Tool = {
   parameters: {
     type: "object",
     properties: {
-      plan: { type: "string", description: "计划全文（完整内容，不是摘要）" },
-      summary: { type: "string", description: "一句话计划摘要（可选，权限卡展示用）" },
+      plan: { type: "string", description: "The complete plan text, not a summary." },
+      summary: { type: "string", description: "An optional one-line plan summary for confirmation." },
     },
     required: ["plan"],
   },

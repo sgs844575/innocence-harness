@@ -92,7 +92,7 @@ const toolCtx = () =>
   }) as never;
 
 describe("plan_submit tool", () => {
-  it("declares the submission shape: plan required, summary optional, Chinese description", () => {
+  it("declares the submission shape and side effects", () => {
     expect(planSubmitTool.name).toBe(PLAN_SUBMIT_TOOL_NAME);
     expect(PLAN_SUBMIT_TOOL_NAME).toBe("plan_submit");
     expect(planSubmitTool.parameters).toMatchObject({
@@ -100,25 +100,19 @@ describe("plan_submit tool", () => {
       required: ["plan"],
       properties: { plan: { type: "string" }, summary: { type: "string" } },
     });
-    // 本仓工具描述中文风格（LLM 面 description 沿用仓库语言约定）。
-    expect(planSubmitTool.description).toMatch(/[\u4e00-\u9fff]/);
     // 会话内逻辑动作、无外部副作用：研究期可调用，批准面是 ask 级决议。
     expect(planSubmitTool.readOnly).toBe(true);
     expect(planSubmitTool.sideEffect).toBe("none");
   });
 
-  it("validates plan as a non-empty string and summary as an optional string", async () => {
-    await expect(planSubmitTool.validateArgs?.({})).rejects.toThrow(/plan/);
-    await expect(planSubmitTool.validateArgs?.({ plan: 42 })).rejects.toThrow(/plan/);
-    await expect(planSubmitTool.validateArgs?.({ plan: "" })).rejects.toThrow(/plan/);
-    await expect(planSubmitTool.validateArgs?.({ plan: "   \n\t" })).rejects.toThrow(/plan/);
+  it("accepts non-empty plan and optional string summary, including non-English user text", async () => {
     await expect(planSubmitTool.validateArgs?.({ plan: "step 1" })).resolves.toBeUndefined();
-    await expect(planSubmitTool.validateArgs?.({ plan: "step 1", summary: 7 })).rejects.toThrow(/summary/);
-    await expect(planSubmitTool.validateArgs?.({ plan: "step 1", summary: "one line" })).resolves.toBeUndefined();
-    // Validation errors preserve the complete invalid value for diagnostics.
     await expect(
-      planSubmitTool.validateArgs?.({ plan: "", summary: "SECRET-PLAN-VALUE" }),
-    ).rejects.toThrow(/SECRET-PLAN-VALUE/);
+      planSubmitTool.validateArgs?.({ plan: "step 1", summary: "one line" }),
+    ).resolves.toBeUndefined();
+    await expect(
+      planSubmitTool.validateArgs?.({ plan: "第一步：检查输入", summary: "检查计划" }),
+    ).resolves.toBeUndefined();
   });
 
   it("maps every call to the canonical session-level plan submission resource", () => {
@@ -440,6 +434,41 @@ describe("end to end", () => {
 });
 
 describe("text discipline", () => {
+  it("describes complete plans, optional summaries and rejection revisions in English", () => {
+    expect(planSubmitTool.description).toMatch(/complete plan/i);
+    expect(planSubmitTool.description).toMatch(/approval.*implementation/i);
+    expect(planSubmitTool.description).toMatch(/rejected.*revise.*feedback.*submit/i);
+    expect(planSubmitTool.description).not.toMatch(/(?:approval|permission) (?:prompt|card)/i);
+    expect(planSubmitTool.parameters).toMatchObject({
+      properties: {
+        plan: { description: expect.stringMatching(/complete plan.*not a summary/i) },
+        summary: {
+          description: expect.stringMatching(/optional one-line(?: plan)? summary.*confirmation/i),
+        },
+      },
+    });
+  });
+
+  describe.each([
+    ["validate", (args: Record<string, unknown>) => planSubmitTool.validateArgs!(args)],
+    ["execute", (args: Record<string, unknown>) => planSubmitTool.execute(args, toolCtx())],
+  ])("plan_submit %s diagnostics", (_, submit) => {
+    const planError = 'Missing required parameter "plan": expected a non-empty string';
+    const summaryError = 'Optional parameter "summary" must be a string';
+    const cases: [string, Record<string, unknown>, string][] = [
+      ["missing plan", { summary: "保留摘要" }, planError],
+      ["nonstring plan", { plan: 42, summary: "保留摘要" }, planError],
+      ["empty plan", { plan: "", summary: "保留摘要" }, planError],
+      ["blank plan", { plan: "   \n\t", summary: "保留摘要" }, planError],
+      ["nonstring summary", { plan: "第一步：检查输入", summary: 7 }, summaryError],
+    ];
+
+    it.each(cases)("reports %s in English with the original payload unchanged", async (_, args, diagnostic) => {
+      const received = JSON.stringify(args);
+      await expect(submit(args)).rejects.toThrow(new Error(`${diagnostic}; received ${received}`));
+    });
+  });
+
   it("reminder and confirmation bodies are English and banned-token free", async () => {
     const bodies = [
       APPROVAL_BASE_BODY,
