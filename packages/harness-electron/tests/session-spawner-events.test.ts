@@ -45,6 +45,7 @@ function probeTool(): Tool {
 
 function materials(): SpawnerChildMaterials {
   return {
+    childId: "child-events",
     tools: [probeTool()],
     processors: [],
     middlewares: [],

@@ -122,6 +122,8 @@ export type SpawnerResumeInput = SubagentResumeInput & {
 
 /** Child-session materials the spawner assembles per spawn (session.ts:317-356). */
 export interface SpawnerChildMaterials {
+  /** Exact spawner-generated child/run id used by lifecycle and registry. */
+  childId: string;
   /** subagent-tools set: the tools selected from the parent set, "Task" excluded, parent order. */
   tools: readonly Tool[];
   /** subagent-inherit set: the parent's message processors, registration order. */
@@ -548,6 +550,7 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
           : undefined;
         try {
           childPromise = Promise.resolve(deps.sessionFactory({
+            childId,
             tools: selected,
             processors: input.inherit.processors.filter((p) => p.inheritToSubagents !== false),
             middlewares: input.inherit.middlewares,

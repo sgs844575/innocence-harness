@@ -1,4 +1,13 @@
 import type { McpSettingsApi } from "./mcpSettingsIpc";
+import {
+  permissionRuleChannels,
+  type PermissionOrigin,
+  type PermissionResponseOptions,
+  type PermissionResult,
+  type PermissionRuleErrorCode,
+  type PermissionRulesApi,
+} from "./permissionRulesIpc";
+export type * from "./permissionRulesIpc";
 // Shared IPC contract — imported by both main and preload (bundled into each)
 // so both processes rely on the same channel names and types.
 import { SidebarIpcChannels, type SidebarApi } from "./sidebarIpc";
@@ -56,6 +65,7 @@ export const IPC = {
   // Harness additions (M3) — additive only, existing channels untouched.
   chatPermission: "chat:permission",
   chatPermissionRespond: "chat:permission-respond",
+  ...permissionRuleChannels,
   /** 询问卡（ask_user 工具）：主进程推送结构化问题，渲染层作答后回传。 */
   chatQuestion: "chat:question",
   chatQuestionRespond: "chat:question-respond",
@@ -164,8 +174,16 @@ export interface ToolCallPart {
   /** Per-invocation id, when the runtime forwarded one (joins subagent runs). */
   invocationId?: string;
 }
+export type PermissionSource =
+  | "projectAllow" | "projectDeny" | "sessionGrant"
+  | "savedAllow" | "savedDeny" | "savedDenyNote"
+  | "planApproved" | "allowOnce" | "allowedSession" | "denied" | "deniedNote";
 export interface ToolResultPart {
   type: "toolResult";
+  /** 本次人工决定或命中的规则，旧记录没有回执时不推断。 */
+  permissionSource?: PermissionSource;
+  /** 拒绝附注在本条 content 中的起点，不另存附注副本。 */
+  permissionNoteStart?: number;
   toolCallId: string;
   content: string;
   isError: boolean;
@@ -593,6 +611,8 @@ export interface PermissionResourceInfo {
 }
 
 export interface ChatPermissionEvent {
+  origin?: PermissionOrigin;
+  ruleUnavailable?: PermissionRuleErrorCode;
   sessionId: string;
   messageId: string;
   requestId: string;
@@ -804,7 +824,7 @@ import type { SkillSettingsApi } from "./skillSettingsIpc";
 import type { CommandSettingsApi } from "./commandSettingsIpc";
 import type { HookSettingsApi } from "./hookSettingsIpc";
 import type { WorkbenchApi } from "./workbenchIpc";
-export interface InnocenceCodeApi extends SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
+export interface InnocenceCodeApi extends PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
   getAppInfo(): Promise<AppInfo>;
   /** 进程监视器：当前各进程 CPU/内存快照（顶栏应用菜单）。 */
   getAppMetrics(): Promise<AppProcessMetric[]>;
@@ -870,7 +890,7 @@ export interface InnocenceCodeApi extends SkillSettingsApi, CommandSettingsApi, 
   /** 取消一个存活子代理运行；返回是否命中存活注册表项（终态/未知 id → false）。 */
   cancelSubagent(sessionId: string, childId: string): Promise<boolean>;
   onChatPermission(cb: (e: ChatPermissionEvent) => void): () => void;
-  respondChatPermission(requestId: string, choice: PermissionChoice): Promise<void>;
+  respondChatPermission(requestId: string, choice: PermissionChoice, options?: PermissionResponseOptions): Promise<void | PermissionResult>;
   /** 询问卡（ask_user）：结构化问题推送，按激活会话过滤渲染。 */
   onChatQuestion(cb: (e: ChatQuestionEvent) => void): () => void;
   /** 询问卡作答：answers 与请求问题对齐；null = 用户跳过。 */

@@ -2,7 +2,7 @@
 // 中断的末条助手消息带「继续」图标钮；上滚脱离贴底时出回到底部钮；发送即回贴底。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
-import type { AttachmentPart, ChatMessage, ChatContextUsageSnapshot, ChatPermissionEvent, ChatQuestionEvent, ChatQuestionResponse, HarnessSettings, PermissionChoice } from "../../../shared/ipc";
+import type { AttachmentPart, ChatMessage, ChatContextUsageSnapshot, ChatPermissionEvent, ChatQuestionEvent, ChatQuestionResponse, HarnessSettings, PermissionChoice, PermissionResponseOptions, PermissionResult } from "../../../shared/ipc";
 import { MessageItem } from "./MessageItem";
 import { Composer } from "./Composer";
 import { PermissionCard } from "./PermissionCard";
@@ -24,7 +24,13 @@ interface Props {
   t: (key: string) => string;
   messages: ChatMessage[];
   streaming: boolean;
-  permission: ChatPermissionEvent | null;
+  permission?: ChatPermissionEvent | null;
+  /** 待处理队列是事实来源；缺省时兼容只传 permission 的旧调用方。 */
+  pendingPermissions?: ChatPermissionEvent[];
+  permissionNotes?: Record<string, string>;
+  permissionDenialOpen?: Record<string, boolean>;
+  onPermissionNote?: (requestId: string, note: string) => void;
+  onPermissionDenialOpen?: (requestId: string, open: boolean) => void;
   question: ChatQuestionEvent | null;
   settings: HarnessSettings | null;
   onPatchSettings: (patch: Partial<HarnessSettings>) => void;
@@ -34,7 +40,7 @@ interface Props {
   /** 编辑重发（替换语义）：截断 messageId 起的消息并以新文本重开一轮。 */
   onEditResend: (messageId: string, text: string) => void;
   onStop: () => void;
-  onPermissionRespond: (requestId: string, choice: PermissionChoice) => void;
+  onPermissionRespond: (requestId: string, choice: PermissionChoice, options?: PermissionResponseOptions) => void | Promise<void | PermissionResult>;
   /** 询问卡作答（null = 跳过）。 */
   onQuestionRespond: (requestId: string, response: ChatQuestionResponse) => void;
   /** 输入卡上方活动胶囊行的视图模型；明细由 App 计算后透传。 */
@@ -62,6 +68,11 @@ export function ChatView({
   messages,
   streaming,
   permission,
+  pendingPermissions,
+  permissionNotes = {},
+  permissionDenialOpen = {},
+  onPermissionNote,
+  onPermissionDenialOpen,
   question,
   settings,
   onPatchSettings,
@@ -89,6 +100,8 @@ export function ChatView({
   const [pinned, setPinned] = useState(true);
   const lastScrollTop = useRef(0);
   const [scrollFraction, setScrollFraction] = useState(0);
+  const requests = pendingPermissions ?? (permission ? [permission] : []);
+  const hasPermission = requests.length > 0;
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -137,14 +150,14 @@ export function ChatView({
 
   // 中断检测：末轮助手消息无完成元数据且不在流式 → 该消息挂「继续」图标钮。
   const showContinue = useMemo(() => {
-    if (streaming || permission || question || messages.length === 0) return false;
+    if (streaming || hasPermission || question || messages.length === 0) return false;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const message = messages[i]!;
       if (message.role !== "assistant") continue;
       return message.streaming !== true && message.completion == null;
     }
     return false;
-  }, [messages, streaming, permission, question]);
+  }, [messages, streaming, hasPermission, question]);
 
   const lastAssistantId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -245,12 +258,29 @@ export function ChatView({
         )}
       </div>
 
-      {(permission || question) && (
-        <div className="shrink-0 space-y-2 pb-2" style={{ paddingLeft: 24, paddingRight: 24 }}>
+      {(hasPermission || question) && (
+        <div
+          data-testid="chat-approval-dock"
+          className="scrollbar-thin min-h-0 shrink overflow-y-auto pb-2"
+          style={{ paddingLeft: 24, paddingRight: 24 }}
+        >
           <div className={columnClass}>
-            {permission && (
-              <PermissionCard t={t} request={permission} onRespond={onPermissionRespond} />
-            )}
+            {requests.map((request) => (
+              <PermissionCard
+                key={request.requestId}
+                t={t}
+                request={request}
+                onRespond={onPermissionRespond}
+                note={permissionNotes[request.requestId]}
+                onNoteChange={(note) => onPermissionNote?.(request.requestId, note)}
+                {...(Object.hasOwn(permissionDenialOpen, request.requestId)
+                  ? { denialOpen: permissionDenialOpen[request.requestId] === true }
+                  : {})}
+                {...(onPermissionDenialOpen
+                  ? { onDenialOpenChange: (open: boolean) => onPermissionDenialOpen(request.requestId, open) }
+                  : {})}
+              />
+            ))}
             {question && (
               <QuestionCard key={question.requestId} t={t} request={question} onRespond={onQuestionRespond} />
             )}

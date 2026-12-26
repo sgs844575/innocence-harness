@@ -25,6 +25,7 @@ export interface TeammateRuntimePort {
     sessionId: string;
     taskId: string;
     routeId: string;
+    origin: { kind: "teammate"; routeId: string; taskId: string };
     text: string;
     messageId: string;
   }): Promise<void>;
@@ -97,6 +98,7 @@ export function createSendToTeammate(
         sessionId: identity.sessionId,
         taskId: identity.taskId,
         routeId: teammate,
+        origin: { kind: "teammate", routeId: teammate, taskId: identity.taskId },
         text: buildTeammateTurn(message),
         messageId,
       });

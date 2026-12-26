@@ -8,6 +8,7 @@ import { ExternalLink } from "lucide-react";
 import type { AppInfo, HarnessSettings, ModelInfo, ProviderProfile, ThemeMode } from "../../../shared/ipc";
 import logoUrl from "../../../../logo.svg";
 import { GeneralPanel } from "./settings/GeneralPanel";
+import { PermissionsPanel } from "./settings/PermissionsPanel";
 import { ModelsPanel } from "./settings/ModelsPanel";
 import { BrowserPanel } from "./settings/BrowserPanel";
 import { ComputerPanel } from "./settings/ComputerPanel";
@@ -33,7 +34,7 @@ import {
 import { SkillsPanel, type SkillsApi } from "./settings/SkillsPanel";
 import { CommandsPanel, type CommandsApi } from "./settings/CommandsPanel";
 import { HooksPanel, type HooksApi } from "./settings/HooksPanel";
-export type SettingsSection = "skills" | "commands" | "hooks" | "mcp" | "general" | "appearance" | "models" | "browser" | "computer" | "memory" | "subagents" | "plugins" | "about";
+export type SettingsSection = "skills" | "commands" | "hooks" | "mcp" | "general" | "appearance" | "models" | "browser" | "computer" | "permissions" | "memory" | "subagents" | "plugins" | "about";
 
 const THEME_MODES: { id: ThemeMode; labelKey: string }[] = [
   { id: "system", labelKey: "settings.appearance.theme.system" },
@@ -66,6 +67,9 @@ interface Props {
   subagentApi?: SubagentSettingsApi;
   pluginCatalogApi?: PluginCatalogApi;
   memoryWorkspace?: string;
+  /** 当前会话的项目规则作用域；无会话时为空串。 */
+  sessionId?: string;
+  permissionWorkspace?: string;
   onClearBrowserData?: (kind: BrowserDataKind) => Promise<BrowserDataResult>;
   onSetTheme: (mode: ThemeMode) => void;
   /** API 密钥写入宿主安全存储；缺省 = 面板隐藏密钥保存。 */
@@ -163,7 +167,7 @@ function CodePreviewCard({
   );
 }
 
-export function SettingsView({ t, settings, appInfo, section, onPatchSettings, onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi, hooksApi, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace, onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onMatchModel, onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme }: Props): React.JSX.Element {
+export function SettingsView({ t, settings, appInfo, section, onPatchSettings, onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi, hooksApi, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace, sessionId = "", permissionWorkspace = "", onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onMatchModel, onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme }: Props): React.JSX.Element {
   return (
     <div className="scrollbar-thin h-full overflow-y-auto p-6">
       {section === "skills" && <SkillsPanel t={t} api={skillsApi} onCreate={onCreateSkill} />}
@@ -175,6 +179,9 @@ export function SettingsView({ t, settings, appInfo, section, onPatchSettings, o
       {section === "memory" && <MemoryPanel t={t} settings={settings} api={memoryApi} initialWorkspace={memoryWorkspace} onPatchSettings={onPatchMemorySettings ?? onPatchSettings} />}
       {section === "browser" && <BrowserPanel t={t} settings={settings} onPatchSettings={onPatchBrowserSettings ?? onPatchSettings} onClearData={onClearBrowserData} />}
       {section === "computer" && <ComputerPanel t={t} settings={settings} onPatchSettings={onPatchComputerSettings ?? onPatchSettings} />}
+      {section === "permissions" && (
+        <PermissionsPanel t={t} sessionId={sessionId} workspaceRoot={permissionWorkspace} />
+      )}
       {section === "general" && settings && (
         <GeneralPanel
           t={t}

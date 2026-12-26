@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, HarnessSettings } from "../../../shared/ipc";
 import { ChatView } from "./ChatView";
@@ -174,8 +174,8 @@ describe("ChatView", () => {
     expect(screen.getByTestId("chat-timeline").firstElementChild!.className).toContain("pt-6");
   });
 
-  it("权限请求渲染批准卡并响应", () => {
-    const onPermissionRespond = vi.fn();
+  it("权限请求渲染批准卡并响应", async () => {
+    const onPermissionRespond = vi.fn().mockResolvedValue({ ok: true });
     renderChat([message({ id: "u1", role: "user" })], {
       permission: {
         sessionId: "s1",
@@ -187,7 +187,8 @@ describe("ChatView", () => {
       },
       onPermissionRespond,
     });
-    fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
+    const dialog = screen.getByRole("alertdialog", { name: zhCN["permission.card.title"] });
+    fireEvent.click(within(dialog).getByRole("button", { name: zhCN["permission.card.allow"] }));
     expect(onPermissionRespond).toHaveBeenCalledWith("r1", "allow");
   });
 

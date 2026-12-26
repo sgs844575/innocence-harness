@@ -9,7 +9,7 @@
 import type { RunLoopFunction } from "@innocenceharness/harness-agent-loop";
 import { nextRouteId, nextSessionId, type ExecutionScopeIdentity } from "@innocenceharness/harness-tools";
 import type { HarnessEventListener, Message } from "@innocenceharness/harness-session";
-import type { PermissionEngine, PermissionMode } from "@innocenceharness/harness-permissions";
+import type { PermissionEngine, PermissionMode, PermissionOrigin } from "@innocenceharness/harness-permissions";
 import type { Provider } from "@innocenceharness/harness-providers";
 import type { ProjectTraits } from "@innocenceharness/harness-system-prompt";
 import type { Logger } from "./registry";
@@ -20,6 +20,7 @@ import type { SubagentSpawner } from "@innocenceharness/harness-agent";
 import { staticSpineSuite, type SessionSpineSuite } from "./session-spine";
 import { canonicalUserMessage, executeSessionRun, settleSessionKernel } from "./session-lifecycle";
 import type { AgentSessionOptions, RunSummary } from "./session-options";
+import { toRuntimePermissionEvent } from "./runtime-events";
 export type { AgentSessionOptions, RunSummary } from "./session-options";
 
 const noopLogger: Logger = () => {};
@@ -104,6 +105,9 @@ export class AgentSession {
     // keeps the error-to-logger semantics.
     kernel.ctx.on("harness/event", (event) => {
       for (const listener of this.listeners) listener(event);
+      if (event.type === "permission" && options.permissionEvent) {
+        options.permissionEvent(toRuntimePermissionEvent(event));
+      }
       if (event.type === "error") this.logger("error", event.message);
     });
   }
@@ -176,12 +180,14 @@ export class AgentSession {
    * turns the loop pushes afterwards never pass through processors.
    * `scopePatch` overrides the run's inherited identity
    * (sessionId/taskId/routeId/parentInvocationId) stamped on every tool
-   * invocation scope of this run.
+   * invocation scope of this run. `permissionOrigin` identifies the actual
+   * initiator to the permission engine; omitted means unknown.
    */
   async run(
     input: string | Message,
     signal?: AbortSignal,
     scopePatch: ExecutionScopeIdentity = {},
+    permissionOrigin?: PermissionOrigin,
   ): Promise<RunSummary> {
     if (this.disposed) {
       throw new Error(`会话已释放（${this.sessionId}），不能再运行`);
@@ -204,7 +210,7 @@ export class AgentSession {
     // BEFORE the first await: a dispose() racing the entry phase (message
     // processing) must wait for this run to settle instead of releasing the
     // kernel underneath it.
-    const running = executeSessionRun(this.kernel, this.loop, canonical, runScope, abort);
+    const running = executeSessionRun(this.kernel, this.loop, canonical, runScope, abort, permissionOrigin);
     this.activeRun = running;
     try {
       return await running;

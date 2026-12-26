@@ -5,6 +5,17 @@ import type { HarnessSettings } from "../../../shared/ipc";
 import { createT } from "../lib/i18n";
 import { SettingsView } from "./SettingsView";
 
+const projectRules = vi.hoisted(() => vi.fn());
+vi.mock("./settings/PermissionsPanel", () => ({
+  PermissionsPanel: (props: Record<string, unknown>) => {
+    projectRules(props);
+    return (
+      <section data-testid="permissions-panel" data-session-id={String(props.sessionId ?? "missing")} data-workspace-root={String(props.workspaceRoot ?? "missing")}>
+        <span>mock project rules</span>
+      </section>
+    );
+  },
+}));
 afterEach(cleanup);
 
 const t = (key: string) => key;
@@ -47,6 +58,45 @@ function optionByValue(value: string): HTMLElement {
   expect(option, `缺少选项 ${value}`).toBeTruthy();
   return option!;
 }
+
+describe("SettingsView 权限与安全", () => {
+  it("按会话 id 绑定权限分区，不回落到全局工作区", () => {
+    render(
+      <SettingsView
+        t={t}
+        settings={settings}
+        appInfo={null}
+        section={"permissions" as Parameters<typeof SettingsView>[0]["section"]}
+        sessionId="session-a"
+        permissionWorkspace="D:/Projects/alpha"
+        onPatchSettings={() => {}}
+        onSetTheme={() => {}}
+      />,
+    );
+    const panel = screen.getByTestId("permissions-panel");
+    expect(panel).toHaveAttribute("data-session-id", "session-a");
+    expect(panel).toHaveAttribute("data-workspace-root", "D:/Projects/alpha");
+    expect(projectRules).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session-a", t }));
+  });
+
+  it("无项目会话传空 id 与空根，显示无项目状态", () => {
+    render(
+      <SettingsView
+        t={t}
+        settings={settings}
+        appInfo={null}
+        section={"permissions" as Parameters<typeof SettingsView>[0]["section"]}
+        sessionId=""
+        permissionWorkspace=""
+        onPatchSettings={() => {}}
+        onSetTheme={() => {}}
+      />,
+    );
+    const panel = screen.getByTestId("permissions-panel");
+    expect(panel).toHaveAttribute("data-session-id", "");
+    expect(panel).toHaveAttribute("data-workspace-root", "");
+  });
+});
 
 describe("SettingsView 外观分区", () => {
   it("界面设置/代码设置/代码预览三组齐全，主题与字号控件在", () => {

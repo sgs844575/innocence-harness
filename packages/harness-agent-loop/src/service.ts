@@ -1,6 +1,6 @@
 import type { AttachmentResolver, TraceAdapter } from "@innocenceharness/harness-ai-runtime";
 import type { SubagentSpawner } from "@innocenceharness/harness-agent";
-import type { PermissionEngine } from "@innocenceharness/harness-permissions";
+import type { PermissionEngine, PermissionOrigin } from "@innocenceharness/harness-permissions";
 import type { Provider } from "@innocenceharness/harness-providers";
 import type {
   ContextManager,
@@ -66,6 +66,8 @@ export interface LoopRunOptions {
    * with the parent's identity plus the spawning invocation's id.
    */
   scope?: ExecutionScopeIdentity;
+  /** Actual request initiator for this run; forwarded to requests and events. */
+  permissionOrigin?: PermissionOrigin;
   toolTimeoutMs?: number;
   abortGraceMs?: number;
 }
@@ -99,6 +101,7 @@ export function createRunLoop(deps: LoopDeps): RunLoopFunction {
       spawner: deps.spawner,
       telemetry: deps.telemetry,
       scope: opts.scope,
+      ...(opts.permissionOrigin ? { permissionOrigin: opts.permissionOrigin } : {}),
       pendingInputs: deps.pendingInputs,
       resolveAttachment: deps.resolveAttachment,
     });

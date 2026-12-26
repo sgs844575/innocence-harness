@@ -224,9 +224,84 @@ describe("ToolRow", () => {
   });
 
   it("文件行缺 onOpenFile 或 filePath 时文件簇留在主按钮内（无独立入口）", () => {
-    render(<ToolRow t={t} row={editRow} />);
+    render(<ToolRow t={t} row={editRow} onOpenFile={() => {}} />);
     expect(screen.queryByLabelText("tool.openFile")).toBeNull();
     render(<ToolRow t={t} row={{ ...editRow, filePath: "src/styles/app.css" }} />);
     expect(screen.queryByLabelText("tool.openFile")).toBeNull();
+  });
+
+  it("权限回执是按钮外的独立卡片，文件行点击也不会误触回执", () => {
+    const onOpenFile = vi.fn();
+    render(
+      <ToolRow
+        t={t}
+        row={{ ...editRow, filePath: "src/styles/app.css", permissionSource: "projectAllow", permissionTarget: "Edit · write · src/styles/app.css" }}
+        onOpenFile={onOpenFile}
+      />,
+    );
+    const receipt = screen.getByTestId("permission-receipt");
+    expect(receipt.closest("button")).toBeNull();
+    expect(receipt).not.toHaveTextContent("tool.verb.edit");
+    expect(receipt).toHaveTextContent("Edit · write · src/styles/app.css");
+    expect(screen.getByText("permission.receipt.projectAllow")).toBeTruthy();
+    fireEvent.click(receipt);
+    expect(onOpenFile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTitle("src/styles/app.css"));
+    expect(onOpenFile).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["savedAllow", false],
+    ["savedDenyNote", true],
+    ["planApproved", false],
+    ["allowOnce", false],
+    ["allowedSession", false],
+    ["deniedNote", true],
+  ] as const)("%s 回执在收起与展开时都可见且不重复", (permissionSource, isError) => {
+    render(<ToolRow t={t} row={{ ...editRow, permissionSource, isError, resultText: "tool failed" }} />);
+    expect(screen.getAllByText(`permission.receipt.${permissionSource}`)).toHaveLength(1);
+    expect(screen.getByTestId("permission-receipt").closest("button")).toBeNull();
+    fireEvent.click(screen.getByTitle("tool.preview"));
+    expect(screen.getAllByText(`permission.receipt.${permissionSource}`)).toHaveLength(1);
+    expect(screen.getByTestId("permission-receipt").closest(".acc-panel")).toBeNull();
+    if (isError) expect(screen.getByText("tool failed")).toBeTruthy();
+  });
+
+  it("计划批准显示目标与 after-hint，拒绝附注以纯文本显示且没有额外交互", () => {
+    const note = "  请保留验证步骤。\n再提交。  ";
+    const { rerender } = render(
+      <ToolRow t={t} row={{ ...editRow, toolName: "plan_submit", verbKey: "tool.verb.default", permissionSource: "planApproved", permissionTarget: "整理启动步骤" }} />,
+    );
+    expect(screen.getByText("整理启动步骤")).toBeTruthy();
+    expect(screen.getByText("permission.card.planAfterHint")).toBeTruthy();
+    rerender(
+      <ToolRow t={t} row={{ ...editRow, permissionSource: "deniedNote", permissionNote: note, resultText: "denied" }} />,
+    );
+    const quoted = screen.getByTestId("permission-receipt-note");
+    expect(quoted.textContent).toBe(note);
+    expect(quoted.tagName).toBe("DIV");
+    expect(screen.getByTestId("permission-receipt").querySelector("button, a, textarea, input")).toBeNull();
+    expect(screen.queryByText("g04.nextRead")).toBeNull();
+  });
+
+  it("没有来源的旧工具结果不显示回执", () => {
+    render(<ToolRow t={t} row={editRow} />);
+    expect(screen.queryByTestId("permission-receipt")).toBeNull();
+  });
+
+  it("旧子代理面板轨迹没有 permissionSource 时不显示回执", () => {
+    const row = {
+      id: "legacy-run",
+      toolName: "Read",
+      verbKey: "tool.verb.read",
+      title: "docs/guide.md",
+      running: false,
+      isError: false,
+    } satisfies ToolRowModel;
+    render(<ToolRow t={t} row={row} />);
+    expect(screen.queryByText("permission.receipt.projectAllow")).toBeNull();
+    expect(screen.queryByText("permission.receipt.projectDeny")).toBeNull();
+    expect(screen.queryByText("permission.receipt.sessionGrant")).toBeNull();
+    expect(screen.queryByTestId("permission-receipt")).toBeNull();
   });
 });

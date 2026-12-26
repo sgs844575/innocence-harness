@@ -1,7 +1,7 @@
 // 应用外壳：顶栏 + 侧栏列（264px，可折叠消失）+ 主区（chat/settings/automation）。
 // 视图切换与 Ctrl+K / Ctrl+N / Ctrl+O 快捷键归这里；内容节点由 App 注入。
 // 侧栏开合随 uiState 持久化——重启后保持上次关闭时的折叠状态。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { loadUiState, patchUiState } from "../state/uiState";
 import { isDockDrawer } from "../state/shellLayout";
 
@@ -18,7 +18,7 @@ export interface AppShellNav {
 
 interface Props {
   titleBar: (nav: AppShellNav) => React.ReactNode;
-  sidebar: React.ReactNode;
+  sidebar: React.ReactNode | ((dismiss: () => void) => React.ReactNode);
   main: (nav: AppShellNav) => React.ReactNode;
   /** Ctrl+N 新建任务（App 层接线到 newSession）。 */
   onNewSession: () => void;
@@ -53,15 +53,29 @@ export function AppShell({ titleBar, sidebar, main, onNewSession, onOpenSearch, 
     },
     [controlledView, onViewChange],
   );
-  const [sidebarOpen, setSidebarOpen] = useState(() => loadUiState().sidebarOpen);
+  // 窄窗口默认收起，点击原有开关临时展开，不改变宽窗口偏好。
+  const [pinnedOpen, setPinnedOpen] = useState(() => loadUiState().sidebarOpen);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [narrow, setNarrow] = useState(() => window.innerWidth <= 760);
+  const sidebarOpen = narrow ? drawerOpen : pinnedOpen;
+  const trigger = useRef<HTMLElement | null>(null);
+  const dismiss = useCallback(() => {
+    if (!drawerOpen) return;
+    setDrawerOpen(false);
+    trigger.current?.focus();
+  }, [drawerOpen]);
   useEffect(() => {
-    patchUiState({ sidebarOpen });
-  }, [sidebarOpen]);
+    patchUiState({ sidebarOpen: pinnedOpen });
+  }, [pinnedOpen]);
 
   // 视口 ≤1084 时右侧面板改为覆盖抽屉；侧栏开合不改变这个平铺断点。
   const [dockDrawer, setDockDrawer] = useState(() => isDockDrawer(window.innerWidth));
   useEffect(() => {
-    const onResize = (): void => setDockDrawer(isDockDrawer(window.innerWidth));
+    const onResize = (): void => {
+      setDockDrawer(isDockDrawer(window.innerWidth));
+      setNarrow(window.innerWidth <= 760);
+      if (window.innerWidth > 760) setDrawerOpen(false);
+    };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
@@ -69,12 +83,24 @@ export function AppShell({ titleBar, sidebar, main, onNewSession, onOpenSearch, 
   const backToChat = useCallback(() => changeView("chat"), [changeView]);
   const openSettings = useCallback(() => changeView("settings"), [changeView]);
   const openAutomation = useCallback(() => changeView("automation"), [changeView]);
-  const toggleSidebar = useCallback(() => setSidebarOpen((value) => !value), []);
+  const toggleSidebar = useCallback(() => {
+    if (narrow) {
+      if (!drawerOpen) trigger.current = document.activeElement as HTMLElement | null;
+      setDrawerOpen((value) => !value);
+    } else {
+      setPinnedOpen((value) => !value);
+    }
+  }, [drawerOpen, narrow]);
 
   const nav: AppShellNav = { view, sidebarOpen, toggleSidebar, openSettings, openAutomation, backToChat };
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && drawerOpen && !event.defaultPrevented) {
+        event.preventDefault();
+        dismiss();
+        return;
+      }
       if (!(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
       if (key === "k") {
@@ -91,7 +117,7 @@ export function AppShell({ titleBar, sidebar, main, onNewSession, onOpenSearch, 
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onNewSession, onOpenSearch, onOpenWorkspace, backToChat]);
+  }, [backToChat, dismiss, drawerOpen, onNewSession, onOpenSearch, onOpenWorkspace]);
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-(--color-sidebar) text-(--color-foreground)">
@@ -99,14 +125,19 @@ export function AppShell({ titleBar, sidebar, main, onNewSession, onOpenSearch, 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* 侧栏与页面同为灰色（无描边）；主区带发丝描边、左侧上下两个圆角浮起。
             内层固定 264px：宽度动画只裁剪、不重排（重排会在动画中挤压文字变形）。 */}
+        {drawerOpen && <div aria-hidden className="absolute inset-0 z-40" onClick={dismiss} />}
         <div
+          inert={!sidebarOpen}
           className={`shrink-0 overflow-hidden transition-[width] duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none ${
-            sidebarOpen ? "w-(--layout-sidebar-width) [@media(max-width:760px)]:w-0" : "w-0"
+            drawerOpen
+              ? "absolute inset-y-0 left-0 z-50 w-(--layout-sidebar-width) bg-(--color-sidebar) shadow-(--shadow-pop)"
+              : sidebarOpen ? "w-(--layout-sidebar-width) [@media(max-width:760px)]:w-0" : "w-0"
           }`}
         >
-          <div className="h-full w-(--layout-sidebar-width)">{sidebar}</div>
+          <div className="h-full w-(--layout-sidebar-width)">{typeof sidebar === "function" ? sidebar(dismiss) : sidebar}</div>
         </div>
         <main
+          inert={drawerOpen}
           className={`relative flex min-w-0 flex-1 flex-col overflow-hidden bg-(--color-background) transition-[border-radius] duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none ${
             sidebarOpen
               ? "rounded-bl-(--radius-shell) border-x-[length:var(--layout-frame-border-width)] border-b-[length:var(--layout-frame-border-width)] border-(--color-border) shadow-(--shadow-frame) [@media(max-width:760px)]:rounded-none [@media(max-width:760px)]:border-0 [@media(max-width:760px)]:shadow-none"

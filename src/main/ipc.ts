@@ -1,3 +1,4 @@
+import { isPermissionResponseOptions } from "../shared/permissionRulesIpc";
 import { registerMcpSettingsIpc } from "./mcpSettingsIpc";
 // IPC surface — one handler per channel defined in src/shared/ipc.ts.
 import { app, dialog, ipcMain, shell } from "electron";
@@ -36,6 +37,7 @@ import {
   enrichProviderModels,
   pickWorkspace,
   listPendingQuestionCards,
+  permissionActions,
   respondPermission,
   respondQuestion,
   resendChatTurn,
@@ -371,10 +373,23 @@ export function registerIpcHandlers(): void {
     stopChatTurn(sessionId);
   });
 
-  ipcMain.handle(IPC.chatPermissionRespond, async (_e, requestId: string, choice: unknown): Promise<void> => {
+  ipcMain.handle(IPC.chatPermissionRespond, async (_e, requestId: string, choice: unknown, options?: unknown) => {
     if (!isPermissionChoice(choice)) throw new Error("invalid permission choice");
-    await respondPermission(requestId, choice);
+    if (typeof requestId !== "string" || !isPermissionResponseOptions(choice, options)) {
+      throw new Error("invalid permission response");
+    }
+    return options === undefined ? respondPermission(requestId, choice) : respondPermission(requestId, choice, options);
   });
+  ipcMain.handle(IPC.chatPendingPermissions, (_e, sessionId: unknown) =>
+    typeof sessionId === "string" ? permissionActions.listPending(sessionId) : []);
+  ipcMain.handle(IPC.permissionRulePreview, (_e, requestId: unknown, kind: unknown) =>
+    typeof requestId === "string" && (kind === "allow" || kind === "deny")
+      ? permissionActions.preview(requestId, kind) : { ok: false, reasonCode: "invalid" });
+  ipcMain.handle(IPC.permissionRulesList, (_e, sessionId: unknown) =>
+    typeof sessionId === "string" ? permissionActions.list(sessionId) : { ok: false, reasonCode: "invalid" });
+  ipcMain.handle(IPC.permissionRuleRevoke, (_e, sessionId: unknown, token: unknown) =>
+    typeof sessionId === "string" && typeof token === "string"
+      ? permissionActions.revoke(sessionId, token) : { ok: false, reasonCode: "invalid" });
 
   // 询问卡作答：载荷校验后直达 harnessGlue 的挂起问题注册表（未知 id 幂等）。
   ipcMain.handle(IPC.chatQuestionRespond, async (_e, requestId: string, response: unknown): Promise<void> => {

@@ -224,7 +224,10 @@ export async function mountSessionKernel(init: SessionKernelInit): Promise<Sessi
     ]);
 
     if (!init.permission.engine && init.permission.projectConfig) {
-      permissions.engine.addRules(spine.permissions.rulesFromConfig(init.permission.projectConfig));
+      permissions.engine.addRules(
+        spine.permissions.rulesFromConfig(init.permission.projectConfig)
+          .map((rule) => ({ ...rule, source: "project" as const })),
+      );
     }
     ctx.systemPrompt.setBase(init.systemPrompt ?? "");
     // Prompt-assembly inputs normalize here (single point) and travel with the

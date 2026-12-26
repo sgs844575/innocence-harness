@@ -37,6 +37,16 @@ describe("SettingsSidebar", () => {
     expect(within(help).getByRole("button", { name: "settings.section.about" })).toBeTruthy();
   });
 
+  it("权限与安全位于基础设置中，点击进入当前项目规则", () => {
+    const onSelect = vi.fn();
+    render(<SettingsSidebar t={t} section="general" onSelect={onSelect} onBack={() => {}} />);
+    const basic = screen.getByRole("region", { name: "settings.group.basic" });
+    const button = within(basic).getByRole("button", { name: "settings.section.permissions" });
+    expect(button).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(button);
+    expect(onSelect).toHaveBeenCalledWith("permissions");
+  });
+
   it("点击分区回调 onSelect，返回钮回调 onBack", () => {
     const onSelect = vi.fn();
     const onBack = vi.fn();
@@ -49,6 +59,11 @@ describe("SettingsSidebar", () => {
     expect(onSelect).toHaveBeenCalledWith("computer");
     fireEvent.click(screen.getByRole("button", { name: /settings.back/ }));
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("权限分区可高亮", () => {
+    render(<SettingsSidebar t={t} section={"permissions" as Parameters<typeof SettingsSidebar>[0]["section"]} onSelect={() => {}} onBack={() => {}} />);
+    expect(screen.getByRole("button", { name: "settings.section.permissions" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("当前分区高亮（aria-pressed）", () => {

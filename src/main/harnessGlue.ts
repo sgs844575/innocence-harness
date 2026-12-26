@@ -29,7 +29,7 @@ import {
   type HarnessSettings as PkgSettings,
   type ModelInfo,
 } from "@innocenceharness/harness-electron";
-import { IPC, attachmentPartsOf, type AgentModeInfo, type AttachmentPart, type ChatQuestionEvent, type ChatQuestionResponse, type PermissionChoice, type PluginInventory, type SkillInfo } from "../shared/ipc";
+import { IPC, attachmentPartsOf, type AgentModeInfo, type AttachmentPart, type ChatQuestionEvent, type ChatQuestionResponse, type PluginInventory, type SkillInfo } from "../shared/ipc";
 import type { Message } from "@innocenceharness/harness-session";
 import { createAttachmentResolver } from "./attachments";
 import type { PluginBoot } from "./pluginBoot";
@@ -40,6 +40,8 @@ import { buildProviderFromSettings } from "./pluginBoot/sessionComposition";
 import { detectProjectTraits, type ProjectFacts } from "./pluginBoot/projectTraits";
 import { createHostTelemetry } from "./telemetry";
 import { createRuntimeHooks, cancelPendingAsks, type PendingPermissionRegistry } from "./runtimeHooks";
+import { createPermissionActions } from "./permissionActions";
+import { publishProjectRules } from "./pluginBoot/projectRules";
 import {
   cancelPendingQuestions,
   createAskUserPort,
@@ -153,6 +155,9 @@ import { reduceTask } from "@innocenceharness/task-core";
 let settings: PkgSettings = DEFAULT_SETTINGS;
 const settingsMutationGate = createSettingsMutationGate();
 const pendingAsks: PendingPermissionRegistry = new Map();
+// 只接受会话实际绑定的项目，不能把全局工作区或临时目录当作授权目标。
+const permissionRoot = (sessionId: string) => sessions.getSession(sessionId)?.workspaceRoot || undefined;
+export const permissionActions = createPermissionActions(pendingAsks, permissionRoot, publishProjectRules);
 const pendingQuestions: PendingQuestionRegistry = new Map();
 // 会话内询问串行化尾链：同一会话一次只浮出一张卡（渲染层单卡 UI）。
 const askQueues: AskUserQueueRegistry = new Map();
@@ -698,6 +703,7 @@ const runtime = new HarnessRuntime({
       // questionAutoContinue：提问超时策略现读当前设置快照（5 分钟自动
       // 拒绝 vs 一直等待），不随会话构建快照冻结。
       () => settings.questionAutoContinue === true,
+      permissionRoot,
     ),
     onSubagentLifecycle: (event) => {
       // 广播实况的同时落盘档案（delta 不落盘，见 subagentHistoryStore）——
@@ -899,17 +905,7 @@ export async function pickWorkspace(): Promise<string> {
   return result.canceled || result.filePaths.length === 0 ? "" : result.filePaths[0];
 }
 
-export async function respondPermission(requestId: string, choice: PermissionChoice): Promise<void> {
-  const pending = pendingAsks.get(requestId);
-  // 未知 id = 请求已了结（超时兜底 deny、stop/dispose 取消、重复点击的第二次
-  // 应答）。迟到/重复的 UI 应答不能改变 loop 已拿到的决定，按幂等空操作处理，
-  // 只留 warn 轨迹，避免 IPC handler 抛出主进程级错误。
-  if (!pending) {
-    logger.warn("permission response for settled request ignored", { requestId });
-    return;
-  }
-  pending.finish(choice);
-}
+export const respondPermission = permissionActions.respond;
 
 /** 询问卡应答：作答载荷直达挂起端口；未知 id 幂等空操作（同权限语义）。 */
 export async function respondQuestion(

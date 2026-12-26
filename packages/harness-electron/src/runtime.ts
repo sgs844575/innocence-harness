@@ -7,6 +7,7 @@ import type { TurnCompletion } from "@innocenceharness/harness-providers";
 import type { ExecutionScopeIdentity } from "@innocenceharness/harness-tools";
 import type { Route } from "@innocenceharness/task-core";
 import type { Message } from "@innocenceharness/harness-session";
+import type { PermissionOrigin } from "@innocenceharness/harness-permissions";
 import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
 import { createPendingInputMailbox, type PendingInputMailbox } from "@innocenceharness/harness-agent-loop";
 import { AgentSession } from "./session";
@@ -117,7 +118,19 @@ export class HarnessRuntime {
         routeId,
         request.taskId,
         request.messageId,
+        request.origin,
       );
+      const origin = request.origin ?? await this.options.permissionOriginFor?.({
+        sessionId: request.sessionId,
+        routeId,
+        taskId: request.taskId || undefined,
+        messageId: request.messageId,
+        workspaceRoot: agent.workspaceRoot,
+      }) ?? {
+        kind: "main" as const,
+        routeId,
+        ...(request.taskId ? { taskId: request.taskId } : {}),
+      };
       const historyStart = agent.history.length;
       routeTrace = this.options.telemetry?.startSessionRoute({
         sessionId: request.sessionId,
@@ -207,14 +220,21 @@ export class HarnessRuntime {
           void persistContextUsage(persistence, { sessionId: request.sessionId, snapshot: enriched }).catch(() => {});
           this.options.hooks.onContextUsage?.(request.sessionId, enriched);
         }
+        // 权限回执由专用回调转发，流式订阅跳过以免重复投递。
+        if (event.type === "permission") return;
         forwardHarnessEvent(this.options.hooks, request.sessionId, request.messageId, event);
       });
+      const current = this.buildContexts.get(key);
       let summary;
       try {
+        if (current) {
+          current.messageId = request.messageId;
+          current.origin = origin;
+        }
         const identity: ExecutionScopeIdentity = request.taskId
           ? { sessionId: request.sessionId, taskId: request.taskId, routeId }
           : { sessionId: request.sessionId, routeId };
-        summary = await agent.run(request.text, controller.signal, identity);
+        summary = await agent.run(request.text, controller.signal, identity, origin);
       } finally {
         unsubscribe();
       }
@@ -395,9 +415,10 @@ export class HarnessRuntime {
     routeId: string,
     taskId: string,
     messageId: string,
+    origin?: PermissionOrigin,
   ): Promise<AgentSession> {
     const key = routeCacheKey(sessionId, routeId);
-    const context: RouteBuildContext = { sessionId, routeId, taskId, messageId };
+    const context: RouteBuildContext = { sessionId, routeId, taskId, messageId, origin };
     // The initiating send's context wins: the cache calls build(key)
     // synchronously when no build is in flight, so the context is always
     // set before the (single, deduplicated) build reads it.

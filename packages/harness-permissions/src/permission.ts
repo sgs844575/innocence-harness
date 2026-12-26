@@ -1,10 +1,11 @@
 import type {
+  AskDecision,
   AskResponse,
   PermissionMode,
+  PermissionOrigin,
   PermissionRequest,
   PermissionResource,
   PolicyRule,
-  ToolCallInfo,
   ToolSideEffect,
 } from "./policy";
 import type {
@@ -12,9 +13,43 @@ import type {
   PermissionClassifier,
   PermissionDenialNote,
 } from "./classifier";
+import { normalizeRulePaths } from "./path-normalize";
 
 /** 拒绝环上限：分类器可见的最近拒绝条数（FIFO，防无界增长）。 */
 export const RECENT_DENIALS_LIMIT = 8;
+
+function abortError(): Error {
+  const error = new Error("Permission request aborted");
+  error.name = "AbortError";
+  return error;
+}
+
+/** Rejects promptly on abort while keeping the original answer handled. */
+function awaitWithSignal<T>(promise: Promise<T> | T, signal?: AbortSignal): Promise<T> {
+  if (!signal) return Promise.resolve(promise);
+  const pending = Promise.resolve(promise);
+  if (signal.aborted) {
+    void pending.catch(() => {});
+    return Promise.reject(abortError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener("abort", onAbort);
+      reject(abortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    pending.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
 
 export interface PermissionResolution {
   decision: "allow" | "deny";
@@ -31,10 +66,22 @@ export interface PermissionResolution {
     | "ask"
     | "validateResource";
   reason: string;
+  /** Stable pipeline-stage code for consumers that need a non-localized reason. */
+  reasonCode?: string;
+  /** Explicit rule/grant provenance; omitted when unknown. */
+  source?: "project" | "session" | "plugin";
+  /** Present only when the request carried a known origin. */
+  origin?: PermissionOrigin;
+}
+
+/** Detailed loop-only result; the note never enters the durable resolution. */
+export interface PermissionResolveResult {
+  resolution: PermissionResolution;
+  denialNote?: string;
 }
 
 export interface PermissionDecider {
-  ask(request: PermissionRequest): Promise<AskResponse>;
+  ask(request: PermissionRequest, signal?: AbortSignal): Promise<AskResponse | AskDecision>;
 }
 
 /** Hard, host-injected resource validation (e.g. blocked URLs/dirs). Throwing rejects the call. */
@@ -151,29 +198,45 @@ export class PermissionEngine {
   async resolve(
     request: PermissionRequest,
     toolMeta: { readOnly: boolean; sideEffect?: ToolSideEffect },
+    signal?: AbortSignal,
   ): Promise<PermissionResolution> {
+    return (await this.resolveWithDenialNote(request, toolMeta, signal)).resolution;
+  }
+
+  /** Resolves with the human's private denial note kept outside audit/events. */
+  async resolveWithDenialNote(
+    request: PermissionRequest,
+    toolMeta: { readOnly: boolean; sideEffect?: ToolSideEffect },
+    signal?: AbortSignal,
+  ): Promise<PermissionResolveResult> {
+    if (signal?.aborted) throw abortError();
     // Hard validation first, in EVERY mode — full mode only skips asking.
     // A rejection is ALSO audited (decision deny, via validateResource) before
     // rethrowing, so the ledger records every gate decision, not just pipeline
     // stages that ran to completion.
     try {
-      await this.validateResource?.(request.resource);
+      await awaitWithSignal(this.validateResource?.(request.resource), signal);
     } catch (err) {
+      if (signal?.aborted) throw abortError();
+      const reason = err instanceof Error ? err.message : String(err);
+      const resolution: PermissionResolution = {
+        decision: "deny",
+        via: "validateResource",
+        reason,
+        reasonCode: "validateResource",
+        ...(request.origin ? { origin: request.origin } : {}),
+      };
       this.audit?.({
         mode: this.mode,
         request,
-        resolution: {
-          decision: "deny",
-          via: "validateResource",
-          reason: err instanceof Error ? err.message : String(err),
-        },
+        resolution,
         tool: { readOnly: toolMeta.readOnly, sideEffect: toolMeta.sideEffect ?? "unknown" },
       });
-      this.noteDenial(request, "validateResource", err instanceof Error ? err.message : String(err));
+      this.noteDenial(request, resolution.via, resolution.reason);
       throw err;
     }
 
-    const resolution = await this.decide(request, toolMeta);
+    const { resolution, denialNote } = await this.decideWithDenialNote(request, toolMeta, signal);
     this.audit?.({
       mode: this.mode,
       request,
@@ -183,7 +246,10 @@ export class PermissionEngine {
     if (resolution.decision === "deny") {
       this.noteDenial(request, resolution.via, resolution.reason);
     }
-    return resolution;
+    return {
+      resolution,
+      ...(denialNote !== undefined ? { denialNote } : {}),
+    };
   }
 
   private noteDenial(
@@ -203,25 +269,37 @@ export class PermissionEngine {
     }
   }
 
-  private async decide(
+  private async decideWithDenialNote(
     request: PermissionRequest,
     toolMeta: { readOnly: boolean; sideEffect?: ToolSideEffect },
-  ): Promise<PermissionResolution> {
-    const normalized = this.normalize({
+    signal?: AbortSignal,
+  ): Promise<PermissionResolveResult> {
+    const resolution = (decision: PermissionResolution["decision"], via: PermissionResolution["via"], reason: string, source?: PermissionResolution["source"]): PermissionResolution => {
+      const reasonCode = via === "ask" && decision === "deny" ? "askDenied" : via;
+      return {
+        decision,
+        via,
+        reason,
+        reasonCode,
+        ...(source ? { source } : {}),
+        ...(request.origin ? { origin: request.origin } : {}),
+      };
+    };
+    const normalized = normalizeRulePaths({
       toolName: request.toolName,
       args: request.args,
-    });
+    }, this.workspaceRoot);
     const isPlanResource = request.resource.kind === "plan";
     const planMustAsk = this.mode === "plan" && isPlanResource;
 
     // 完全访问：最顶层短路，连项目 deny 规则也放行（UI 明示慎用）。
     if (this.mode === "full") {
-      return { decision: "allow", via: "fullMode", reason: "完全访问模式" };
+      return { resolution: resolution("allow", "fullMode", "完全访问模式") };
     }
 
     for (const rule of this.rules) {
       if (rule.match(normalized) === "deny") {
-        return { decision: "deny", via: "denyRule", reason: `${rule.name} 命中拒绝规则` };
+        return { resolution: resolution("deny", "denyRule", `${rule.name} 命中拒绝规则`, rule.source) };
       }
     }
 
@@ -237,95 +315,81 @@ export class PermissionEngine {
       // 计划模式（未批准）= 只读探索自由、写操作硬拒（deny 规则仍优先于本短路）。
       // 批准后（planApproved）不短路：落回 allow 规则→auto→sessionGrant→classifier→ask 常规管线。
       if (toolMeta.readOnly) {
-        return {
-          decision: "allow",
-          via: "planReadOnly",
-          reason: "计划模式放行只读操作",
-        };
+        return { resolution: resolution("allow", "planReadOnly", "计划模式放行只读操作") };
       }
       return {
-        decision: "deny",
-        via: "planMode",
-        reason: "计划模式下只允许只读操作，请先给出计划再切换模式执行",
+        resolution: resolution("deny", "planMode", "计划模式下只允许只读操作，请先给出计划再切换模式执行"),
       };
     }
 
     if (!planMustAsk) {
       for (const rule of this.rules) {
         if (rule.match(normalized) === "allow") {
-          return { decision: "allow", via: "allowRule", reason: `${rule.name} 命中允许规则` };
+          return { resolution: resolution("allow", "allowRule", `${rule.name} 命中允许规则`, rule.source) };
         }
       }
     }
 
     if (this.mode === "auto") {
-      return { decision: "allow", via: "autoMode", reason: "自动模式" };
+      return { resolution: resolution("allow", "autoMode", "自动模式") };
     }
 
     const key = resourceGrantKey(request.toolName, request.resource);
     if (!isPlanResource && this.sessionGrants.has(key)) {
-      return { decision: "allow", via: "sessionGrant", reason: `会话内已允许 ${key.split("\u0000")[3]}` };
+      return {
+        resolution: resolution("allow", "sessionGrant", `会话内已允许 ${key.split("\u0000")[3]}`, "session"),
+      };
     }
 
     // S3 评估轮：仅在 ask 边界、静态规则与会话授权之后；分类器抛错/无意见
     // 一律回落用户询问（fail-closed，绝不因分类器故障而放行）。
     if (!planMustAsk && this.classifier) {
       let classification: PermissionClassification | undefined;
+      const { toolCallId: _toolCallId, ...classificationRequest } = request;
       try {
-        classification = await this.classifier.classify({
-          request,
+        classification = await awaitWithSignal(this.classifier.classify({
+          request: classificationRequest,
           tool: { readOnly: toolMeta.readOnly, sideEffect: toolMeta.sideEffect ?? "unknown" },
           recentDenials: [...this.recentDenials],
-        });
-      } catch {
+        }), signal);
+      } catch (error) {
+        if (signal?.aborted || (typeof error === "object" && error !== null && (error as { name?: string }).name === "AbortError")) {
+          throw abortError();
+        }
         classification = undefined;
       }
       if (classification?.decision === "allow") {
-        return { decision: "allow", via: "classifier", reason: classification.reason };
+        return { resolution: resolution("allow", "classifier", classification.reason) };
       }
       if (classification?.decision === "deny") {
-        return { decision: "deny", via: "classifier", reason: classification.reason };
+        return { resolution: resolution("deny", "classifier", classification.reason) };
       }
     }
 
-    const answer = await this.decider.ask(request);
-    if (answer === "allow") {
-      return { decision: "allow", via: "ask", reason: "用户本次允许" };
+    const answer = await awaitWithSignal(
+      signal ? this.decider.ask(request, signal) : this.decider.ask(request),
+      signal,
+    );
+    if (signal?.aborted) throw abortError();
+    const decision = typeof answer === "string" ? { response: answer } : answer;
+    if (decision.response === "allow") {
+      return { resolution: resolution("allow", "ask", "用户本次允许") };
     }
-    if (answer === "allowSession") {
+    if (decision.response === "allowSession") {
       if (!isPlanResource) this.sessionGrants.add(key);
       return {
-        decision: "allow",
-        via: "ask",
-        reason: isPlanResource ? "用户本次允许" : `用户允许（会话内 ${key.split("\u0000")[3]}）`,
+        resolution: resolution(
+          "allow",
+          "ask",
+          isPlanResource ? "用户本次允许" : `用户允许（会话内 ${key.split("\u0000")[3]}）`,
+        ),
       };
     }
-    return { decision: "deny", via: "ask", reason: "用户拒绝" };
-  }
-
-  /** Absolute paths under workspaceRoot become workspace-relative for rule matching. */
-  private normalize(call: ToolCallInfo): ToolCallInfo {
-    if (!this.workspaceRoot) return call;
-    const args = { ...call.args };
-    for (const key of ["path", "file_path", "filePath", "absolute_path"]) {
-      const v = args[key];
-      if (typeof v !== "string") continue;
-      let abs = v;
-      if (!/^[a-zA-Z]:[\\/]/.test(v) && !v.startsWith("/") && !v.startsWith("\\")) {
-        abs = `${this.workspaceRoot}/${v}`;
-      }
-      const norm = abs.replace(/\\/g, "/").toLowerCase();
-      const root = this.workspaceRoot.replace(/\\/g, "/").replace(/\/$/, "").toLowerCase();
-      if (norm === root) {
-        args[key] = ".";
-      } else if (norm.startsWith(`${root}/`)) {
-        args[key] = norm.slice(root.length + 1);
-      } else {
-        // Outside the workspace: keep the absolute form; fs tools will reject
-        // escapes themselves, and path rules simply won't match.
-        args[key] = abs;
-      }
-    }
-    return { ...call, args };
+    return {
+      resolution: resolution("deny", "ask", "用户拒绝"),
+      ...(decision.response === "deny" && typeof decision.note === "string" && decision.note.trim().length > 0
+        ? { denialNote: decision.note }
+        : {}),
+    };
   }
 }

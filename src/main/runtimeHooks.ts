@@ -16,11 +16,14 @@ import {
   type ChatPermissionEvent,
   type ChatToolEvent,
   type PermissionChoice,
+  type PermissionSource,
 } from "../shared/ipc";
 import * as sessions from "./sessions";
 import { appendObservedReplyDelta, markObservedReplyError } from "./automationReplyObserver";
 import { getMainWindow } from "./appWindow";
 import { logger } from "./logger";
+import { ruleTarget, type PendingPermissionRegistry } from "./permissionActions";
+export type { PendingPermission, PendingPermissionRegistry } from "./permissionActions";
 import type { DesktopNotifyKind } from "./desktopNotify";
 
 /** 回合事件桌面通知口（harnessGlue 注入；完成/失败/权限请求三类）。 */
@@ -37,13 +40,6 @@ function send(channel: string, payload: unknown): void {
   const win: BrowserWindow | undefined = getMainWindow() ?? undefined;
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
-
-export interface PendingPermission {
-  sessionId: string;
-  finish: (choice: PermissionChoice) => void;
-}
-
-export type PendingPermissionRegistry = Map<string, PendingPermission>;
 
 export function cancelPendingAsks(pendingAsks: PendingPermissionRegistry, sessionId: string): void {
   for (const pending of pendingAsks.values()) {
@@ -62,8 +58,27 @@ export function createRuntimeHooks(
   pendingAsks: PendingPermissionRegistry,
   notifyTurnEvent?: TurnEventNotify,
   questionAutoContinue?: () => boolean,
+  permissionRoot?: (sessionId: string) => string | undefined,
 ): RuntimeHooks {
+  // 权限决议先于工具结果到达。按回合和调用分别关联，旧事件不推断来源。
+  type Receipt = { source: PermissionSource; note?: string };
+  const receipts = new Map<string, Map<string, Receipt>>();
+  const turnKey = (sessionId: string, messageId: string) => JSON.stringify([sessionId, messageId]);
+  function recordReceipt(sessionId: string, messageId: string, id: string, source: PermissionSource, note?: string) {
+    const key = turnKey(sessionId, messageId);
+    const byCall = receipts.get(key) ?? new Map<string, Receipt>();
+    byCall.set(id, { source, note });
+    receipts.set(key, byCall);
+  }
   return {
+    onPermission: (sessionId, messageId, { id, origin, resolution }) => {
+      // 子代理工具结果走独立的生命周期通道，不能按同名调用关联到父会话。
+      if (origin?.kind === "subagent") return;
+      const source = resolution.source === "project"
+        ? resolution.decision === "allow" ? "projectAllow" : "projectDeny"
+        : resolution.source === "session" && resolution.via === "sessionGrant" ? "sessionGrant" : undefined;
+      if (source) recordReceipt(sessionId, messageId, id, source);
+    },
     onDelta: (sessionId, messageId, delta) => {
       // Automation-injected loop turns report their reply text through the
       // observer; every other message id is a no-op there.
@@ -89,6 +104,20 @@ export function createRuntimeHooks(
               durationMs: part.durationMs,
               invocationId: part.invocationId,
             };
+      if (normalized.type === "toolResult") {
+        const key = turnKey(sessionId, messageId);
+        const byCall = receipts.get(key);
+        const receipt = byCall?.get(normalized.toolCallId);
+        if (receipt) {
+          normalized.permissionSource = receipt.source;
+          // 只标记原样出现在此次拒绝结果末尾的附注，避免解析提示词或重复落盘。
+          if (receipt.note && normalized.isError && normalized.content.endsWith(receipt.note)) {
+            normalized.permissionNoteStart = normalized.content.length - receipt.note.length;
+          }
+        }
+        byCall?.delete(normalized.toolCallId);
+        if (byCall?.size === 0) receipts.delete(key);
+      }
       sessions.updateMessage(sessionId, messageId, (m) => {
         m.parts.push(normalized);
       });
@@ -103,6 +132,7 @@ export function createRuntimeHooks(
       send(IPC.chatThinking, { sessionId, messageId, delta });
     },
     onCompleted: (sessionId, messageId, completion) => {
+      receipts.delete(turnKey(sessionId, messageId));
       const mirrored: ChatCompletionMetadata = {
         ...(completion.providerId ? { providerId: completion.providerId } : {}),
         ...(completion.modelId ? { modelId: completion.modelId } : {}),
@@ -133,6 +163,7 @@ export function createRuntimeHooks(
       send(IPC.chatContextUsage, { sessionId, snapshot: metered } satisfies ChatContextUsageEvent);
     },
     onError: (sessionId, messageId, error) => {
+      receipts.delete(turnKey(sessionId, messageId));
       // Automation-injected loop turns record the error so an errored turn is
       // judged unproductive even when the runtime mirrored warning text into
       // the collected reply; every other message id is a no-op there.
@@ -145,35 +176,45 @@ export function createRuntimeHooks(
       logger.warn("harness error", { sessionId, messageId, error });
     },
     askPermission: async (sessionId, messageId, ask) => {
+      const { signal } = ask;
+      if (signal?.aborted) return "deny";
+      const origin = ask.origin ?? ask.call.origin;
       const event: ChatPermissionEvent = {
         sessionId,
         messageId,
         requestId: ask.requestId,
+        ...(origin ? { origin } : {}),
         toolName: ask.call.toolName,
         args: ask.call.args,
-        // 资源与完整调用参数都直接透传到询问界面。
-        resource: {
-          kind: ask.call.resource.kind,
-          action: ask.call.resource.action,
-          scope: ask.call.resource.scope,
-        },
+        resource: { ...ask.call.resource },
       };
-      return new Promise<PermissionChoice>((resolve) => {
+      const target = ruleTarget(event, permissionRoot?.(sessionId), ask.workspaceRoot);
+      if (!target.ok) event.ruleUnavailable = target.reasonCode;
+      return new Promise<PermissionChoice | { response: "deny"; note: string }>((resolve) => {
         let settled = false;
-        const finish = (choice: PermissionChoice) => {
+        const cancel = () => finish("deny");
+        const finish = (choice: PermissionChoice, note?: string, receipt?: PermissionSource) => {
           if (settled) return;
           settled = true;
+          // 只有显式决定带回执，超时和停止不能冒充用户拒绝。
+          if (receipt && ask.call.toolCallId && origin?.kind !== "subagent") {
+            const withNote = receipt === "deniedNote" || receipt === "savedDenyNote";
+            recordReceipt(sessionId, messageId, ask.call.toolCallId, receipt, withNote ? note : undefined);
+          }
+          signal?.removeEventListener("abort", cancel);
           pendingAsks.delete(ask.requestId);
           if (timer !== undefined) clearTimeout(timer);
-          resolve(choice);
+          resolve(choice === "deny" && note?.trim() ? { response: "deny", note } : choice);
+          send(IPC.chatPermissionSettled, { sessionId, requestId: ask.requestId });
         };
         // questionAutoContinue 开启：5 分钟未答自动按拒绝落定——循环带着
         // 拒绝结果继续前进（"deny" 失败关闭）。关闭：不设任何定时器，
         // 提问一直等待用户回答。取值以提问发起时的设置快照为准。
         const timer = questionAutoContinue?.() === true
-          ? setTimeout(() => finish("deny"), QUESTION_AUTO_CONTINUE_TIMEOUT_MS)
+          ? setTimeout(cancel, QUESTION_AUTO_CONTINUE_TIMEOUT_MS)
           : undefined;
-        pendingAsks.set(ask.requestId, { sessionId, finish });
+        pendingAsks.set(ask.requestId, { sessionId, event, workspaceRoot: ask.workspaceRoot, finish });
+        signal?.addEventListener("abort", cancel, { once: true });
         send(IPC.chatPermission, event);
         notifyTurnEvent?.("permission", sessionId);
       });

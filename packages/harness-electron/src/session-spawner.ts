@@ -14,6 +14,7 @@ import type { SpawnerService } from "@innocenceharness/harness-agent";
 import type { MessageProcessor } from "@innocenceharness/harness-session";
 import type { HarnessEvent } from "@innocenceharness/harness-session";
 import type { ToolExecutionMiddleware } from "@innocenceharness/harness-tools";
+import type { PermissionOrigin } from "@innocenceharness/harness-permissions";
 import type { Context, ObjectPlugin } from "@innocenceharness/kernel";
 import { AgentSession } from "./session";
 import type { AgentSessionOptions } from "./session";
@@ -131,6 +132,7 @@ export function createSpawnerChildSession(
     },
     logger: materials.logger,
     lifecycle: parentOptions.lifecycle,
+    permissionEvent: parentOptions.permissionEvent,
   }),
     materials.signal,
   ).then((child) => {
@@ -143,6 +145,12 @@ export function createSpawnerChildSession(
     }
     return {
       run: (prompt, signal, identity, onEvent?: SubagentChildEventListener) => {
+        const origin: PermissionOrigin = {
+          kind: "subagent",
+          childId: materials.childId,
+          ...(identity.routeId ? { routeId: identity.routeId } : {}),
+          ...(identity.taskId ? { taskId: identity.taskId } : {}),
+        };
         // toolResult 事件只带 toolCallId：局部记录调用名以补全 result 的工具名。
         const toolNames = new Map<string, string>();
         const unsubscribe = child.on((event: HarnessEvent) => {
@@ -162,7 +170,7 @@ export function createSpawnerChildSession(
             });
           } else if (event.type === "error" && event.fatal) onEvent?.({ type: "error", error: event.message });
         });
-        return child.run(prompt, signal, identity).then((result) => ({
+        return child.run(prompt, signal, identity, origin).then((result) => ({
           finalText: result.finalText,
           turns: result.turns,
           completion: result.completion,

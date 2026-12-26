@@ -3,7 +3,23 @@
 // (text deltas, thinking, structured tool parts, compaction/error notices).
 import type { HarnessEvent } from "@innocenceharness/harness-session";
 import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
-import type { RuntimeHooks } from "./runtime-types";
+import type { RuntimeHooks, RuntimePermissionEvent } from "./runtime-types";
+
+export function toRuntimePermissionEvent(
+  event: Extract<HarnessEvent, { type: "permission" }>,
+): RuntimePermissionEvent {
+  return {
+    type: "permission",
+    id: event.id,
+    toolName: event.toolName,
+    ...(event.origin ? { origin: event.origin } : {}),
+    resolution: {
+      via: event.resolution.via,
+      decision: event.resolution.decision,
+      ...(event.resolution.source ? { source: event.resolution.source } : {}),
+    },
+  };
+}
 
 export function forwardHarnessEvent(
   hooks: RuntimeHooks,
@@ -40,6 +56,9 @@ export function forwardHarnessEvent(
       break;
     case "contextUsage":
       onContextUsage?.(sessionId, event.snapshot);
+      break;
+    case "permission":
+      hooks.onPermission?.(sessionId, messageId, toRuntimePermissionEvent(event));
       break;
     case "compaction":
       hooks.onDelta(sessionId, messageId, "\n\n> 🗜️ 已压缩较早的对话历史\n");

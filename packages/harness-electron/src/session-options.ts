@@ -6,6 +6,7 @@ import type { Logger, SessionPlugin } from "./registry";
 import type { SubagentLifecyclePort } from "@innocenceharness/harness-agent";
 import type { SessionLoaderPlugin } from "./session-loader";
 import type { SessionSpineSuite } from "./session-spine";
+import type { RuntimePermissionEvent } from "./runtime-types";
 
 import type { AttachmentResolver, TraceAdapter } from "@innocenceharness/harness-ai-runtime";
 import type { TurnCompletion } from "@innocenceharness/harness-providers";
@@ -51,6 +52,8 @@ export interface AgentSessionOptions {
   toolTimeoutMs?: number;
   /** Optional host-neutral child-agent lifecycle port. */
   lifecycle?: SubagentLifecyclePort;
+  /** Host-neutral permission receipts for this session and its descendants. */
+  permissionEvent?: (event: RuntimePermissionEvent) => void;
   /** Optional allow-listed observability port forwarded to the agent loop. */
   telemetry?: TraceAdapter;
   /**

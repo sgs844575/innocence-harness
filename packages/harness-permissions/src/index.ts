@@ -1,7 +1,9 @@
 export type {
+  AskDecision,
   AskResponse,
   PermissionDecision,
   PermissionMode,
+  PermissionOrigin,
   PermissionRequest,
   PermissionResource,
   PolicyRule,
@@ -25,6 +27,7 @@ export {
   type PermissionDecider,
   type PermissionEngineOptions,
   type PermissionResolution,
+  type PermissionResolveResult,
   type ResourceValidator,
 } from "./permission";
 export {

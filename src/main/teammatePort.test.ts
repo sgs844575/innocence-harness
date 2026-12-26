@@ -74,6 +74,7 @@ describe("teammate port: resolution and delivery", () => {
       sessionId: "chat-1",
       taskId: "task-9",
       routeId: "worker-1",
+      origin: { kind: "teammate", taskId: "task-9", routeId: "worker-1" },
     });
     // 信封在正文之上：投递回合 = 对等权威信封 + 空行 + 原始消息。
     expect(delivered[0].text).toBe(buildTeammateTurn("please check the build"));

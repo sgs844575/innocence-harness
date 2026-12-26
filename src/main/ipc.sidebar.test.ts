@@ -79,6 +79,23 @@ describe("sidebar mutation IPC durability", () => {
     await expect(handler({}, "missing", "allow")).rejects.toThrow("permission request not found");
     await expect(handler({}, "p1", "invalid")).rejects.toThrow("invalid permission choice");
   });
+  it("validates approval options before forwarding and preserves the original denial note", async () => {
+    const respond = mocks.handles.get(IPC.chatPermissionRespond)!;
+    const note = "  先核对范围。\n保留这行。  ";
+    mocks.respondPermission.mockResolvedValue({ ok: false, reasonCode: "stale" });
+    await expect(respond({}, "p", "deny", { note, save: { token: "preview" } })).resolves.toEqual({ ok: false, reasonCode: "stale" });
+    expect(mocks.respondPermission).toHaveBeenCalledWith("p", "deny", { note, save: { token: "preview" } });
+    for (const [choice, options] of [
+      ["allow", { note }], ["deny", { note: 4 }], ["allowSession", { save: { token: "x" } }],
+      ["allow", { save: { token: "x", spec: "Read" } }], ["deny", { root: "user" }], ["allow", null],
+    ]) {
+      await expect(respond({}, "p", choice, options)).rejects.toThrow("invalid permission");
+    }
+    expect(mocks.respondPermission).toHaveBeenCalledTimes(1);
+    for (const channel of [IPC.chatPendingPermissions, IPC.permissionRulePreview, IPC.permissionRulesList, IPC.permissionRuleRevoke]) {
+      expect(mocks.handles.has(channel)).toBe(true);
+    }
+  });
   it("routes automation candidate, confirmation, list, and trigger through typed handlers", async () => {
     mocks.generateAutomationCandidate.mockResolvedValue({ candidate: true });
     mocks.confirmAutomation.mockResolvedValue({ id: "automation-1" });

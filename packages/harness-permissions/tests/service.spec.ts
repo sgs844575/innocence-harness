@@ -38,7 +38,7 @@ describe("permissions service engine holding", () => {
       { toolName: "Edit", resource: { action: "write", kind: "path", scope: "src/a.ts" }, args: {} },
       { readOnly: false, sideEffect: "paths" },
     );
-    expect(r).toEqual({ decision: "deny", via: "ask", reason: "用户拒绝" });
+    expect(r).toEqual({ decision: "deny", via: "ask", reason: "用户拒绝", reasonCode: "askDenied" });
     expect(entries).toHaveLength(1);
     expect(entries[0].request.resource.scope).toBe("src/a.ts");
   });
@@ -78,12 +78,12 @@ describe("policy rule registration", () => {
       { toolName: "Read", resource: { action: "read", kind: "path", scope: "src/a.ts" }, args: {} },
       { readOnly: true, sideEffect: "none" },
     );
-    expect(r).toEqual({ decision: "deny", via: "denyRule", reason: "deny:Read 命中拒绝规则" });
+    expect(r).toEqual({ decision: "deny", via: "denyRule", reason: "deny:Read 命中拒绝规则", reasonCode: "denyRule" });
     const w = await service.engine.resolve(
       { toolName: "Edit", resource: { action: "write", kind: "path", scope: "src/a.ts" }, args: {} },
       { readOnly: false, sideEffect: "paths" },
     );
-    expect(w).toEqual({ decision: "allow", via: "allowRule", reason: "allow:Edit 命中允许规则" });
+    expect(w).toEqual({ decision: "allow", via: "allowRule", reason: "allow:Edit 命中允许规则", reasonCode: "allowRule" });
   });
 
   it("policyRules exposes a readonly view (type-level gate)", () => {
@@ -105,6 +105,7 @@ describe("plan approval delegation", () => {
       decision: "deny",
       via: "planMode",
       reason: "计划模式下只允许只读操作，请先给出计划再切换模式执行",
+      reasonCode: "planMode",
     });
     service.approvePlan();
     const after = await service.engine.resolve(writeReq, { readOnly: false, sideEffect: "paths" });

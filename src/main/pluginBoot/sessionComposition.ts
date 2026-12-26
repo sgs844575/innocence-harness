@@ -11,10 +11,9 @@ import path from "node:path";
 import os from "node:os";
 import {
   loadInnocenceConfig,
-  rulesFromConfig,
   type InnocenceConfig,
-  type ProjectPermissionConfig,
 } from "@innocenceharness/harness-permissions";
+import { projectRulesPlugin } from "./projectRules";
 import { createProviderPlugin } from "@innocenceharness/harness-providers";
 import { createMockProvider } from "@innocenceharness/provider-mock";
 import type { UsageMetadata } from "@innocenceharness/harness-providers";
@@ -54,7 +53,6 @@ import {
   DEFAULT_ROUTE_ID,
   selectMockGreeting,
   resolveActive,
-  type HarnessPlugin,
   type HarnessSettings,
   type SessionPlugin,
   type SessionLoaderPlugin,
@@ -204,18 +202,6 @@ export interface SessionComposition {
    * 一裁定）。空 workspaceRoot = 仅用户根。
    */
   skillCatalog(workspaceRoot: string, settings?: HarnessSettings): Promise<SkillInfo[]>;
-}
-
-/** Project permission rules (.innocence/config.json) as a plugin, so the
- *  runtime never loads project config itself — the composition owns it. */
-function projectRulesPlugin(config: ProjectPermissionConfig | undefined): HarnessPlugin {
-  return {
-    name: "project-permission-rules",
-    activate(ctx) {
-      if (!config) return;
-      for (const rule of rulesFromConfig(config)) ctx.registerPolicyRule(rule);
-    },
-  };
 }
 
 /**
@@ -1187,7 +1173,8 @@ export function createSessionComposition(
         ));
       }
       // 项目权限规则在声明式 builtin 集合之外（不可关闭），恒定注入。
-      plugins.push(projectRulesPlugin(config.permissions));
+      // 只传工作区根：激活时现读并订阅，避免把同趟 MCP 配置的旧快照带入会话。
+      plugins.push(projectRulesPlugin(workspaceRoot));
       // S2a 工作树会话感知面：有效根为任务工作树的会话附加隔离纪律片段。
       plugins.push(worktreeIsolationPlugin(sessionSurface?.isolatedWorktree === true));
       // S4 工作台焦点注记（恒挂载；无焦点/会话不匹配时中间件零行为）。

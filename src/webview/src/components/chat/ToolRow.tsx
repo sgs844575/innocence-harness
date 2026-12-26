@@ -27,6 +27,7 @@ import type { CodeAppearance } from "./MarkdownView";
 import { ToolGroupRow } from "./ToolGroupRow";
 import { groupToolRows, type ToolGroupingOptions } from "./toolGrouping";
 import type { ToolRowModel } from "./toolRows";
+import { PermissionReceipt } from "./PermissionReceipt";
 
 /** Task 行的面板定位载荷：关联键（新记录）+ 标题/结果文本（旧记录回退匹配）。 */
 function taskRowClue(row: ToolRowModel): TaskRowClue {
@@ -258,6 +259,7 @@ export function ToolRow({
           </button>
         )}
       </div>
+      <PermissionReceipt t={t} source={row.permissionSource} target={row.permissionTarget} note={row.permissionNote} />
       {expandable && (
         <div className="acc-panel" data-open={open}>
           <div className="acc-panel-inner">

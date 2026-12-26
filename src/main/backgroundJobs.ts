@@ -34,6 +34,7 @@ export interface BackgroundJobsOptions {
       sessionId: string;
       taskId: string;
       routeId: string;
+      origin: { kind: "background"; routeId: string };
       text: string;
       messageId: string;
     }): Promise<void>;
@@ -74,6 +75,7 @@ export function createBackgroundJobs(options: BackgroundJobsOptions): Background
           sessionId,
           taskId: "",
           routeId: "main",
+          origin: { kind: "background", routeId: "main" },
           text: envelope,
           messageId,
         });

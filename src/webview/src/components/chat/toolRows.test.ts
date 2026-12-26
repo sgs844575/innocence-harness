@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MessagePart } from "../../../../shared/ipc";
+import type { MessagePart, PermissionSource } from "../../../../shared/ipc";
 import { buildToolRows, latestTodos, runToolsToTimelineRows } from "./toolRows";
 import { segmentParts } from "./segmentParts";
 
@@ -72,6 +72,89 @@ describe("buildToolRows", () => {
       diff: { removed: "a\nb", added: "a\nc\nd" },
     });
     expect(rows[1]).toMatchObject({ verbKey: "tool.verb.bash", title: "npm test", running: true, command: "npm test" });
+  });
+
+  it("结果来源按 toolCallId 投影到对应行，旧结果保持未知", () => {
+    const parts: MessagePart[] = [
+      { type: "toolCall", id: "c1", toolName: "Read", args: { path: "docs/a.md" } },
+      { type: "toolResult", toolCallId: "c1", content: "a", isError: false, permissionSource: "projectAllow" },
+      { type: "toolCall", id: "c2", toolName: "Read", args: { path: "docs/b.md" } },
+      { type: "toolResult", toolCallId: "c2", content: "b", isError: false, permissionSource: "projectDeny" },
+      { type: "toolCall", id: "c3", toolName: "Read", args: { path: "docs/c.md" } },
+      { type: "toolResult", toolCallId: "c3", content: "c", isError: false, permissionSource: "sessionGrant" },
+      { type: "toolCall", id: "c4", toolName: "Read", args: { path: "docs/old.md" } },
+      { type: "toolResult", toolCallId: "c4", content: "old", isError: false },
+    ];
+    expect(buildToolRows(parts).map((row) => row.permissionSource)).toEqual([
+      "projectAllow", "projectDeny", "sessionGrant", undefined,
+    ]);
+  });
+
+  it("回执目标使用实际文件路径或计划摘要/首行，不采用模拟结果文本", () => {
+    const plan = "第一步：核对配置。\n第二步：整理命令。\n最后一行：运行检查。";
+    const rows = buildToolRows([
+      { type: "toolCall", id: "read", toolName: "Read", args: { path: "docs/guide.md" } },
+      { type: "toolResult", toolCallId: "read", content: "not the target", isError: false, permissionSource: "allowOnce" },
+      { type: "toolCall", id: "bash", toolName: "Bash", args: { command: "npm test && npm run build" } },
+      { type: "toolResult", toolCallId: "bash", content: "not the target", isError: false, permissionSource: "allowedSession" },
+      { type: "toolCall", id: "plan-1", toolName: "plan_submit", args: { plan, summary: "整理启动步骤" } },
+      { type: "toolResult", toolCallId: "plan-1", content: "not the target", isError: false, permissionSource: "planApproved" },
+      { type: "toolCall", id: "plan-2", toolName: "plan_submit", args: { plan } },
+      { type: "toolResult", toolCallId: "plan-2", content: "not the target", isError: false, permissionSource: "planApproved" },
+      { type: "toolCall", id: "plan-empty", toolName: "plan_submit", args: {} },
+      { type: "toolResult", toolCallId: "plan-empty", content: "not the target", isError: true, permissionSource: "denied" },
+    ]);
+    expect(rows.map((row) => row.permissionTarget)).toEqual([
+      "Read · read · docs/guide.md",
+      "Bash · execute · npm test && npm run build",
+      "整理启动步骤",
+      "第一步：核对配置。",
+      "plan_submit · submit · session",
+    ]);
+  });
+
+  it("目标动作匹配已提交工具定义，Edit 使用 write", () => {
+    const rows = buildToolRows([
+      { type: "toolCall", id: "edit", toolName: "Edit", args: { path: "src/a.ts" } },
+      { type: "toolResult", toolCallId: "edit", content: "done", isError: false, permissionSource: "allowOnce" },
+      { type: "toolCall", id: "write", toolName: "Write", args: { path: "src/b.ts" } },
+      { type: "toolResult", toolCallId: "write", content: "done", isError: false, permissionSource: "allowOnce" },
+    ]);
+    expect(rows.map((row) => row.permissionTarget)).toEqual([
+      "Edit · write · src/a.ts",
+      "Write · write · src/b.ts",
+    ]);
+  });
+
+  it("未知工具不猜测动作或范围，缺少 scope 的已知工具也不保留尾部分隔符", () => {
+    const rows = buildToolRows([
+      { type: "toolCall", id: "plugin", toolName: "plugin_plan_review", args: { plan: "不要当作计划正文", path: "invented.md" } },
+      { type: "toolResult", toolCallId: "plugin", content: "done", isError: false, permissionSource: "allowOnce" },
+      { type: "toolCall", id: "read-empty", toolName: "Read", args: {} },
+      { type: "toolResult", toolCallId: "read-empty", content: "failed", isError: true, permissionSource: "denied" },
+      { type: "toolCall", id: "bash-empty", toolName: "Bash", args: {} },
+      { type: "toolResult", toolCallId: "bash-empty", content: "failed", isError: true, permissionSource: "denied" },
+    ]);
+    expect(rows.map((row) => row.permissionTarget)).toEqual([
+      "plugin_plan_review",
+      "Read",
+      "Bash",
+    ]);
+  });
+
+  it("拒绝附注仅从对应结果的 offset 提取，保留 UTF-16 原文", () => {
+    const note = "  附言一\n附言二  ";
+    const content = `denied\n${note}`;
+    const rows = buildToolRows([
+      { type: "toolCall", id: "read", toolName: "Read", args: { path: ".env" } },
+      { type: "toolResult", toolCallId: "read", content, isError: true, permissionSource: "deniedNote", permissionNoteStart: content.length - note.length },
+      { type: "toolCall", id: "other", toolName: "Read", args: { path: "other.env" } },
+      { type: "toolResult", toolCallId: "other", content: `denied\n${note}`, isError: true, permissionSource: "savedDenyNote", permissionNoteStart: 999 },
+      { type: "toolCall", id: "allow", toolName: "Read", args: { path: "a.md" } },
+      { type: "toolResult", toolCallId: "allow", content, isError: false, permissionSource: "allowOnce", permissionNoteStart: 7 },
+    ]);
+    expect(rows.map((row) => row.permissionNote)).toEqual([note, undefined, undefined]);
+    expect(rows.map((row) => row.permissionSource)).toEqual(["deniedNote", "savedDenyNote", "allowOnce"]);
   });
 
   it("todo 行标题取 in_progress 项，detail 为完成计数", () => {
@@ -151,6 +234,26 @@ describe("runToolsToTimelineRows", () => {
         { content: "乙", status: "in_progress" },
       ],
     });
+  });
+
+  it("轨迹行也投影真实目标与对应结果的拒绝附注", () => {
+    const note = "轨迹附言";
+    const result = `denied\n${note}`;
+    const rows = runToolsToTimelineRows([
+      { name: "Read", done: true, args: { path: "docs/guide.md" }, result, permissionNoteStart: result.length - note.length, permissionSource: "deniedNote" as PermissionSource, at: 1 },
+    ]);
+    expect(rows[0]).toMatchObject({
+      permissionTarget: "Read · read · docs/guide.md",
+      permissionNote: note,
+      permissionSource: "deniedNote",
+    });
+  });
+
+  it("未知轨迹工具不猜测回执目标", () => {
+    const rows = runToolsToTimelineRows([
+      { name: "plugin_plan_review", done: true, args: { plan: "不是计划工具" }, permissionSource: "allowOnce", at: 1 },
+    ]);
+    expect(rows[0]?.permissionTarget).toBe("plugin_plan_review");
   });
 
   it("args 派生不出标题时回退轨迹摘要", () => {

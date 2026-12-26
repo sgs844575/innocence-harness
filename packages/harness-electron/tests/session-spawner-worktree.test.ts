@@ -23,6 +23,7 @@ function capturingProvider(onSystem: (system: string) => void): Provider {
 
 function materials(onSystem: (system: string) => void): SpawnerChildMaterials {
   return {
+    childId: "child-worktree",
     tools: [],
     processors: [],
     middlewares: [],

@@ -1,6 +1,6 @@
 // 设置态侧栏（替换会话侧栏，同一灰色列）：返回工作区 + 分区导航
 // 基础设置与帮助分组 + 底部用户行（与主侧栏同式）。
-import { Anchor, ArrowLeft, Bot, Box, Brain, Globe, Info, Monitor, Palette, Plug, Puzzle, SlidersHorizontal, SquareSlash } from "lucide-react";
+import { Anchor, ArrowLeft, Bot, Box, Brain, Globe, Info, Monitor, Palette, Plug, Puzzle, ShieldCheck, SlidersHorizontal, SquareSlash } from "lucide-react";
 import logoUrl from "../../../../logo.svg";
 import type { SettingsSection } from "./SettingsView";
 
@@ -17,6 +17,7 @@ const BASIC_SECTIONS: readonly { id: SettingsSection; key: string; icon: typeof 
   { id: "models", key: "settings.section.models", icon: Box },
   { id: "browser", key: "settings.section.browser", icon: Globe },
   { id: "computer", key: "settings.section.computer", icon: Monitor },
+  { id: "permissions", key: "settings.section.permissions", icon: ShieldCheck },
 ];
 
 const GROUPS = [

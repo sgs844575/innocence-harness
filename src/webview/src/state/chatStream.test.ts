@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
-import type { ChatContextUsageSnapshot, ChatQuestionEvent, ToolCallPart } from "../../../shared/ipc";
+import type { ChatContextUsageSnapshot, ChatPermissionEvent, ChatQuestionEvent, ToolCallPart } from "../../../shared/ipc";
 import { initialChatStreamState, reduceChatStream } from "./chatStream";
 
 const toolCall: ToolCallPart = { type: "toolCall", id: "tc1", toolName: "Edit", args: { file_path: "a.ts" } };
+
+function permissionEvent(requestId: string): ChatPermissionEvent {
+  return {
+    sessionId: "s1",
+    messageId: "m1",
+    requestId,
+    toolName: "Read",
+    args: { path: "docs/guide.md" },
+    resource: { kind: "path", action: "read", scope: "docs/guide.md" },
+  };
+}
 
 describe("reduceChatStream", () => {
   it("delta 到达时创建助手消息并追加文本", () => {
@@ -69,8 +80,89 @@ describe("reduceChatStream", () => {
     } as const;
     state = reduceChatStream(state, { type: "permission", event });
     expect(state.permission?.requestId).toBe("r1");
+    expect(state.pendingPermissions.map((request) => request.requestId)).toEqual(["r1"]);
     state = reduceChatStream(state, { type: "permission-clear" });
     expect(state.permission).toBeNull();
+    expect(state.pendingPermissions).toEqual([]);
+  });
+
+  it("permission 请求按 requestId 去重并保留多个待处理请求", () => {
+    const first = permissionEvent("r1");
+    const second = permissionEvent("r2");
+    let state = reduceChatStream(initialChatStreamState, { type: "permission", event: first });
+    state = reduceChatStream(state, { type: "permission", event: second });
+    state = reduceChatStream(state, { type: "permission", event: { ...first, toolName: "Edit" } });
+    expect(state.pendingPermissions.map((request) => request.requestId)).toEqual(["r1", "r2"]);
+    expect(state.pendingPermissions[0]?.toolName).toBe("Read");
+    expect(state.permission?.requestId).toBe("r1");
+  });
+
+  it("permission-settled 只清除同一会话的匹配请求并推进当前卡", () => {
+    const first = permissionEvent("r1");
+    const second = permissionEvent("r2");
+    let state = reduceChatStream(initialChatStreamState, { type: "permission", event: first });
+    state = reduceChatStream(state, { type: "permission", event: second });
+    state = reduceChatStream(state, { type: "permission-note", requestId: "r1", note: "第一条附注" });
+    state = reduceChatStream(state, { type: "permission-note", requestId: "r2", note: "第二条附注" });
+    state = reduceChatStream(state, { type: "permission-denial-open", requestId: "r1", open: true });
+
+    state = reduceChatStream(state, { type: "permission-settled", sessionId: "other", requestId: "r1" });
+    expect(state.pendingPermissions.map((request) => request.requestId)).toEqual(["r1", "r2"]);
+    state = reduceChatStream(state, { type: "permission-settled", sessionId: "s1", requestId: "r1" });
+    expect(state.pendingPermissions.map((request) => request.requestId)).toEqual(["r2"]);
+    expect(state.permission?.requestId).toBe("r2");
+    expect(state.permissionNotes).toEqual({ r2: "第二条附注" });
+    expect(state.permissionDenialOpen).toEqual({});
+    state = reduceChatStream(state, { type: "permission-settled", sessionId: "s1", requestId: "r2" });
+    expect(state.pendingPermissions).toEqual([]);
+    expect(state.permission).toBeNull();
+    expect(state.permissionNotes).toEqual({});
+  });
+
+  it("permission-rehydrate 仅恢复仍有效的请求并保留同请求附注和拒绝编辑状态", () => {
+    const first = permissionEvent("r1");
+    const second = permissionEvent("r2");
+    let state = reduceChatStream(initialChatStreamState, { type: "permission", event: first });
+    state = reduceChatStream(state, { type: "permission", event: second });
+    state = reduceChatStream(state, { type: "permission-note", requestId: "r1", note: "旧请求" });
+    state = reduceChatStream(state, { type: "permission-note", requestId: "r2", note: "  保留原文\n第二行  " });
+    state = reduceChatStream(state, { type: "permission-denial-open", requestId: "r1", open: true });
+    state = reduceChatStream(state, { type: "permission-denial-open", requestId: "r2", open: true });
+
+    state = reduceChatStream(state, { type: "permission-rehydrate", sessionId: "s1", events: [second] });
+    expect(state.pendingPermissions).toEqual([second]);
+    expect(state.permission?.requestId).toBe("r2");
+    expect(state.permissionNotes).toEqual({ r2: "  保留原文\n第二行  " });
+    expect(state.permissionDenialOpen).toEqual({ r2: true });
+  });
+
+  it("未知请求的附注和编辑状态不会创建草稿", () => {
+    const state = reduceChatStream(initialChatStreamState, { type: "permission-note", requestId: "missing", note: "x" });
+    const opened = reduceChatStream(state, { type: "permission-denial-open", requestId: "missing", open: true });
+    expect(opened.permissionNotes).toEqual({});
+    expect(opened.permissionDenialOpen).toEqual({});
+  });
+
+  it("load/reset/send-failed/done/error 清空全部待处理权限及草稿", () => {
+    const event = permissionEvent("r1");
+    const withPermission = (): ReturnType<typeof reduceChatStream> => {
+      let state = reduceChatStream(initialChatStreamState, { type: "permission", event });
+      state = reduceChatStream(state, { type: "permission-note", requestId: "r1", note: "草稿" });
+      return reduceChatStream(state, { type: "permission-denial-open", requestId: "r1", open: true });
+    };
+    const cleared = [
+      reduceChatStream(withPermission(), { type: "load", messages: [] }),
+      reduceChatStream(withPermission(), { type: "reset" }),
+      reduceChatStream(withPermission(), { type: "send-failed", messageId: "u1" }),
+      reduceChatStream(withPermission(), { type: "done", messageId: "m1" }),
+      reduceChatStream(withPermission(), { type: "error", messageId: "m1", error: "boom" }),
+    ];
+    for (const state of cleared) {
+      expect(state.pendingPermissions).toEqual([]);
+      expect(state.permission).toBeNull();
+      expect(state.permissionNotes).toEqual({});
+      expect(state.permissionDenialOpen).toEqual({});
+    }
   });
 
   it("question 事件置位/清除询问卡；load/reset 一并清空", () => {

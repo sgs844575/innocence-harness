@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { PermissionDecider } from "@innocenceharness/harness-permissions";
+import type { PermissionDecider, PermissionOrigin } from "@innocenceharness/harness-permissions";
 import { createProviderPlugin } from "@innocenceharness/harness-providers";
 import { createExecutionScope } from "@innocenceharness/harness-tools";
 import type { PendingInputMailbox } from "@innocenceharness/harness-agent-loop";
@@ -15,6 +15,7 @@ import {
   type PermissionAsk,
   type PluginFactoryContext,
   type RuntimeOptions,
+  type RuntimePermissionEvent,
 } from "./runtime-types";
 
 export interface RouteBuildContext {
@@ -22,6 +23,7 @@ export interface RouteBuildContext {
   routeId: string;
   taskId: string;
   messageId: string;
+  origin?: PermissionOrigin;
 }
 
 export interface RuntimeSessionBuildHost {
@@ -70,15 +72,32 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
   // feeds the conditional prompt fragments; no hook = empty traits.
   const traits = (await host.options.projectTraitsFor?.(workspaceRoot)) ?? {};
 
+  const origin = context.origin ?? {
+    kind: "main" as const,
+    routeId,
+    ...(taskId ? { taskId } : {}),
+  };
   const decider: PermissionDecider = {
-    ask: async (request) => {
-      const ask: PermissionAsk = { requestId: host.nextId("perm"), call: request };
-      return host.options.hooks.askPermission(sessionId, messageId, ask);
+    ask: async (request, signal) => {
+      const current = host.buildContexts.get(key) ?? context;
+      const askOrigin = request.origin ?? current.origin ?? origin;
+      const ask: PermissionAsk = {
+        requestId: host.nextId("perm"),
+        call: request,
+        workspaceRoot,
+        origin: askOrigin,
+        ...(signal ? { signal } : {}),
+      };
+      return host.options.hooks.askPermission(sessionId, current.messageId, ask);
     },
   };
 
   // S3 权限分类器：宿主工厂按当次 settings 快照决定是否武装 ask 边界评估轮。
   const permissionClassifier = host.options.permissionClassifierFor?.(settings);
+  const onPermission = (event: RuntimePermissionEvent): void => {
+    const current = host.buildContexts.get(key) ?? context;
+    host.options.hooks.onPermission?.(current.sessionId, current.messageId, event);
+  };
 
   const toolIndex = createSessionToolIndex();
   const scope = host.options.sessionScope ? await host.options.sessionScope() : undefined;
@@ -138,6 +157,7 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
         lifecycle: host.options.hooks.onSubagentLifecycle
           ? { emit: host.options.hooks.onSubagentLifecycle }
           : undefined,
+        permissionEvent: onPermission,
         ...(host.pendingInputsFor ? { pendingInputs: host.pendingInputsFor(key) } : {}),
       });
     };

@@ -26,7 +26,9 @@
 | 导出 | 说明 |
 |---|---|
 | `HarnessRuntime` | 路由会话运行时（`send / stop / dispose / disposeAll / forkRoute`） |
-| `RuntimeOptions` / `RuntimeHooks` | 宿主注入面（settings / pluginsForSession / workspaceRootFor / persistDir）与 UI 钩子（onDelta / onTool / onThinking / onCompleted / onError / askPermission / log） |
+| `RuntimeOptions` / `RuntimeHooks` | 宿主注入面（settings / pluginsForSession / workspaceRootFor / permissionOriginFor / persistDir）与 UI 钩子（onDelta / onTool / onThinking / onCompleted / onError / askPermission / onPermission / log） |
+| `PermissionAsk` / `RuntimePermissionEvent` | 审批询问（requestId / call / 可选 workspaceRoot、origin、signal）与按 toolCall id 关联的决议回执（via / decision / 可选 source、origin；不含理由原文、拒绝附注或 signal） |
+| `AskResponse` / `AskDecision` | 旧字符串应答与 `{ response, note? }` 结构化应答；note 只进入对应拒绝工具结果 |
 | `DEFAULT_ROUTE_ID` | 缺省路由 id `"main"` |
 | `DEFAULT_SETTINGS` / `mergeSettings` / `resolveActive` / `listModels` / `PROVIDER_PRESETS` | 设置体系 |
 | `MOCK_GREETING` / `MOCK_GREETING_EN` / `selectMockGreeting` | 示例模型问候语常量与界面/系统语言选择函数 |
@@ -46,12 +48,13 @@ const runtime = new HarnessRuntime({
   pluginsForSession: (ctx) => composePlugins(ctx),  // 宿主组合根决定插件集
   hooks: {
     onDelta: (id, routeId, text) => win.webContents.send("chat:delta", { id, routeId, text }),
-    askPermission: async (ask) => showPermissionCard(ask), // 审批桥
+    askPermission: async (_sessionId, _messageId, ask) => showPermissionCard(ask), // 审批桥
+    onPermission: (_sessionId, _messageId, event) => showPermissionReceipt(event),
     // onTool / onThinking / onCompleted / onError / log …
   },
 });
 
-const result = await runtime.send({ sessionId, routeId, text: "帮我看看构建为什么挂了" });
+const result = await runtime.send({ sessionId, taskId: "", routeId: "main", text: "帮我看看构建为什么挂了", messageId });
 ```
 
 实际接线在 `src/main/harnessGlue.ts`（组合根）与 `src/main/ipc.ts`（IPC 通道注册）。
@@ -60,7 +63,9 @@ const result = await runtime.send({ sessionId, routeId, text: "帮我看看构�
 
 - 会话重建：设置序列化结果变化即重建，重建时先拷贝旧 history 再释放旧会话；重启仅 main 路由从转录回填 history。
 - `persistTurn` 跳过任务轮次（taskId 非空，任务侧自行提交 turn-v3 行）；持久化 best-effort，失败仅告警。
-- 权限审计：每次判定经 `hooks.log` 输出，raw 参数不达宿主面。
+- 权限来源：`RuntimeSendRequest.origin` 由宿主显式赋值；缺省为 `main` 并带实际 route/task，绝不按路由名推断。宿主可用 `permissionOriginFor` 补齐后台或具名队友事实。子代理共享父引擎时由实际 `childId` 覆盖来源，询问绑定当前 messageId 与有效 workspaceRoot。
+- 项目规则：直接注入的 `projectConfig` 规则标记 `source: "project"`；生产组合层以持有实时项目规则集合的单一 project policy wrapper 注册，刷新时替换 wrapper 内部集合，不重建会话、不清空插件规则、会话授权或计划批准态。
+- 权限审计：每次判定经 `hooks.log` 输出，raw 参数与用户拒绝附注不达宿主审计面；`onPermission` 只接收决议元数据。
 - 默认设置：`activeProfileId = "__mock__"`、`permissionMode = "ask"`、`activeAgentMode = "default"`。
 
 ## 测试

@@ -21,6 +21,7 @@ import { WorkbenchView } from "./components/workbench/WorkbenchView";
 import { SearchDialog } from "./components/SearchDialog";
 import { useSessions, projectName } from "./state/useSessions";
 import { useChatStream } from "./state/useChatStream";
+import { usePermissionRequestLifecycle } from "./state/permissionRequestLifecycle";
 import { useSettings } from "./state/useSettings";
 import { useTerminalFont } from "./state/useTerminalFont";
 import { useSidebarState } from "./state/useSidebarState";
@@ -129,8 +130,17 @@ export function App(): React.JSX.Element {
     errorTimer.current = setTimeout(() => setError(null), 4000);
   }, []);
 
+  const permissionLifecycle = usePermissionRequestLifecycle();
+  useEffect(() => {
+    if (!hasBridge()) return;
+    const bridge = window.innocencecode as Partial<InnocenceCodeApi> | undefined;
+    if (typeof bridge?.onChatPermissionSettled !== "function") return;
+    return bridge.onChatPermissionSettled((event) => permissionLifecycle.settle(event.sessionId, event.requestId));
+  }, [permissionLifecycle]);
+
   const chat = useChatStream({
     activeId: sessions.activeId,
+    permissionLifecycle,
     ensureSessionForSend: sessions.ensureSessionForSend,
     onError: (kind, detail) =>
       showError(
@@ -839,6 +849,7 @@ export function App(): React.JSX.Element {
             <AuxChatView
               t={t}
               sessionId={tab.sessionId ?? ""}
+              permissionLifecycle={permissionLifecycle}
               settings={settings}
               onPatchSettings={patchSettings}
               onManageModels={openModelSettings}
@@ -960,13 +971,19 @@ export function App(): React.JSX.Element {
           onToggleDock={() => setDockOpen((value) => !value)}
         />
       )}
-      sidebar={
+      sidebar={(dismiss) =>
         view === "settings" ? (
           <SettingsSidebar
             t={t}
             section={settingsSection}
-            onSelect={setSettingsSection}
-            onBack={() => setView("chat")}
+            onSelect={(section) => {
+              dismiss();
+              setSettingsSection(section);
+            }}
+            onBack={() => {
+              dismiss();
+              setView("chat");
+            }}
           />
         ) : (
           <Sidebar
@@ -979,8 +996,12 @@ export function App(): React.JSX.Element {
             unread={sidebar.unread}
             groups={sidebar.groups}
             changesByRoot={changesByRoot}
-            onSelect={selectSession}
+            onSelect={(id) => {
+              dismiss();
+              selectSession(id);
+            }}
             onNew={() => {
+              dismiss();
               sessions.newSession();
               setView("chat");
             }}
@@ -1042,6 +1063,8 @@ export function App(): React.JSX.Element {
               }) : undefined}
               pluginCatalogApi={hasBridge() ? api : undefined}
               memoryWorkspace={titleProjectRoot || settings?.workspaceRoot}
+              sessionId={sessions.activeId !== null && titleProjectRoot !== "" ? sessions.activeId : ""}
+              permissionWorkspace={titleProjectRoot}
               onClearBrowserData={hasBridge() ? api.browserClearData : undefined}
               onSetTheme={setThemeMode}
               onSetApiKey={
@@ -1130,6 +1153,11 @@ export function App(): React.JSX.Element {
             messages={chat.messages}
             streaming={chat.streaming}
             permission={chat.permission}
+            pendingPermissions={chat.pendingPermissions}
+            permissionNotes={chat.permissionNotes}
+            permissionDenialOpen={chat.permissionDenialOpen}
+            onPermissionNote={chat.setPermissionNote}
+            onPermissionDenialOpen={chat.setPermissionDenialOpen}
             question={chat.question}
             settings={settings}
             workspaceRoot={sessionRoot}
@@ -1137,7 +1165,7 @@ export function App(): React.JSX.Element {
             onSend={(text, attachments) => chat.send(text, attachments)}
             onEditResend={(messageId, text) => void chat.resend(messageId, text)}
             onStop={() => void chat.stop()}
-            onPermissionRespond={(requestId, choice) => void chat.respondPermission(requestId, choice)}
+            onPermissionRespond={(requestId, choice, options) => chat.respondPermission(requestId, choice, options)}
             onQuestionRespond={(requestId, response) => void chat.respondQuestion(requestId, response)}
             activity={activity}
             runsDetail={runsDetail}

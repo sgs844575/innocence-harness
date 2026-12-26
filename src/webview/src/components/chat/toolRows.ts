@@ -1,6 +1,6 @@
 // 工具行模型（纯函数，可单测）：toolCall/toolResult 配对成紧凑行——
 // 动词（编辑/写入/读取/终端…）+ 标题（文件名/命令）+ 路径 + ±diff 计数。
-import type { MessagePart, ToolCallPart, ToolResultPart } from "../../../../shared/ipc";
+import type { MessagePart, PermissionSource, ToolCallPart, ToolResultPart } from "../../../../shared/ipc";
 
 export interface ToolRowModel {
   id: string;
@@ -19,6 +19,12 @@ export interface ToolRowModel {
   running: boolean;
   isError: boolean;
   resultText?: string;
+  /** 本次工具结果明确携带的权限来源；旧轨迹缺失时不推断。 */
+  permissionSource?: PermissionSource;
+  /** 对应调用的真实目标，用于独立审批回执。 */
+  permissionTarget?: string;
+  /** 宿主标出的拒绝附注后缀；不解析模型文本。 */
+  permissionNote?: string;
   /** 编辑/写入展开的 diff 明细（删除行/新增行原文）。 */
   diff?: { removed: string; added: string };
   /** 终端展开的命令摘要。 */
@@ -126,6 +132,44 @@ function normalizeTodoStatus(status: unknown): TodoItem["status"] {
   return status === "completed" || status === "in_progress" ? status : "pending";
 }
 
+/** 仅匹配已提交工具定义；未知插件不推测动作或范围。 */
+function permissionTarget(call: ToolCallPart): string {
+  const args = call.args;
+  if (call.toolName === "plan_submit") {
+    const summary = typeof args.summary === "string" ? args.summary.trim() : "";
+    if (summary) return summary;
+    const firstLine = (typeof args.plan === "string" ? args.plan : "")
+      .split("\n").find((line) => line.trim().length > 0)?.trim() ?? "";
+    return firstLine ? firstLine.slice(0, 80) : "plan_submit · submit · session";
+  }
+  const definition = call.toolName === "Read"
+    ? { action: "read", scope: args.path }
+    : call.toolName === "Edit" || call.toolName === "Write"
+      ? { action: "write", scope: args.path }
+      : call.toolName === "Bash"
+        ? { action: "execute", scope: args.command }
+        : undefined;
+  if (!definition) return call.toolName;
+  const scope = typeof definition.scope === "string" ? definition.scope : "";
+  return scope ? `${call.toolName} · ${definition.action} · ${scope}` : call.toolName;
+}
+
+function permissionNote(source: PermissionSource | undefined, content: string | undefined, start: number | undefined): string | undefined {
+  if ((source !== "deniedNote" && source !== "savedDenyNote") || content === undefined) return undefined;
+  if (start === undefined || !Number.isInteger(start) || start < 0 || start >= content.length) return undefined;
+  const note = content.slice(start);
+  return note.trim().length > 0 ? note : undefined;
+}
+
+function permissionProjection(call: ToolCallPart, source: PermissionSource | undefined, content?: string, noteStart?: number) {
+  const note = permissionNote(source, content, noteStart);
+  return {
+    permissionSource: source,
+    permissionTarget: permissionTarget(call),
+    ...(note ? { permissionNote: note } : {}),
+  };
+}
+
 /** 按序配对 toolCall 与其 toolResult（同 id）；无结果 = 运行中。 */
 export function buildToolRows(parts: readonly MessagePart[]): ToolRowModel[] {
   const calls = parts.filter((p): p is ToolCallPart => p.type === "toolCall");
@@ -137,6 +181,7 @@ export function buildToolRows(parts: readonly MessagePart[]): ToolRowModel[] {
       running: result === undefined,
       isError: result?.isError === true,
       resultText: result?.content,
+      ...(result?.permissionSource ? permissionProjection(call, result.permissionSource, result.content, result.permissionNoteStart) : {}),
     };
   });
 }
@@ -157,6 +202,8 @@ export interface RunToolRowInput {
    *  复用主时间线 summarize() 产出富工具行（diff/±计数/命令/todo 展开）。 */
   args?: Record<string, unknown>;
   result?: string;
+  permissionSource?: PermissionSource;
+  permissionNoteStart?: number;
   at: number;
 }
 
@@ -166,14 +213,19 @@ export interface RunToolRowInput {
  *  摘要作标题、未配对 = 运行中、result 摘录作展开内容。 */
 export function runToolsToTimelineRows(tools: readonly RunToolRowInput[]): ToolRowModel[] {
   return tools.map((tool, index) => {
+    const call: ToolCallPart = { type: "toolCall", id: `run-tool-${index}`, toolName: tool.name, args: tool.args ?? {} };
+    const projection = tool.done && tool.permissionSource
+      ? permissionProjection(call, tool.permissionSource, tool.result, tool.permissionNoteStart)
+      : {};
     if (tool.args) {
-      const summary = summarize({ type: "toolCall", id: `run-tool-${index}`, toolName: tool.name, args: tool.args });
+      const summary = summarize(call);
       return {
         ...summary,
         title: summary.title || tool.title || "",
         running: !tool.done,
         isError: tool.isError === true,
         ...(tool.result !== undefined ? { resultText: tool.result } : {}),
+        ...projection,
       };
     }
     return {
@@ -184,6 +236,7 @@ export function runToolsToTimelineRows(tools: readonly RunToolRowInput[]): ToolR
       running: !tool.done,
       isError: tool.isError === true,
       ...(tool.result !== undefined ? { resultText: tool.result } : {}),
+      ...projection,
     };
   });
 }

@@ -53,6 +53,46 @@ describe("forwardHarnessEvent", () => {
     });
   });
 
+  it("forwards a sanitized permission receipt when the host opted in", () => {
+    const hooks = captureHooks();
+    const receipts: unknown[] = [];
+    hooks.onPermission = (_sessionId, _messageId, event) => receipts.push(event);
+    const note = "private denial note";
+
+    forwardHarnessEvent(hooks, "s1", "m1", {
+      type: "permission",
+      id: "call-9",
+      toolName: "Read",
+      origin: { kind: "subagent", childId: "child-3", routeId: "route-2" },
+      resolution: {
+        decision: "deny",
+        via: "denyRule",
+        source: "project",
+        reason: `Rule matched.\n\n${note}`,
+      },
+    });
+
+    expect(receipts).toEqual([{
+      type: "permission",
+      id: "call-9",
+      toolName: "Read",
+      origin: { kind: "subagent", childId: "child-3", routeId: "route-2" },
+      resolution: { decision: "deny", via: "denyRule", source: "project" },
+    }]);
+    expect(JSON.stringify(receipts)).not.toContain(note);
+  });
+
+  it("keeps legacy permission events working without an onPermission hook", () => {
+    const hooks = captureHooks();
+    expect(() => forwardHarnessEvent(hooks, "s1", "m1", {
+      type: "permission",
+      id: "legacy-call",
+      toolName: "Read",
+      resolution: { decision: "allow", via: "ask", reason: "legacy" },
+    })).not.toThrow();
+    expect(hooks.parts).toEqual([]);
+  });
+
   it("contextUsage 事件经可选回调透传（未提供回调时静默跳过）", () => {
     const hooks = captureHooks();
     const seen: Array<{ sessionId: string; snapshot: unknown }> = [];

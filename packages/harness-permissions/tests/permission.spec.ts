@@ -259,6 +259,7 @@ describe("PermissionEngine pipeline", () => {
       decision: "deny",
       via: "validateResource",
       reason: "blocked resource",
+      reasonCode: "validateResource",
     });
     expect(entries[0]!.request.resource.scope).toBe("file:///secret");
     expect(entries[0]!.tool).toEqual({ readOnly: false, sideEffect: "unknown" });

@@ -1,9 +1,22 @@
 // 会话聊天流：按激活会话装载消息 + 订阅流式事件进 reducer。
 import { useCallback, useEffect, useReducer, useRef } from "react";
-import type { AttachmentPart, ChatMessage, ChatQuestionResponse, PermissionChoice } from "../../../shared/ipc";
+import type {
+  AttachmentPart,
+  ChatMessage,
+  ChatQuestionResponse,
+  PermissionChoice,
+  PermissionResponseOptions,
+  PermissionResult,
+  InnocenceCodeApi,
+} from "../../../shared/ipc";
 import { attachmentPartsOf } from "../../../shared/ipc";
 import { api, hasBridge } from "../lib/ipc";
 import { initialChatStreamState, reduceChatStream, type ChatStreamState } from "./chatStream";
+import {
+  respondPermissionWithOwner,
+  usePermissionRequestLifecycle,
+  type PermissionRequestLifecycle as PermissionLifecycle,
+} from "./permissionRequestLifecycle";
 
 export interface ChatStreamController extends ChatStreamState {
   send: (text: string, attachments?: AttachmentPart[]) => Promise<void>;
@@ -11,7 +24,13 @@ export interface ChatStreamController extends ChatStreamState {
    *  失败时回读存储恢复截断前的真态。 */
   resend: (messageId: string, text: string) => Promise<void>;
   stop: () => Promise<void>;
-  respondPermission: (requestId: string, choice: PermissionChoice) => Promise<void>;
+  respondPermission: (
+    requestId: string,
+    choice: PermissionChoice,
+    options?: PermissionResponseOptions,
+  ) => Promise<void | PermissionResult>;
+  setPermissionNote: (requestId: string, note: string) => void;
+  setPermissionDenialOpen: (requestId: string, open: boolean) => void;
   /** 询问卡作答：answers 与请求问题对齐；null = 跳过。 */
   respondQuestion: (requestId: string, response: ChatQuestionResponse) => Promise<void>;
 }
@@ -25,20 +44,40 @@ export function useChatStream({
   activeId,
   ensureSessionForSend,
   onError,
+  permissionLifecycle,
 }: {
   activeId: string | null;
   ensureSessionForSend: () => Promise<string>;
+  /** App 级共享所有者；独立调用方使用 hook 内的局部所有者。 */
+  permissionLifecycle?: PermissionLifecycle;
   /** detail 非空时优先直显（主进程结构化拒绝文案），否则按 kind 取 i18n。 */
   onError: (kind: string, detail?: string) => void;
 }): ChatStreamController {
+  const localLifecycle = usePermissionRequestLifecycle();
+  const owner = permissionLifecycle ?? localLifecycle;
   const [state, dispatch] = useReducer(reduceChatStream, initialChatStreamState);
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  // 切会话：重载消息；随后回放该会话仍挂起的问题卡（提问可能跨越会话
-  // 切换——卡片是瞬态推送，回来时从主进程注册表补卡，提问不至于悬死）。
+  const syncPermissions = useCallback((sessionId: string) => {
+    const pendingPermissions = owner.requests(sessionId);
+    dispatch({
+      type: "permission-rehydrate",
+      sessionId,
+      events: [],
+      pendingPermissions,
+      drafts: owner.snapshot(sessionId),
+    });
+  }, [owner]);
+
+  useEffect(() => owner.subscribeRequests((sessionId) => {
+    if (sessionId === activeIdRef.current) syncPermissions(sessionId);
+  }), [owner, syncPermissions]);
+
+  // 切会话：重载消息；随后回放该会话仍挂起的问题卡与权限请求。
+  // 权限补卡失败时保留当前同会话队列，避免瞬时 IPC 失败误清有效请求。
   useEffect(() => {
     if (!hasBridge()) return;
     if (activeId === null) {
@@ -59,7 +98,13 @@ export function useChatStream({
         dispatch({ type: "question", event: events[events.length - 1]! });
       })
       .catch(() => undefined);
-    // 切会话补查最近一次计量快照（推送是瞬态的，回来时向主进程回读）。
+    const bridge = window.innocencecode as Partial<InnocenceCodeApi> | undefined;
+    const loadPermissions = typeof bridge?.chatPendingPermissions === "function"
+      ? () => bridge.chatPendingPermissions!(activeId)
+      : async () => [];
+    void owner.restore(activeId, loadPermissions).then(() => {
+      if (!cancelled) syncPermissions(activeId);
+    });
     void api
       .queryContextUsage(activeId)
       .then((snapshot) => {
@@ -69,7 +114,7 @@ export function useChatStream({
     return () => {
       cancelled = true;
     };
-  }, [activeId]);
+  }, [activeId, owner, syncPermissions]);
 
   // 事件订阅常驻：按事件携带的 sessionId 过滤到当前激活会话。
   useEffect(() => {
@@ -95,18 +140,20 @@ export function useChatStream({
         if (forActive(e.sessionId)) dispatch({ type: "context-usage", snapshot: e.snapshot });
       }),
       api.onChatPermission((e) => {
-        if (forActive(e.sessionId)) dispatch({ type: "permission", event: e });
+        if (!forActive(e.sessionId)) return;
+        owner.upsert(e.sessionId, e);
+        syncPermissions(e.sessionId);
       }),
       api.onChatQuestion((e) => {
         if (forActive(e.sessionId)) dispatch({ type: "question", event: e });
       }),
-      // 非渲染层落定（超时跳过/停止/关机）：按 requestId 精确清卡。
+      // 非渲染层落定（超时跳过/停止/关机）：按 sessionId + requestId 精确清卡。
       api.onChatQuestionSettled((e) => {
         dispatch({ type: "question-settled", requestId: e.requestId });
       }),
     ];
     return () => offs.forEach((off) => off());
-  }, []);
+  }, [owner, syncPermissions]);
 
   const send = useCallback(
     async (text: string, attachments: AttachmentPart[] = []) => {
@@ -179,7 +226,7 @@ export function useChatStream({
         message: {
           id,
           role: "user",
-          parts: [{ type: "text", text: content }, ...attachments],
+          parts: [{ type: "text" as const, text: content }, ...attachments],
           createdAt: Date.now(),
         },
       });
@@ -199,15 +246,46 @@ export function useChatStream({
     [ensureSessionForSend, onError],
   );
 
-  const respondPermission = useCallback(async (requestId: string, choice: PermissionChoice) => {
-    dispatch({ type: "permission-clear" });
-    await api.respondChatPermission(requestId, choice).catch(() => undefined);
-  }, []);
+  const setPermissionNote = useCallback((requestId: string, note: string) => {
+    const sessionId = stateRef.current.pendingPermissions.find((request) => request.requestId === requestId)?.sessionId;
+    if (!sessionId) return;
+    owner.setNote(sessionId, requestId, note);
+    syncPermissions(sessionId);
+  }, [owner, syncPermissions]);
+
+  const setPermissionDenialOpen = useCallback((requestId: string, open: boolean) => {
+    const sessionId = stateRef.current.pendingPermissions.find((request) => request.requestId === requestId)?.sessionId;
+    if (!sessionId) return;
+    owner.setDenialOpen(sessionId, requestId, open);
+    syncPermissions(sessionId);
+  }, [owner, syncPermissions]);
+
+  const respondPermission = useCallback(async (
+    requestId: string,
+    choice: PermissionChoice,
+    options?: PermissionResponseOptions,
+  ): Promise<void | PermissionResult> => {
+    const sessionId = stateRef.current.pendingPermissions.find((request) => request.requestId === requestId)?.sessionId ?? "";
+    return respondPermissionWithOwner(owner, sessionId, requestId, choice, options);
+  }, [owner]);
 
   const respondQuestion = useCallback(async (requestId: string, response: ChatQuestionResponse) => {
-    dispatch({ type: "question-clear" });
-    await api.respondChatQuestion(requestId, response).catch(() => undefined);
+    let failed = false;
+    const result = await api.respondChatQuestion(requestId, response).catch(() => {
+      failed = true;
+      return undefined;
+    });
+    if (!failed && result === undefined) dispatch({ type: "question-settled", requestId });
   }, []);
 
-  return { ...state, send, resend, stop, respondPermission, respondQuestion };
+  return {
+    ...state,
+    send,
+    resend,
+    stop,
+    respondPermission,
+    setPermissionNote,
+    setPermissionDenialOpen,
+    respondQuestion,
+  };
 }

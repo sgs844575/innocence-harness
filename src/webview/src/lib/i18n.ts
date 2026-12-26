@@ -8,9 +8,11 @@ export type Dict = Record<string, string>;
 import { pluginCatalogEn, pluginCatalogZh } from "./pluginCatalogI18n";
 import { builtinPluginEn, builtinPluginZh } from "./builtinPluginI18n";
 import { uiRefreshEn, uiRefreshZh } from "./uiRefreshI18n";
+import { permissionEn, permissionZh } from "./permissionI18n";
 
 export const zhCN: Dict = {
   ...uiRefreshZh,
+  ...permissionZh,
   ...skillsZh,
   ...commandsZh,
   ...hooksZh,
@@ -193,7 +195,6 @@ export const zhCN: Dict = {
   "permission.card.allow": "允许一次",
   "permission.card.allowSession": "会话内允许",
   "permission.card.deny": "拒绝",
-  "permission.card.args": "参数",
   "question.card.title": "Agent 想确认几个问题",
   "question.card.multiHint": "可多选",
   "question.card.submit": "提交",
@@ -616,6 +617,7 @@ export const zhCN: Dict = {
 
 export const enUS: Dict = {
   ...uiRefreshEn,
+  ...permissionEn,
   ...skillsEn,
   ...commandsEn,
   ...hooksEn,
@@ -798,7 +800,6 @@ export const enUS: Dict = {
   "permission.card.allow": "Allow once",
   "permission.card.allowSession": "Allow for session",
   "permission.card.deny": "Deny",
-  "permission.card.args": "Arguments",
   "question.card.title": "The agent has questions for you",
   "question.card.multiHint": "multi-select",
   "question.card.submit": "Submit",

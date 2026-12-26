@@ -479,7 +479,7 @@ describe("runLoop", () => {
 
     expect(result.finalText).toBe("denied");
     expect(executions).toBe(0);
-    expect(history[2]?.parts[0]).toMatchObject({ isError: true, content: expect.stringContaining("权限被拒绝") });
+    expect(history[2]?.parts[0]).toMatchObject({ isError: true, content: expect.stringContaining("Permission denied") });
     expect(JSON.stringify([history, events])).toContain(secret);
   });
 
@@ -616,7 +616,7 @@ describe("runLoop", () => {
     expect(write.calls).toHaveLength(0);
     const tr = history[2].parts[0] as { isError?: boolean; content: string };
     expect(tr.isError).toBe(true);
-    expect(tr.content).toContain("权限被拒绝");
+    expect(tr.content).toContain("Permission denied");
     const permEvent = events.find((e) => e.type === "permission");
     expect(permEvent && permEvent.type === "permission" && permEvent.resolution.via).toBe(
       "planMode",

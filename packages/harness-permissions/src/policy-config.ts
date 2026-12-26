@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { matchGlob } from "./glob";
+import { matchPlainCommandPrefix } from "./command-prefix";
 import type { PermissionDecision, PolicyRule, ToolCallInfo } from "./policy";
+import { globToRegExp } from "./glob";
 
 /**
  * Project-level permission config (`.innocence/config.json`). Rule specs:
@@ -22,6 +23,15 @@ export interface ProjectPermissionConfig {
   deny?: string[];
 }
 
+// 仅已知文件工具按路径 glob 解释；其他带参工具仍可能是命令，不能提前套路径校验。
+const PATH_RULE_TOOLS = new Set(["Read", "Write", "Edit", "read_file", "write_file", "edit_file"]);
+const PATH_ARGUMENT_KEYS = ["path", "file_path", "filePath", "absolute_path"] as const;
+
+function pathRuleRegex(pattern: string): RegExp {
+  const regex = globToRegExp(pattern);
+  return process.platform === "win32" ? new RegExp(regex.source, "i") : regex;
+}
+
 export function parseRuleSpec(spec: string, kind: "allow" | "deny"): PolicyRule {
   const trimmed = spec.trim();
   const paren = trimmed.indexOf("(");
@@ -32,6 +42,7 @@ export function parseRuleSpec(spec: string, kind: "allow" | "deny"): PolicyRule 
   if (paren !== -1 && (param === undefined || !trimmed.endsWith(")"))) {
     throw new Error(`invalid permission rule: ${spec}`);
   }
+  const pathRegex = param !== undefined && PATH_RULE_TOOLS.has(toolName) ? pathRuleRegex(param) : undefined;
 
   return {
     name: `${kind}:${trimmed}`,
@@ -39,22 +50,27 @@ export function parseRuleSpec(spec: string, kind: "allow" | "deny"): PolicyRule 
       if (call.toolName !== toolName) return "skip";
       if (param === undefined) return kind;
 
-      const command = typeof call.args.command === "string" ? call.args.command : undefined;
       const path = pickPath(call.args);
+      if (pathRegex) {
+        return pathRegex.test(path?.replace(/\\/g, "/") ?? "") ? kind : "skip";
+      }
+      const command = typeof call.args.command === "string" ? call.args.command : undefined;
       if (command !== undefined) {
+        if (kind === "allow") return matchPlainCommandPrefix(param, command);
         const patternTokens = param.split(/\s+/).filter(Boolean);
         const cmdTokens = command.trim().split(/\s+/).filter(Boolean);
-        // Pattern tokens are a prefix sequence; extra command tokens allowed.
+        // 拒绝规则保持原有 token 前缀语义与优先级。
         if (patternTokens.length > cmdTokens.length) return "skip";
         for (let i = 0; i < patternTokens.length; i++) {
           const p = patternTokens[i];
           const ok = p === "*" ? true : p === cmdTokens[i];
           if (!ok) return "skip";
         }
-        return kind;
+        return "deny";
       }
       if (path !== undefined) {
-        return matchGlob(param, path.replace(/\\/g, "/")) ? kind : "skip";
+        // 未知工具仍保留旧路径规则语义；仅在实际需要时编译 glob。
+        return pathRuleRegex(param).test(path.replace(/\\/g, "/")) ? kind : "skip";
       }
       return "skip";
     },
@@ -71,7 +87,7 @@ export function rulesFromConfig(config: ProjectPermissionConfig): PolicyRule[] {
 }
 
 function pickPath(args: Record<string, unknown>): string | undefined {
-  for (const key of ["path", "file_path", "filePath", "absolute_path"]) {
+  for (const key of PATH_ARGUMENT_KEYS) {
     const v = args[key];
     if (typeof v === "string") return v;
   }

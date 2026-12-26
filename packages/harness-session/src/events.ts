@@ -2,7 +2,7 @@ import type { TurnCompletion } from "@innocenceharness/harness-providers";
 import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
 import type { MessagePart } from "./types";
 import type { PermissionResolution } from "@innocenceharness/harness-permissions";
-import type { PermissionResource, ToolCallInfo } from "@innocenceharness/harness-permissions";
+import type { PermissionOrigin, PermissionResource, ToolCallInfo } from "@innocenceharness/harness-permissions";
 import type { ToolOutcome } from "@innocenceharness/harness-tools";
 
 export type HarnessEvent =
@@ -22,6 +22,8 @@ export type HarnessEvent =
       id: string;
       toolName: string;
       resolution: PermissionResolution;
+      /** Actual request initiator; absent on legacy events. */
+      origin?: PermissionOrigin;
     }
   | {
       type: "toolResult";

@@ -60,6 +60,7 @@ describe("background jobs glue (S1)", () => {
     expect(createdSessions).toEqual([{ title: "后台：修复构建的类型错误", workspaceRoot: undefined }]);
     expect(sent).toHaveLength(1);
     expect(sent[0]!.sessionId).toBe(started.sessionId);
+    expect(sent[0]).toMatchObject({ origin: { kind: "background", routeId: "main" } });
     expect(sent[0]!.text).toContain("修复构建的类型错误");
     expect(sent[0]!.text).toContain(path.join(scratchRoot, "bg_test"));
     // 暂存目录已建。

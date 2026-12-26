@@ -2,7 +2,7 @@ import { ContextManager } from "@innocenceharness/harness-session";
 import { createExecutionScope, type ExecutionScopeIdentity } from "@innocenceharness/harness-tools";
 import type { HarnessEventListener } from "@innocenceharness/harness-session";
 import { PermissionEngine } from "@innocenceharness/harness-permissions";
-import type { PermissionRequest, PermissionResource } from "@innocenceharness/harness-permissions";
+import type { PermissionOrigin, PermissionRequest, PermissionResource } from "@innocenceharness/harness-permissions";
 import type {
   FinishReason,
   Provider,
@@ -48,6 +48,8 @@ export interface LoopOptions {
    * with the parent's identity plus the spawning invocation's id.
    */
   scope?: ExecutionScopeIdentity;
+  /** Actual request initiator; absent on legacy hosts. */
+  permissionOrigin?: PermissionOrigin;
   /** Optional allow-listed observability port injected by the host. */
   telemetry?: TraceAdapter;
   /**
@@ -563,15 +565,24 @@ export async function runLoop(
           toolName: item.tool.name,
           resource: item.resource!,
           args: structuredClone(item.args),
+          toolCallId: part.id,
+          ...(opts.permissionOrigin ? { origin: opts.permissionOrigin } : {}),
         };
         let resolution;
+        let denialNote: string | undefined;
         try {
-          resolution = await permission.resolve(request, {
+          const detailed = await permission.resolveWithDenialNote(request, {
             readOnly: item.tool.readOnly,
             sideEffect: item.tool.sideEffect,
-          });
+          }, signal);
+          resolution = detailed.resolution;
+          denialNote = detailed.denialNote;
         } catch (error) {
-          failClosed(formatUnknownError(error));
+          if (signal?.aborted || isAbortError(error)) {
+            finish("运行已中止", true, "aborted");
+          } else {
+            failClosed(formatUnknownError(error));
+          }
           continue;
         }
         onEvent({
@@ -579,10 +590,13 @@ export async function runLoop(
           id: part.id,
           toolName: part.toolName,
           resolution,
+          ...(opts.permissionOrigin ? { origin: opts.permissionOrigin } : {}),
         });
 
         if (resolution.decision === "deny") {
-          failClosed(`权限被拒绝：${resolution.reason}`);
+          failClosed(
+            `Permission denied: ${resolution.reasonCode ?? resolution.via}${denialNote !== undefined ? `\n\nUser note:\n${denialNote}` : ""}`,
+          );
           continue;
         }
 

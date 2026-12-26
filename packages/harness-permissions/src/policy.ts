@@ -7,6 +7,21 @@ export type RuleVote = PermissionDecision | "skip";
 
 export type AskResponse = "allow" | "allowSession" | "deny";
 
+/** Optional human decision payload; legacy string answers remain valid. */
+export interface AskDecision {
+  response: AskResponse;
+  /** Private feedback for this denied tool result; never persisted in audit/events. */
+  note?: string;
+}
+
+/** Actual initiator of a permission request, assigned by the runtime. */
+export interface PermissionOrigin {
+  kind: "main" | "subagent" | "teammate" | "background";
+  childId?: string;
+  routeId?: string;
+  taskId?: string;
+}
+
 /**
  * Canonical resource a tool wants to act on. `action`/`kind` are free-form
  * lowercase words (write/path, execute/command, call/mcp, spawn/agent,
@@ -33,6 +48,10 @@ export interface PermissionRequest {
   toolName: string;
   resource: PermissionResource;
   args: Record<string, unknown>;
+  /** Tool-call correlation id supplied by the loop; never a policy input. */
+  toolCallId?: string;
+  /** Present only when the runtime knows the actual initiator. */
+  origin?: PermissionOrigin;
 }
 
 /**
@@ -57,4 +76,6 @@ export interface ToolCallInfo {
 export interface PolicyRule {
   name: string;
   match(call: ToolCallInfo): RuleVote;
+  /** Explicit provenance; absent means unknown and must not be inferred. */
+  source?: "plugin" | "project";
 }

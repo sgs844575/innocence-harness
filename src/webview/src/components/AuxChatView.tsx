@@ -1,8 +1,9 @@
 // dock 辅助对话页：独立 aux 会话的完整聊天面（消息时间线 + 权限卡 + Composer），
 // 复用主聊天的流式 hook 与组件；会话由 dock 标签持有（aux 标记，不进侧边栏）。
 import { useEffect, useRef } from "react";
-import type { HarnessSettings, PermissionChoice } from "../../../shared/ipc";
+import type { HarnessSettings } from "../../../shared/ipc";
 import { useChatStream } from "../state/useChatStream";
+import type { PermissionRequestLifecycle } from "../state/permissionRequestLifecycle";
 import { MessageItem } from "./MessageItem";
 import { PermissionCard } from "./PermissionCard";
 import { Composer } from "./Composer";
@@ -14,15 +15,17 @@ interface Props {
   t: (key: string) => string;
   /** 该标签绑定的 aux 会话 id（创建标签时即建）。 */
   sessionId: string;
+  permissionLifecycle?: PermissionRequestLifecycle;
   settings: HarnessSettings | null;
   onPatchSettings: (patch: Partial<HarnessSettings>) => void;
   onManageModels?: () => void;
   onError: (message: string) => void;
 }
 
-export function AuxChatView({ t, sessionId, settings, onPatchSettings, onManageModels, onError }: Props): React.JSX.Element {
+export function AuxChatView({ t, sessionId, permissionLifecycle, settings, onPatchSettings, onManageModels, onError }: Props): React.JSX.Element {
   const chat = useChatStream({
     activeId: sessionId,
+    permissionLifecycle,
     ensureSessionForSend: () => Promise.resolve(sessionId),
     onError,
   });
@@ -54,13 +57,25 @@ export function AuxChatView({ t, sessionId, settings, onPatchSettings, onManageM
           ))}
         </div>
       </div>
-      {chat.permission && (
-        <div className="shrink-0 px-3 pb-2">
-          <PermissionCard
-            t={t}
-            request={chat.permission}
-            onRespond={(requestId: string, choice: PermissionChoice) => void chat.respondPermission(requestId, choice)}
-          />
+      {chat.pendingPermissions.length > 0 && (
+        <div
+          data-testid="aux-chat-approval-dock"
+          className="scrollbar-thin min-h-0 shrink space-y-2 overflow-y-auto px-3 pb-2"
+        >
+          {chat.pendingPermissions.map((request) => (
+            <PermissionCard
+              key={request.requestId}
+              t={t}
+              request={request}
+              onRespond={(requestId, choice, options) => chat.respondPermission(requestId, choice, options)}
+              note={chat.permissionNotes[request.requestId]}
+              onNoteChange={(note) => chat.setPermissionNote(request.requestId, note)}
+              {...(Object.hasOwn(chat.permissionDenialOpen, request.requestId)
+                ? { denialOpen: chat.permissionDenialOpen[request.requestId] === true }
+                : {})}
+              onDenialOpenChange={(open) => chat.setPermissionDenialOpen(request.requestId, open)}
+            />
+          ))}
         </div>
       )}
       <div className="shrink-0 px-3 pb-3">

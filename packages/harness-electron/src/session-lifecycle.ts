@@ -1,6 +1,7 @@
 import { textMessage, type Message } from "@innocenceharness/harness-session";
 import type { RunLoopFunction } from "@innocenceharness/harness-agent-loop";
 import type { ExecutionScopeIdentity } from "@innocenceharness/harness-tools";
+import type { PermissionOrigin } from "@innocenceharness/harness-permissions";
 import type { SessionKernel } from "./session-kernel";
 
 /** Converts run input into a canonical user message or throws. */
@@ -19,9 +20,14 @@ export async function executeSessionRun(
   canonical: Message,
   runScope: ExecutionScopeIdentity,
   abort: AbortController,
+  permissionOrigin?: PermissionOrigin,
 ) {
   const processed = await kernel.services.session.processUserInput(canonical, abort.signal);
-  return loop(processed, { signal: abort.signal, scope: runScope });
+  return loop(processed, {
+    signal: abort.signal,
+    scope: runScope,
+    ...(permissionOrigin ? { permissionOrigin } : {}),
+  });
 }
 
 /** Waits for an active run, unwinds the kernel, and preserves dispose errors. */

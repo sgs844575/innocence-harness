@@ -71,6 +71,107 @@ describe("runtime completion bridge", () => {
     await expect(second).resolves.toBe("deny");
   });
 
+  it("settles only the cancelled child and removes the listener on ordinary settlement", async () => {
+    const pending: PendingPermissionRegistry = new Map();
+    const hooks = createRuntimeHooks(pending);
+    const first = new AbortController();
+    const second = new AbortController();
+    const cleanup = vi.spyOn(second.signal, "removeEventListener");
+    const ask = (requestId: string, signal: AbortSignal) => hooks.askPermission("parent", "turn", {
+      requestId, signal, origin: { kind: "subagent", childId: requestId },
+      call: { toolName: "Read", args: { path: "guide.md" }, resource: { kind: "path", action: "read", scope: "guide.md" } },
+    });
+    const a = ask("child-a", first.signal);
+    const b = ask("child-b", second.signal);
+    first.abort();
+    expect([...pending.keys()]).toEqual(["child-b"]);
+    await expect(a).resolves.toBe("deny");
+    expect(pending.get("child-b")?.event).not.toHaveProperty("signal");
+    pending.get("child-b")!.finish("allow");
+    expect(cleanup).toHaveBeenCalledWith("abort", expect.any(Function));
+    second.abort();
+    await expect(b).resolves.toBe("allow");
+    expect(pending.size).toBe(0);
+    const calls = state.send.mock.calls.length;
+    const expired = ask("child-expired", first.signal);
+    expect(pending.size).toBe(0);
+    expect(state.send.mock.calls).toHaveLength(calls);
+    await expect(expired).resolves.toBe("deny");
+  });
+
+  it("binds an ask to the exact origin and settles it only once", async () => {
+    const pending: PendingPermissionRegistry = new Map();
+    const hooks = createRuntimeHooks(pending);
+    const origin = { kind: "subagent" as const, childId: "child", routeId: "review", taskId: "task" };
+    const call = { toolName: "Read", args: { path: "guide.md" }, resource: { kind: "path", action: "read", scope: "guide.md" }, origin };
+    const decision = hooks.askPermission("parent", "turn", { requestId: "nested", call, origin });
+    const request = pending.get("nested")!;
+    expect(state.send).toHaveBeenCalledWith(IPC.chatPermission, expect.objectContaining({ origin, requestId: "nested" }));
+    const note = "  只检查文档。\n不要写入。  ";
+    request.finish("deny", note);
+    request.finish("allow");
+    await expect(decision).resolves.toEqual({ response: "deny", note });
+    expect(state.send.mock.calls.filter(([channel, payload]) => channel === IPC.chatPermissionSettled && payload.requestId === "nested"))
+      .toEqual([[IPC.chatPermissionSettled, { sessionId: "parent", requestId: "nested" }]]);
+    expect(pending.size).toBe(0);
+  });
+
+  it("points only to the original denial note in the matching result without copying it", async () => {
+    const pending: PendingPermissionRegistry = new Map();
+    const hooks = createRuntimeHooks(pending);
+    const note = "  核对范围。\n\nUser note:\n下一行  ";
+    const ask = async (id: string) => {
+      const decision = hooks.askPermission("s", "assistant", {
+        requestId: id,
+        call: { toolCallId: id, toolName: "Read", args: { path: "guide.md" }, resource: { kind: "path", action: "read", scope: "guide.md" } },
+      });
+      pending.get(id)!.finish("deny", note, "deniedNote");
+      await decision;
+    };
+    const result = (id: string, content: string) => {
+      hooks.onTool("s", "assistant", { type: "toolResult", toolCallId: id, content, isError: true, durationMs: 1 });
+      return state.send.mock.calls.at(-1)?.[1].part;
+    };
+    const prefix = "Permission denied: ask\n\nUser note:\n";
+    await ask("exact");
+    await ask("aborted");
+    expect(result("unrelated", prefix + note)).not.toHaveProperty("permissionNoteStart");
+    expect(result("aborted", "aborted")).not.toHaveProperty("permissionNoteStart");
+    const part = result("exact", prefix + note);
+    expect(part).toMatchObject({ permissionSource: "deniedNote", permissionNoteStart: prefix.length });
+    expect(JSON.stringify(part).split("核对范围")).toHaveLength(2);
+    expect(result("exact", prefix + note)).not.toHaveProperty("permissionNoteStart");
+    state.messages.get("assistant")!.parts = [];
+  });
+
+  it("correlates only explicit project and session receipts with their own tool result", () => {
+    const hooks = createRuntimeHooks(new Map());
+    const receipt = (source: "project" | "plugin" | "session", id: string) => hooks.onPermission!("s", "assistant", {
+      type: "permission", id, toolName: "Read", resolution: { decision: "allow", source, via: source === "session" ? "sessionGrant" : "allowRule" },
+    });
+    const result = (id: string) => {
+      hooks.onTool("s", "assistant", { type: "toolResult", toolCallId: id, content: "ok", isError: false, durationMs: 1 });
+      return state.send.mock.calls.at(-1)?.[1].part;
+    };
+    receipt("project", "p");
+    receipt("plugin", "other");
+    receipt("session", "s");
+    expect(result("other")).not.toHaveProperty("permissionSource");
+    expect(result("s")).toMatchObject({ permissionSource: "sessionGrant" });
+    expect(result("p")).toMatchObject({ permissionSource: "projectAllow" });
+    expect(result("p")).not.toHaveProperty("permissionSource");
+    receipt("project", "same-id");
+    hooks.onPermission!("s", "assistant", {
+      type: "permission", id: "same-id", toolName: "Read", origin: { kind: "subagent", childId: "other" },
+      resolution: { decision: "deny", via: "denyRule", source: "project" },
+    });
+    expect(result("same-id")).toMatchObject({ permissionSource: "projectAllow" });
+    receipt("project", "stale");
+    hooks.onCompleted("s", "assistant", { finishReason: "stop", aborted: false });
+    expect(result("stale")).not.toHaveProperty("permissionSource");
+    state.messages.get("assistant")!.parts = [];
+  });
+
   it("persists and emits the terminal completion supplied by a fatal model turn", () => {
     const completion: ChatCompletionMetadata = {
       providerId: "provider-safe",

@@ -12,22 +12,50 @@ import {
   type ToolResultPart,
 } from "../../../shared/ipc";
 
-export interface ChatStreamState {
+interface PermissionDrafts {
+  permissionNotes: Record<string, string>;
+  permissionDenialOpen: Record<string, boolean>;
+}
+
+export interface ChatStreamState extends PermissionDrafts {
   messages: ChatMessage[];
   streaming: boolean;
+  /** 待处理请求是唯一事实来源；当前卡始终取队列首项。 */
+  pendingPermissions: ChatPermissionEvent[];
   permission: ChatPermissionEvent | null;
   question: ChatQuestionEvent | null;
   /** 最近一次上下文计量快照（chat:context 推送/切会话查询）。 */
   contextUsage: ChatContextUsageSnapshot | null;
 }
 
-export const initialChatStreamState: ChatStreamState = {
+function streamState(state: Omit<ChatStreamState, "permission">): ChatStreamState {
+  return {
+    ...state,
+    get permission() {
+      return this.pendingPermissions[0] ?? null;
+    },
+  };
+}
+
+function emptyPermissions() {
+  return { pendingPermissions: [], permissionNotes: {}, permissionDenialOpen: {} };
+}
+
+function keepDraftsForRequests(state: ChatStreamState, requests: ChatPermissionEvent[]): PermissionDrafts {
+  const ids = new Set(requests.map((request) => request.requestId));
+  return {
+    permissionNotes: Object.fromEntries(Object.entries(state.permissionNotes).filter(([id]) => ids.has(id))),
+    permissionDenialOpen: Object.fromEntries(Object.entries(state.permissionDenialOpen).filter(([id]) => ids.has(id))),
+  };
+}
+
+export const initialChatStreamState: ChatStreamState = streamState({
   messages: [],
   streaming: false,
-  permission: null,
+  ...emptyPermissions(),
   question: null,
   contextUsage: null,
-};
+});
 
 export type ChatStreamAction =
   | { type: "load"; messages: ChatMessage[] }
@@ -43,6 +71,10 @@ export type ChatStreamAction =
   | { type: "error"; messageId: string; error: string }
   | { type: "permission"; event: ChatPermissionEvent }
   | { type: "permission-clear" }
+  | { type: "permission-rehydrate"; sessionId: string; events: ChatPermissionEvent[]; retain?: ChatPermissionEvent[]; pendingPermissions?: ChatPermissionEvent[]; drafts?: Partial<PermissionDrafts> }
+  | { type: "permission-settled"; sessionId: string; requestId: string }
+  | { type: "permission-note"; requestId: string; note: string }
+  | { type: "permission-denial-open"; requestId: string; open: boolean }
   | { type: "question"; event: ChatQuestionEvent }
   | { type: "question-clear" }
   /** 询问卡落定通知：仅当匹配当前卡（迟到/他卡的落定不误清）。 */
@@ -77,32 +109,78 @@ function appendThinking(parts: ChatMessage["parts"], delta: string): ChatMessage
   return [...parts, { type: "thinking", text: delta }];
 }
 
+function reducePermission(state: ChatStreamState, action: ChatStreamAction): ChatStreamState {
+  switch (action.type) {
+    case "permission": {
+      if (state.pendingPermissions.some((request) => request.requestId === action.event.requestId)) return state;
+      return streamState({ ...state, pendingPermissions: [...state.pendingPermissions, action.event] });
+    }
+    case "permission-clear":
+      return streamState({ ...state, ...emptyPermissions() });
+    case "permission-rehydrate": {
+      const seen = new Set<string>();
+      const events = [...(action.pendingPermissions ?? []), ...(action.retain ?? []), ...action.events].filter((event) => {
+        if (event.sessionId !== action.sessionId || seen.has(event.requestId)) return false;
+        seen.add(event.requestId);
+        return true;
+      });
+      const drafts = keepDraftsForRequests(state, events);
+      const permissionNotes = Object.fromEntries(Object.entries({
+        ...drafts.permissionNotes,
+        ...action.drafts?.permissionNotes,
+      }).filter(([id]) => seen.has(id)));
+      const permissionDenialOpen = Object.fromEntries(Object.entries({
+        ...drafts.permissionDenialOpen,
+        ...action.drafts?.permissionDenialOpen,
+      }).filter(([id]) => seen.has(id)));
+      return streamState({ ...state, pendingPermissions: events, permissionNotes, permissionDenialOpen });
+    }
+    case "permission-settled": {
+      if (!state.pendingPermissions.some((request) => request.sessionId === action.sessionId && request.requestId === action.requestId)) return state;
+      const pendingPermissions = state.pendingPermissions.filter(
+        (request) => request.sessionId !== action.sessionId || request.requestId !== action.requestId,
+      );
+      return streamState({ ...state, pendingPermissions, ...keepDraftsForRequests(state, pendingPermissions) });
+    }
+    case "permission-note":
+      return state.pendingPermissions.some((request) => request.requestId === action.requestId)
+        ? streamState({ ...state, permissionNotes: { ...state.permissionNotes, [action.requestId]: action.note } })
+        : state;
+    case "permission-denial-open":
+      return state.pendingPermissions.some((request) => request.requestId === action.requestId)
+        ? streamState({ ...state, permissionDenialOpen: { ...state.permissionDenialOpen, [action.requestId]: action.open } })
+        : state;
+    default:
+      return state;
+  }
+}
+
 export function reduceChatStream(state: ChatStreamState, action: ChatStreamAction): ChatStreamState {
   switch (action.type) {
     case "load":
-      return { ...state, messages: action.messages, streaming: false, permission: null, question: null };
+      return streamState({ ...state, messages: action.messages, streaming: false, ...emptyPermissions(), question: null });
     case "reset":
       return initialChatStreamState;
     case "send-local":
-      return { ...state, messages: [...state.messages, action.message], streaming: true };
+      return streamState({ ...state, messages: [...state.messages, action.message], streaming: true });
     case "send-failed":
-      return {
+      return streamState({
         ...state,
         streaming: false,
-        permission: null,
+        ...emptyPermissions(),
         question: null,
         messages: state.messages.filter((m) => m.id !== action.messageId),
-      };
+      });
     case "resend-local": {
       // 编辑重发的乐观截断：被编辑消息（含）之后的全部换成新用户消息；
       // 主进程失败时 useChatStream 会从存储重载恢复真态。
       const index = state.messages.findIndex((m) => m.id === action.messageId);
       const kept = index < 0 ? state.messages : state.messages.slice(0, index);
-      return { ...state, messages: [...kept, action.message], streaming: true };
+      return streamState({ ...state, messages: [...kept, action.message], streaming: true });
     }
     case "delta": {
       const messages = withAssistant(state, action.messageId, action.at);
-      return {
+      return streamState({
         ...state,
         streaming: true,
         messages: patchMessage(messages, action.messageId, (m) => ({
@@ -110,11 +188,11 @@ export function reduceChatStream(state: ChatStreamState, action: ChatStreamActio
           streaming: true,
           parts: appendText(m.parts, action.delta),
         })),
-      };
+      });
     }
     case "thinking": {
       const messages = withAssistant(state, action.messageId, action.at);
-      return {
+      return streamState({
         ...state,
         streaming: true,
         messages: patchMessage(messages, action.messageId, (m) => ({
@@ -122,11 +200,11 @@ export function reduceChatStream(state: ChatStreamState, action: ChatStreamActio
           streaming: true,
           parts: appendThinking(m.parts, action.delta),
         })),
-      };
+      });
     }
     case "tool": {
       const messages = withAssistant(state, action.messageId, action.at);
-      return {
+      return streamState({
         ...state,
         streaming: true,
         messages: patchMessage(messages, action.messageId, (m) => ({
@@ -134,48 +212,51 @@ export function reduceChatStream(state: ChatStreamState, action: ChatStreamActio
           streaming: true,
           parts: [...m.parts, action.part],
         })),
-      };
+      });
     }
     case "done":
-      return {
+      return streamState({
         ...state,
         streaming: false,
         // 回合结束兜底清卡：停止路径下权限/询问卡可能未经渲染层落定
         //（停止先于 done 在主进程取消挂起项，这里保证 UI 不残留死卡）。
-        permission: null,
+        ...emptyPermissions(),
         question: null,
         messages: patchMessage(state.messages, action.messageId, (m) => ({
           ...m,
           streaming: false,
           ...(action.completion ? { completion: action.completion } : {}),
         })),
-      };
+      });
     case "error":
-      return {
+      return streamState({
         ...state,
         streaming: false,
-        permission: null,
+        ...emptyPermissions(),
         question: null,
         messages: patchMessage(state.messages, action.messageId, (m) => ({
           ...m,
           streaming: false,
           parts: appendText(m.parts, `\n\n⚠ ${action.error}`),
         })),
-      };
+      });
     case "permission":
-      return { ...state, permission: action.event };
     case "permission-clear":
-      return { ...state, permission: null };
+    case "permission-rehydrate":
+    case "permission-settled":
+    case "permission-note":
+    case "permission-denial-open":
+      return reducePermission(state, action);
     case "question":
-      return { ...state, question: action.event };
+      return streamState({ ...state, question: action.event });
     case "question-clear":
-      return { ...state, question: null };
+      return streamState({ ...state, question: null });
     case "question-settled":
       return state.question?.requestId === action.requestId
-        ? { ...state, question: null }
+        ? streamState({ ...state, question: null })
         : state;
     case "context-usage":
-      return { ...state, contextUsage: action.snapshot };
+      return streamState({ ...state, contextUsage: action.snapshot });
     default:
       return state;
   }

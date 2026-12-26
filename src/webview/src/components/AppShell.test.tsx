@@ -53,6 +53,35 @@ describe("AppShell", () => {
     expect(main.className).toContain("[@media(max-width:760px)]:shadow-none");
   });
 
+  it.each([480, 760])("%ipx 可临时展开侧栏访问权限设置，关闭后恢复开关焦点和宽屏偏好", (width) => {
+    setViewportWidth(1084);
+    renderShell({ sidebar: (dismiss) => <button onClick={dismiss}>权限与安全</button> });
+    const toggle = screen.getByRole("button", { name: "toggle-sidebar" });
+    const entry = screen.getByText("权限与安全");
+    const column = entry.parentElement!.parentElement!;
+    expect(column).not.toHaveAttribute("inert");
+    setViewportWidth(width);
+    expect(column).toHaveAttribute("inert");
+    toggle.focus();
+    fireEvent.click(toggle);
+    expect(column).not.toHaveAttribute("inert");
+    expect(column.className).toContain("absolute");
+    expect(column.className).not.toContain("w-0");
+    entry.focus();
+    fireEvent.keyDown(entry, { key: "Escape" });
+    expect(column).toHaveAttribute("inert");
+    expect(toggle).toHaveFocus();
+    fireEvent.click(toggle);
+    fireEvent.click(entry);
+    expect(column).toHaveAttribute("inert");
+    fireEvent.click(toggle);
+    setViewportWidth(761);
+    expect(column.className).not.toContain("absolute");
+    expect(column).not.toHaveAttribute("inert");
+    setViewportWidth(width);
+    expect(column).toHaveAttribute("inert");
+  });
+
   it("折叠后主区去描边、阴影与圆角，侧栏宽度归零", () => {
     renderShell();
     fireEvent.click(screen.getByRole("button", { name: "toggle-sidebar" }));

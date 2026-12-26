@@ -2,7 +2,14 @@
 // surfaces of the harness runtime (split from runtime.ts by responsibility —
 // see route-cache.ts for the cache mechanics, turn-persistence.ts and
 // runtime-events.ts for the remaining collaborators).
-import type { PermissionClassifier, PermissionRequest } from "@innocenceharness/harness-permissions";
+import type {
+  AskDecision,
+  AskResponse,
+  PermissionClassifier,
+  PermissionOrigin,
+  PermissionRequest,
+  PermissionResolution,
+} from "@innocenceharness/harness-permissions";
 import type { Message, ToolCallPart, ToolResultPart } from "@innocenceharness/harness-session";
 import type { AttachmentResolver, TraceAdapter } from "@innocenceharness/harness-ai-runtime";
 import type { Provider, TurnCompletion } from "@innocenceharness/harness-providers";
@@ -20,7 +27,11 @@ import type { HarnessSettings, InteractionMode } from "./settings";
 /** Route id plain chat turns run on; the transcript codec maps v2 rows here. */
 export const DEFAULT_ROUTE_ID = "main";
 
-export type AskResponse = "allow" | "allowSession" | "deny";
+export type {
+  AskDecision,
+  AskResponse,
+  PermissionOrigin,
+} from "@innocenceharness/harness-permissions";
 
 /**
  * What a send() call did with the request, reported through
@@ -40,6 +51,21 @@ export interface PermissionAsk {
   requestId: string;
   /** The complete persisted permission request. */
   call: PermissionRequest;
+  /** Effective workspace root of the route or child that issued the call. */
+  workspaceRoot?: string;
+  /** Actual initiator; mirrors call.origin when the runtime knows it. */
+  origin?: PermissionOrigin;
+  /** Live cancellation signal; never serialized into events or audit records. */
+  signal?: AbortSignal;
+}
+
+/** Receipt correlated to the toolCall event by id; never carries private notes. */
+export interface RuntimePermissionEvent {
+  type: "permission";
+  id: string;
+  toolName: string;
+  origin?: PermissionOrigin;
+  resolution: Pick<PermissionResolution, "via" | "decision" | "source">;
 }
 
 /** Structured tool event forwarded to the host (call and result arrive
@@ -62,7 +88,9 @@ export interface RuntimeHooks {
   /** 主路由上下文计量快照（已富化：会话级缓存累计 + contextWindow）。 */
   onContextUsage?(sessionId: string, snapshot: ContextUsageSnapshot): void;
   /** Ask the user about a tool call; resolves with their choice. */
-  askPermission(sessionId: string, messageId: string, ask: PermissionAsk): Promise<AskResponse>;
+  askPermission(sessionId: string, messageId: string, ask: PermissionAsk): Promise<AskResponse | AskDecision>;
+  /** Permission receipt for one tool call; excludes reason text and private notes. */
+  onPermission?(sessionId: string, messageId: string, event: RuntimePermissionEvent): void;
   log(level: "info" | "warn" | "error", msg: string, data?: unknown): void;
 }
 
@@ -133,6 +161,8 @@ export interface RuntimeSendRequest {
    * second concurrent run regardless of mode.
    */
   interactionMode?: InteractionMode;
+  /** Actual initiator; omitted means a normal main-route turn. */
+  origin?: PermissionOrigin;
   /**
    * Synchronous disposition notice (see RuntimeSendDisposition): fired before
    * send() first yields for the initial decision, and once more with "queued"
@@ -149,6 +179,15 @@ export interface RouteWorkspaceContext {
   /** Task identity when the route belongs to a task; undefined for plain chat. */
   taskId?: string;
   messageId: string;
+}
+
+/** Host facts that may identify an initiator absent from RuntimeSendRequest. */
+export interface PermissionOriginContext {
+  sessionId: string;
+  routeId: string;
+  taskId?: string;
+  messageId: string;
+  workspaceRoot: string;
 }
 
 export interface RuntimeForkRouteInput {
@@ -198,6 +237,14 @@ export interface RuntimeOptions {
    * 非工作树会话。
    */
   isolatedWorktreeFor?(context: RouteWorkspaceContext): boolean | Promise<boolean>;
+  /**
+   * Fallback initiator for a send without an explicit origin. The default is
+   * the main route with the actual route/task identity; hosts may identify
+   * background or teammate turns from facts not present on RuntimeSendRequest.
+   */
+  permissionOriginFor?(
+    context: PermissionOriginContext,
+  ): PermissionOrigin | undefined | Promise<PermissionOrigin | undefined>;
   /**
    * Host port that detects project traits for the session's effective
    * workspace root (package manager, language, framework...): the result feeds

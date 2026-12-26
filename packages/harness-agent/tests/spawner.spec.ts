@@ -479,6 +479,21 @@ describe("spawner child plugin set construction", () => {
     expect(children[0]!.materials.permission).toBe(permission);
   });
 
+  it("passes the exact child identity to the session factory", async () => {
+    const lifecycle: SubagentLifecycleEvent[] = [];
+    const { factory, children, gates } = makeFactory();
+    const ctx = await withSpawner({
+      sessionFactory: factory,
+      lifecycle: { emit: (event) => lifecycle.push(event) },
+    });
+
+    await runOne(ctx, gates, { ...baseInput, sessionId: "parent-identity" });
+
+    expect(children[0]!.materials.childId).toBe(lifecycle[0]!.childId);
+    expect(children[0]!.materials.childId).toMatch(/^child_/);
+    expect(children[0]!.materials.childId).toBe(ctx.spawner.runs()[0]!.runId);
+  });
+
   it("passes the spawn system prompt to the child materials", async () => {
     const { factory, children, gates } = makeFactory();
     const ctx = await withSpawner({ sessionFactory: factory });

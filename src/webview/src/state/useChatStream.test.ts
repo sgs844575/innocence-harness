@@ -1,0 +1,426 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  AttachmentPart,
+  ChatMessage,
+  ChatPermissionEvent,
+  InnocenceCodeApi,
+  PermissionResult,
+} from "../../../shared/ipc";
+import { useChatStream } from "./useChatStream";
+import { PermissionRequestLifecycle } from "./permissionRequestLifecycle";
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (reason: unknown) => void } {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function permission(requestId: string, sessionId = "s1"): ChatPermissionEvent {
+  return {
+    sessionId,
+    messageId: `m-${requestId}`,
+    requestId,
+    toolName: "Read",
+    args: { path: "docs/guide.md" },
+    resource: { kind: "path", action: "read", scope: "docs/guide.md" },
+  };
+}
+
+const bridge = {
+  listMessages: vi.fn(),
+  listPendingQuestions: vi.fn(),
+  queryContextUsage: vi.fn(),
+  chatPendingPermissions: vi.fn(),
+  sendMessage: vi.fn(),
+  resendMessage: vi.fn(),
+  stopMessage: vi.fn(),
+  respondChatPermission: vi.fn(),
+  respondChatQuestion: vi.fn(),
+  onChatDelta: vi.fn(),
+  onChatThinking: vi.fn(),
+  onChatTool: vi.fn(),
+  onChatDone: vi.fn(),
+  onChatError: vi.fn(),
+  onChatContextUsage: vi.fn(),
+  onChatPermission: vi.fn(),
+  onChatQuestion: vi.fn(),
+  onChatQuestionSettled: vi.fn(),
+  onChatPermissionSettled: vi.fn(),
+};
+const subscribers = new Map<string, (event: ChatPermissionEvent) => void>();
+function installBridge(): void {
+  window.innocencecode = bridge as unknown as InnocenceCodeApi;
+}
+
+function emitPermission(event: ChatPermissionEvent): void {
+  act(() => subscribers.forEach((notify) => notify(event)));
+}
+
+const localOwners: PermissionRequestLifecycle[] = [];
+function ownerForTest(): PermissionRequestLifecycle {
+  const owner = new PermissionRequestLifecycle();
+  localOwners.push(owner);
+  return owner;
+}
+
+function mount(activeId: string | null = "s1", permissionLifecycle?: PermissionRequestLifecycle) {
+  const ensureSessionForSend = vi.fn(async () => activeId ?? "created");
+  const onError = vi.fn();
+  const rendered = renderHook(
+    ({ id }) => useChatStream({ activeId: id, permissionLifecycle, ensureSessionForSend, onError }),
+    { initialProps: { id: activeId } },
+  );
+  return { ...rendered, ensureSessionForSend, onError };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  subscribers.clear();
+  bridge.listMessages.mockResolvedValue([]);
+  bridge.listPendingQuestions.mockResolvedValue([]);
+  bridge.queryContextUsage.mockResolvedValue(null);
+  bridge.chatPendingPermissions.mockResolvedValue([]);
+  bridge.onChatDelta.mockReturnValue(() => {});
+  bridge.onChatThinking.mockReturnValue(() => {});
+  bridge.onChatTool.mockReturnValue(() => {});
+  bridge.onChatDone.mockReturnValue(() => {});
+  bridge.onChatError.mockReturnValue(() => {});
+  bridge.onChatContextUsage.mockReturnValue(() => {});
+  bridge.onChatQuestion.mockReturnValue(() => {});
+  bridge.onChatQuestionSettled.mockReturnValue(() => {});
+  bridge.onChatPermission.mockImplementation((notify: (event: ChatPermissionEvent) => void) => {
+    subscribers.set("main", notify);
+    return () => subscribers.delete("main");
+  });
+  installBridge();
+});
+
+afterEach(() => {
+  cleanup();
+  delete (window as { innocencecode?: unknown }).innocencecode;
+  bridge.chatPendingPermissions = vi.fn();
+  bridge.onChatPermissionSettled = vi.fn();
+  localOwners.splice(0).forEach((owner) => owner.dispose());
+});
+
+describe("useChatStream 权限请求", () => {
+  it("切会话回来只恢复仍有效的同一请求，并保留它的附注和拒绝编辑状态", async () => {
+    const first = permission("r1");
+    const second = permission("r2");
+    bridge.chatPendingPermissions.mockImplementation(async (sessionId: string) => {
+      if (sessionId === "s2") return [];
+      return [first];
+    });
+    const owner = ownerForTest();
+    const { result, rerender } = mount("s1", owner);
+    await waitFor(() => expect(result.current.pendingPermissions.map((request) => request.requestId)).toEqual(["r1"]));
+    emitPermission(second);
+    expect(result.current.pendingPermissions).toHaveLength(2);
+    act(() => {
+      result.current.setPermissionNote("r1", "第一份草稿");
+      result.current.setPermissionNote("r2", "已失效的草稿");
+      result.current.setPermissionDenialOpen("r1", true);
+    });
+    rerender({ id: "s2" });
+    await waitFor(() => expect(result.current.pendingPermissions).toEqual([]));
+    act(() => owner.settle("s1", "r2"));
+    rerender({ id: "s1" });
+    await waitFor(() => expect(result.current.pendingPermissions).toEqual([first]));
+    expect(result.current.permissionNotes).toEqual({ r1: "第一份草稿" });
+    expect(result.current.permissionDenialOpen).toEqual({ r1: true });
+  });
+
+  it("补卡在途时到达的新请求不被旧快照覆盖", async () => {
+    const snapshot = deferred<ChatPermissionEvent[]>();
+    bridge.chatPendingPermissions.mockReturnValue(snapshot.promise);
+    const { result } = mount();
+    await waitFor(() => expect(bridge.chatPendingPermissions).toHaveBeenCalledWith("s1"));
+    emitPermission(permission("live-during-load"));
+    await act(async () => snapshot.resolve([]));
+    expect(result.current.pendingPermissions.map((request) => request.requestId)).toEqual(["live-during-load"]);
+  });
+
+  it("补卡在途时已落定的请求不会被迟到快照复活", async () => {
+    const snapshot = deferred<ChatPermissionEvent[]>();
+    bridge.chatPendingPermissions.mockReturnValue(snapshot.promise);
+    const owner = ownerForTest();
+    const { result } = mount("s1", owner);
+    await waitFor(() => expect(bridge.chatPendingPermissions).toHaveBeenCalledWith("s1"));
+    emitPermission(permission("settled-during-load"));
+    act(() => owner.settle("s1", "settled-during-load"));
+    await act(async () => snapshot.resolve([permission("settled-during-load")]));
+    expect(result.current.pendingPermissions).toEqual([]);
+    expect(result.current.permission).toBeNull();
+  });
+
+  it("有效请求为空时清除残留，不保留旧会话的待处理卡", async () => {
+    bridge.chatPendingPermissions.mockResolvedValueOnce([permission("r1")]).mockResolvedValueOnce([]);
+    const { result, rerender } = mount();
+    await waitFor(() => expect(result.current.pendingPermissions).toHaveLength(1));
+    rerender({ id: "s2" });
+    await waitFor(() => expect(result.current.pendingPermissions).toEqual([]));
+    expect(result.current.permission).toBeNull();
+  });
+
+  it("落定广播按会话和 requestId 清除，不误清另一个请求", async () => {
+    bridge.chatPendingPermissions.mockResolvedValue([permission("r1"), permission("r2")]);
+    const owner = ownerForTest();
+    const { result } = mount("s1", owner);
+    await waitFor(() => expect(result.current.pendingPermissions).toHaveLength(2));
+    act(() => owner.settle("other", "r1"));
+    expect(result.current.pendingPermissions).toHaveLength(2);
+    act(() => owner.settle("s1", "r2"));
+    expect(result.current.pendingPermissions.map((request) => request.requestId)).toEqual(["r1"]);
+    expect(result.current.permission?.requestId).toBe("r1");
+  });
+
+  it("保存失败返回 ok:false 时保留请求与附注，重试成功才移除", async () => {
+    const request = permission("r1");
+    bridge.chatPendingPermissions.mockResolvedValue([request]);
+    bridge.respondChatPermission
+      .mockResolvedValueOnce({ ok: false, reasonCode: "writeFailed" } satisfies PermissionResult)
+      .mockResolvedValueOnce({ ok: true } satisfies PermissionResult);
+    const { result } = mount();
+    await waitFor(() => expect(result.current.permission?.requestId).toBe("r1"));
+    act(() => result.current.setPermissionNote("r1", "  原始附注\n第二行  "));
+    const options = { note: "  原始附注\n第二行  ", save: { token: "preview-token" } };
+    let failure: PermissionResult | void = undefined;
+    await act(async () => { failure = await result.current.respondPermission("r1", "deny", options); });
+    expect(failure).toEqual({ ok: false, reasonCode: "writeFailed" });
+    expect(result.current.pendingPermissions.map((entry) => entry.requestId)).toEqual(["r1"]);
+    expect(result.current.permissionNotes.r1).toBe(options.note);
+    expect(bridge.respondChatPermission).toHaveBeenNthCalledWith(1, "r1", "deny", options);
+    let success: PermissionResult | void = undefined;
+    await act(async () => { success = await result.current.respondPermission("r1", "deny", options); });
+    expect(success).toEqual({ ok: true });
+    expect(result.current.pendingPermissions).toEqual([]);
+    expect(result.current.permission).toBeNull();
+    expect(result.current.permissionNotes).toEqual({});
+  });
+
+  it("应答抛错不吞掉待处理请求，旧式 void 成功仍可清除", async () => {
+    bridge.chatPendingPermissions.mockResolvedValue([permission("r1"), permission("r2")]);
+    bridge.respondChatPermission.mockRejectedValueOnce(new Error("ipc down")).mockResolvedValueOnce(undefined);
+    const { result } = mount();
+    await waitFor(() => expect(result.current.pendingPermissions).toHaveLength(2));
+    await act(async () => { await result.current.respondPermission("r1", "allow"); });
+    expect(result.current.pendingPermissions.map((request) => request.requestId)).toEqual(["r1", "r2"]);
+    await act(async () => { await result.current.respondPermission("r1", "allow"); });
+    expect(bridge.respondChatPermission).toHaveBeenNthCalledWith(1, "r1", "allow", undefined);
+    expect(result.current.pendingPermissions.map((request) => request.requestId)).toEqual(["r2"]);
+    expect(result.current.permission?.requestId).toBe("r2");
+  });
+
+  it("两个应答并发时各保留自己的请求，后返回的成功不清掉先返回的请求", async () => {
+    bridge.chatPendingPermissions.mockResolvedValue([permission("r1"), permission("r2")]);
+    const first = deferred<PermissionResult>();
+    const second = deferred<PermissionResult>();
+    bridge.respondChatPermission.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const { result } = mount();
+    await waitFor(() => expect(result.current.pendingPermissions).toHaveLength(2));
+    let firstResult!: Promise<PermissionResult | void>;
+    let secondResult!: Promise<PermissionResult | void>;
+    act(() => {
+      firstResult = result.current.respondPermission("r1", "allow");
+      secondResult = result.current.respondPermission("r2", "deny", { note: "第二个" });
+    });
+    await act(async () => {
+      second.resolve({ ok: true });
+      await secondResult;
+    });
+    expect(result.current.pendingPermissions.map((request) => request.requestId)).toEqual(["r1"]);
+    await act(async () => {
+      first.resolve({ ok: false, reasonCode: "expired" });
+      await firstResult;
+    });
+    expect(result.current.pendingPermissions.map((request) => request.requestId)).toEqual(["r1"]);
+  });
+
+  it("共享 owner 时卸载不丢草稿，重新挂载只恢复活跃请求", async () => {
+    const owner = new PermissionRequestLifecycle();
+    bridge.chatPendingPermissions.mockResolvedValue([permission("r1")]);
+    const first = renderHook(() => useChatStream({
+      activeId: "s1",
+      permissionLifecycle: owner,
+      ensureSessionForSend: async () => "s1",
+      onError: () => {},
+    }));
+    await waitFor(() => expect(first.result.current.pendingPermissions).toHaveLength(1));
+    act(() => {
+      first.result.current.setPermissionNote("r1", "卸载前草稿");
+      first.result.current.setPermissionDenialOpen("r1", true);
+    });
+    first.unmount();
+    expect(owner.snapshot("s1")).toEqual({
+      permissionNotes: { r1: "卸载前草稿" },
+      permissionDenialOpen: { r1: true },
+    });
+
+    bridge.chatPendingPermissions.mockResolvedValue([permission("r1")]);
+    const second = renderHook(() => useChatStream({
+      activeId: "s1",
+      permissionLifecycle: owner,
+      ensureSessionForSend: async () => "s1",
+      onError: () => {},
+    }));
+    await waitFor(() => expect(second.result.current.pendingPermissions).toHaveLength(1));
+    expect(second.result.current.permissionNotes).toEqual({ r1: "卸载前草稿" });
+    expect(second.result.current.permissionDenialOpen).toEqual({ r1: true });
+    second.unmount();
+    owner.dispose();
+    expect(owner.size).toBe(0);
+  });
+
+  it("away 结算删除共享 owner 草稿，返回时空恢复不复活旧请求", async () => {
+    const owner = new PermissionRequestLifecycle();
+    bridge.chatPendingPermissions.mockImplementation(async (sessionId: string) =>
+      sessionId === "s1" ? [permission("r1")] : []);
+    const rendered = renderHook(
+      ({ id }) => useChatStream({
+        activeId: id,
+        permissionLifecycle: owner,
+        ensureSessionForSend: async () => id,
+        onError: () => {},
+      }),
+      { initialProps: { id: "s1" } },
+    );
+    await waitFor(() => expect(rendered.result.current.pendingPermissions).toHaveLength(1));
+    act(() => rendered.result.current.setPermissionNote("r1", "away 草稿"));
+    rendered.rerender({ id: "s2" });
+    await waitFor(() => expect(rendered.result.current.pendingPermissions).toEqual([]));
+    act(() => owner.settle("s1", "r1"));
+    expect(owner.snapshot("s1")).toEqual({ permissionNotes: {}, permissionDenialOpen: {} });
+    bridge.chatPendingPermissions.mockResolvedValue([permission("r1")]);
+    rendered.rerender({ id: "s1" });
+    await waitFor(() => expect(rendered.result.current.pendingPermissions).toEqual([]));
+    expect(rendered.result.current.permissionNotes).toEqual({});
+    rendered.unmount();
+    owner.dispose();
+  });
+
+  it("并发可见会话的草稿与编辑焦点互不串用", async () => {
+    const owner = new PermissionRequestLifecycle();
+    bridge.chatPendingPermissions.mockImplementation(async (sessionId: string) => [permission("r1", sessionId)]);
+    const main = renderHook(() => useChatStream({
+      activeId: "s1",
+      permissionLifecycle: owner,
+      ensureSessionForSend: async () => "s1",
+      onError: () => {},
+    }));
+    const aux = renderHook(() => useChatStream({
+      activeId: "s2",
+      permissionLifecycle: owner,
+      ensureSessionForSend: async () => "s2",
+      onError: () => {},
+    }));
+    await waitFor(() => {
+      expect(main.result.current.pendingPermissions).toHaveLength(1);
+      expect(aux.result.current.pendingPermissions).toHaveLength(1);
+    });
+    act(() => {
+      main.result.current.setPermissionNote("r1", "主会话");
+      aux.result.current.setPermissionNote("r1", "辅助会话");
+      main.result.current.setPermissionDenialOpen("r1", true);
+      aux.result.current.setPermissionDenialOpen("r1", true);
+    });
+    expect(main.result.current.permissionNotes).toEqual({ r1: "主会话" });
+    expect(aux.result.current.permissionNotes).toEqual({ r1: "辅助会话" });
+    expect(main.result.current.permissionDenialOpen).toEqual({ r1: true });
+    expect(aux.result.current.permissionDenialOpen).toEqual({ r1: true });
+    main.unmount();
+    aux.unmount();
+    owner.dispose();
+  });
+
+  it("旧桥缺少补卡与落定方法时仍可接收请求并两参数应答", async () => {
+    delete (bridge as Partial<typeof bridge>).chatPendingPermissions;
+    delete (bridge as Partial<typeof bridge>).onChatPermissionSettled;
+    const { result } = mount();
+    await waitFor(() => expect(bridge.listMessages).toHaveBeenCalledWith("s1"));
+    emitPermission(permission("legacy"));
+    expect(result.current.permission?.requestId).toBe("legacy");
+    bridge.respondChatPermission.mockResolvedValue(undefined);
+    await act(async () => { await result.current.respondPermission("legacy", "allowSession"); });
+    expect(bridge.respondChatPermission).toHaveBeenCalledWith("legacy", "allowSession", undefined);
+    expect(result.current.pendingPermissions).toEqual([]);
+  });
+});
+
+describe("useChatStream 发送路径", () => {
+  it("空白文本无附件时不创建会话也不发送", async () => {
+    const { result, ensureSessionForSend } = mount(null);
+    await act(async () => { await result.current.send("  \n ", []); });
+    expect(ensureSessionForSend).not.toHaveBeenCalled();
+    expect(bridge.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("附件-only 轮保留空文本与附件，并把乐观气泡 id 传入主进程", async () => {
+    bridge.sendMessage.mockResolvedValue({ messageId: "server-id" });
+    const attachments: AttachmentPart[] = [{
+      type: "attachment",
+      name: "notes.md",
+      source: { key: `sha256:${"a".repeat(64)}`, mediaType: "text/markdown", byteLength: 2 },
+      representations: [{ kind: "text", content: { key: `sha256:${"c".repeat(64)}`, mediaType: "text/markdown", byteLength: 2 } }],
+    }];
+    const { result, ensureSessionForSend } = mount("s1");
+    await act(async () => { await result.current.send("   ", attachments); });
+    expect(ensureSessionForSend).toHaveBeenCalledOnce();
+    expect(result.current.messages).toHaveLength(1);
+    const optimistic = result.current.messages[0]!;
+    expect(optimistic.parts).toEqual(attachments);
+    expect(bridge.sendMessage).toHaveBeenCalledWith("s1", "", optimistic.id, attachments);
+  });
+
+  it("发送失败撤回乐观气泡并保留错误详情，供输入卡恢复草稿", async () => {
+    bridge.sendMessage.mockRejectedValue(new Error("attachment rejected by host"));
+    const { result, onError } = mount("s1");
+    await act(async () => {
+      await expect(result.current.send("保留这段", [])).rejects.toThrow("attachment rejected by host");
+    });
+    expect(result.current.messages).toEqual([]);
+    expect(result.current.streaming).toBe(false);
+    expect(onError).toHaveBeenCalledWith("sendMessage", "attachment rejected by host");
+  });
+
+  it("创建会话失败不发送并报告 createSession", async () => {
+    const ensureSessionForSend = vi.fn(async () => { throw new Error("cannot create"); });
+    const onError = vi.fn();
+    const { result } = renderHook(() => useChatStream({ activeId: null, ensureSessionForSend, onError }));
+    await act(async () => { await result.current.send("hello", []); });
+    expect(bridge.sendMessage).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith("createSession");
+  });
+
+  it("编辑重发保留附件并使用新的乐观用户消息 id", async () => {
+    const original: ChatMessage = {
+      id: "u-old",
+      role: "user",
+      createdAt: 1,
+      parts: [
+        { type: "text", text: "旧问题" },
+        {
+          type: "attachment",
+          name: "a.txt",
+          source: { key: `sha256:${"b".repeat(64)}`, mediaType: "text/plain", byteLength: 1 },
+          representations: [{ kind: "text", content: { key: `sha256:${"d".repeat(64)}`, mediaType: "text/plain", byteLength: 1 } }],
+        },
+      ],
+    };
+    bridge.listMessages.mockResolvedValue([original]);
+    bridge.resendMessage.mockResolvedValue({ messageId: "m-new" });
+    const { result } = mount();
+    await waitFor(() => expect(result.current.messages).toEqual([original]));
+    await act(async () => { await result.current.resend("u-old", "新问题"); });
+    const replacement = result.current.messages[0]!;
+    expect(replacement.id).not.toBe("u-old");
+    expect(replacement.parts[0]).toEqual({ type: "text", text: "新问题" });
+    expect(replacement.parts[1]).toEqual(original.parts[1]);
+    expect(bridge.resendMessage).toHaveBeenCalledWith("s1", "u-old", "新问题", replacement.id);
+  });
+});
