@@ -4,11 +4,10 @@ import {
   canonicalProjectRoot,
   commitProjectRuleFile,
   contentVersion,
-  discardProjectRuleFile,
   prepareProjectRuleFile,
   ProjectRuleFileError,
   readProjectRuleFile,
-  type ProjectRuleCommitContext,
+  verifyProjectRuleVersion,
 } from "./projectRuleFile";
 
 export type RuleSnapshot = {
@@ -53,7 +52,6 @@ export async function updateProjectRule(
   change: ProjectRuleChange,
   active: () => boolean,
 ): Promise<RuleSnapshot> {
-  let context: ProjectRuleCommitContext | undefined;
   try {
     assertChange(change);
     if (!active()) throw expired();
@@ -68,20 +66,32 @@ export async function updateProjectRule(
       const original = state.kind === "missing" ? { allow: [], deny: [] } : state.content.rules;
       const rules = applyChange(original, change);
       if (change.op === "add" && rules[change.kind].length === original[change.kind].length) {
+        verifyProjectRuleVersion(state, version);
         if (!active()) throw expired();
-        return snapshot(original, contentVersion(state.kind === "missing" ? null : state.content.raw));
+        return snapshot(original, version);
       }
-      const config = state.kind === "missing" ? {} : state.content.config;
+      const config = state.kind === "missing" ? {} : configForWrite(state.content.raw);
       const permissions = { ...(config.permissions as Record<string, unknown> | undefined), [change.kind]: rules[change.kind] };
       const serialized = `${JSON.stringify({ ...config, permissions }, null, 2)}\n`;
-      context = await prepareProjectRuleFile(state, serialized, state.kind === "present" ? state.content.mode & 0o777 : null);
+      const context = await prepareProjectRuleFile(state, serialized, state.kind === "present" ? state.content.mode & 0o777 : null);
       await commitProjectRuleFile(context, version, active);
       return snapshot(rules, contentVersion(serialized));
     });
   } catch (error) {
-    if (context) await discardProjectRuleFile(context).catch(() => undefined);
     throw asStoreError(error);
   }
+}
+
+/** 只在写回已校验的配置时使用数字原文，避免舍入、溢出或改变指数写法。 */
+function configForWrite(raw: string): Record<string, unknown> {
+  const { rawJSON } = JSON as typeof JSON & { rawJSON?: (source: string) => unknown };
+  return JSON.parse(raw, (_key, value: unknown, context?: { source?: string }) => {
+    if (typeof value !== "number") return value;
+    if (!context?.source || typeof rawJSON !== "function") {
+      throw new ProjectRuleError("writeFailed", "Unable to preserve numeric values in the project configuration.");
+    }
+    return rawJSON(context.source);
+  });
 }
 
 function snapshot(rules: ProjectPermissionConfig & { allow: string[]; deny: string[] }, version: string): RuleSnapshot {

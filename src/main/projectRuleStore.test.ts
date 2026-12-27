@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -202,7 +203,7 @@ describe("project rule updates", () => {
     const originalBytes = await fs.readFile(configPath);
     const originalStat = await fs.stat(configPath);
     const writeSpy = vi.spyOn(fs, "writeFile");
-    const renameSpy = vi.spyOn(fs, "rename");
+    const renameSpy = vi.spyOn(syncFs, "renameSync");
     const writeCalls = writeSpy.mock.calls.length;
     const renameCalls = renameSpy.mock.calls.length;
 
@@ -403,6 +404,22 @@ describe("project rule updates", () => {
     expect(await fs.readFile(configPath)).toEqual(externalBytes);
   });
 
+  it("读取后若外部已移除重复规则，不发布失效的成功回执", async () => {
+    const root = await fixture();
+    const file = await writeConfig(root, { permissions: { allow: ["Read"] } });
+    const before = await readProjectRules(root);
+    const external = JSON.stringify({ permissions: { allow: ["Edit"] } }, null, 2);
+    const read = fs.readFile.bind(fs);
+    vi.spyOn(fs, "readFile").mockImplementationOnce(async (...args: Parameters<typeof fs.readFile>) => {
+      const result = await read(...args);
+      await fs.writeFile(file, external, "utf8");
+      return result;
+    });
+    await expectCode(updateProjectRule(root, before.version, allowRead, active), "stale");
+    expect(await fs.readFile(file, "utf8")).toBe(external);
+    expect(await fs.readdir(path.dirname(file))).toEqual(["config.json"]);
+  });
+
   it("rejects an expired no-op before deduplication can return without a write", async () => {
     const root = await fixture();
     await writeConfig(root, { permissions: { allow: ["Read"] } });
@@ -421,6 +438,59 @@ describe("project rule updates", () => {
 
     await expectCode(updateProjectRule(root, before.version, denyWrite, active), "stale");
     expect(await fs.readFile(configPath)).toEqual(originalBytes);
+  });
+
+  it.each(["edit", "create", "edit-and-chmod"])("拒绝最后一次异步检查期间的外部变更（%s）", async (operation) => {
+    const root = await fixture();
+    const file = path.join(await fs.realpath(root), ".innocence", "config.json");
+    const original = { permissions: { allow: ["Read"] }, other: "old" };
+    if (operation !== "create") await writeConfig(root, original);
+    const snapshot = await readProjectRules(root);
+    const external = JSON.stringify({ ...original, other: "new" }, null, 2);
+    const lstat = fs.lstat.bind(fs);
+    let tempChecks = 0;
+    let changed = false;
+    vi.spyOn(fs, "lstat").mockImplementation((async (...args: Parameters<typeof fs.lstat>) => {
+      const name = String(args[0]);
+      if (name.endsWith(".tmp")) tempChecks++;
+      if (name !== file || changed || tempChecks < 2) return lstat(...args);
+      // 先取得旧的检查结果，在调用方收到结果前让另一写入者完成。
+      const prior = await lstat(file).catch(() => undefined);
+      await fs.writeFile(file, external, "utf8");
+      if (prior) await fs.utimes(file, prior.atime, prior.mtime);
+      if (operation === "edit-and-chmod") await fs.chmod(file, 0o444);
+      changed = true;
+      if (!prior) throw Object.assign(new Error("previously missing"), { code: "ENOENT" });
+      return prior;
+    }) as typeof fs.lstat);
+
+    try {
+      await expectCode(updateProjectRule(root, snapshot.version, denyWrite, active), "stale");
+    } finally {
+      if (operation === "edit-and-chmod") await fs.chmod(file, 0o644);
+    }
+    expect(changed).toBe(true);
+    expect(await fs.readFile(file, "utf8")).toBe(external);
+    expect(await fs.readdir(path.dirname(file))).toEqual(["config.json"]);
+    const current = await readProjectRules(root);
+    expect((await updateProjectRule(root, current.version, denyWrite, active)).deny).toEqual(["Write(notes.md)"]);
+    expect((await readConfig(root)).other).toBe("new");
+  });
+
+  it("首次写入时若外部刚创建文件则不覆盖", async () => {
+    const root = await fixture();
+    const missing = await readProjectRules(root);
+    const file = path.join(await fs.realpath(root), ".innocence", "config.json");
+    const external = '{"other":"created elsewhere"}';
+    const link = syncFs.linkSync;
+    const publish = vi.spyOn(syncFs, "linkSync").mockImplementationOnce((source, target) => {
+      syncFs.writeFileSync(file, external, { encoding: "utf8", flag: "wx" });
+      link(source, target);
+    });
+    await expectCode(updateProjectRule(root, missing.version, allowRead, active), "stale");
+    expect(publish).toHaveBeenCalledOnce();
+    expect(await fs.readFile(file, "utf8")).toBe(external);
+    expect(await fs.readdir(path.dirname(file))).toEqual(["config.json"]);
   });
 
   it("rechecks the version immediately before commit and does not overwrite an external edit", async () => {
@@ -531,8 +601,9 @@ describe("project rule updates", () => {
     }
   });
 
-  it("does not yield between the final active check and invoking replacement", async () => {
+  it.each(["existing", "missing"])("does not yield between the final active check and publishing a %s config", async (kind) => {
     const root = await fixture();
+    if (kind === "existing") await writeConfig(root, {});
     const before = await readProjectRules(root);
     let requestActive = true;
     let canceledInMicrotask = false;
@@ -554,11 +625,12 @@ describe("project rule updates", () => {
       }
       return result;
     });
-    const rename = fs.rename.bind(fs);
-    const renameSpy = vi.spyOn(fs, "rename").mockImplementation((async (...args: Parameters<typeof fs.rename>) => {
+    const method = kind === "existing" ? "renameSync" : "linkSync";
+    const publish = syncFs[method];
+    const renameSpy = vi.spyOn(syncFs, method).mockImplementation((from, to) => {
       renameObservedCancellation = canceledInMicrotask;
-      return rename(...args);
-    }) as typeof fs.rename);
+      publish(from, to);
+    });
     const pending = updateProjectRule(root, before.version, allowRead, () => {
       if (!armed) return requestActive;
       const stillActive = requestActive;
@@ -664,9 +736,9 @@ describe("project rule updates", () => {
     const configPath = await writeConfig(root, { permissions: { allow: ["Read"] } });
     const before = await readProjectRules(root);
     const originalBytes = await fs.readFile(configPath);
-    const renameSpy = vi.spyOn(fs, "rename").mockRejectedValue(
-      Object.assign(new Error("simulated replacement failure"), { code: "EACCES" }),
-    );
+    const renameSpy = vi.spyOn(syncFs, "renameSync").mockImplementation(() => {
+      throw Object.assign(new Error("simulated replacement failure"), { code: "EACCES" });
+    });
     await expectCode(updateProjectRule(root, before.version, denyWrite, active), "writeFailed");
     renameSpy.mockRestore();
 

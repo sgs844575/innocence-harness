@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import type { BigIntStats, Stats } from "node:fs";
+import syncFs, { type BigIntStats, type Stats } from "node:fs";
 import path from "node:path";
 
 import { parseRuleSpec, type ProjectPermissionConfig } from "@innocenceharness/harness-permissions";
@@ -19,7 +19,6 @@ export class ProjectRuleFileError extends Error {
 }
 
 export interface ProjectRuleFileContent {
-  config: Record<string, unknown>;
   rules: ProjectPermissionConfig & { allow: string[]; deny: string[] };
   raw: string;
   mode: number;
@@ -77,7 +76,7 @@ export async function readProjectRuleFile(root: string): Promise<ProjectRuleFile
   }
   const config = parseConfig(raw);
   const rules = parseRules(config);
-  return { kind: "present", root: canonicalRoot, rootIdentity, directory, file, content: { config, rules, raw, mode: Number(stat.mode) } };
+  return { kind: "present", root: canonicalRoot, rootIdentity, directory, file, content: { rules, raw, mode: Number(stat.mode) } };
 }
 
 export async function prepareProjectRuleFile(
@@ -117,48 +116,78 @@ export async function prepareProjectRuleFile(
   }
 }
 
-/** Rechecks the content version, then gates the synchronous rename invocation. */
+/** 仅在确认路径仍指向本次创建的文件时清理，避免误删外部替换的文件。 */
+function discardTemporary(context: ProjectRuleCommitContext): void {
+  try {
+    const current = syncFs.lstatSync(context.temporary, { throwIfNoEntry: false });
+    if (current?.isFile() && sameFile(context.temporaryIdentity, identityOf(current))) {
+      syncFs.unlinkSync(context.temporary);
+    }
+  } catch {
+    // 清理失败不改变原提交结果。
+  }
+}
+
+/** 最后一次异步检查返回后再核实实际内容，不依据大小或修改时间判定版本。 */
+export function verifyProjectRuleVersion(context: ProjectRuleCommitContext | ProjectRuleFileState, version: string): Stats | undefined {
+  try {
+    const { file } = context;
+    const root = syncFs.lstatSync(context.root);
+    const directory = syncFs.lstatSync(context.directory);
+    if (!root.isDirectory() || !sameFile(context.rootIdentity, root)
+      || !directory.isDirectory() || ("directoryIdentity" in context && !sameFile(context.directoryIdentity, directory))) {
+      throw new ProjectRuleFileError("readFailed", "The project configuration path changed while preparing the update.");
+    }
+    const current = syncFs.lstatSync(file, { throwIfNoEntry: false });
+    if (current && !current.isFile()) throw new ProjectRuleFileError("readFailed", "Invalid configuration path.");
+    const raw = current ? syncFs.readFileSync(file, "utf8") : null;
+    if (contentVersion(raw) !== version) throw staleFileError();
+    return current;
+  } catch (error) {
+    if (error instanceof ProjectRuleFileError) throw error;
+    throw new ProjectRuleFileError("readFailed", "Unable to verify the project configuration.", { cause: error });
+  }
+}
+
 export async function commitProjectRuleFile(
   context: ProjectRuleCommitContext,
   version: string,
   active: () => boolean,
 ): Promise<void> {
   try {
-    const latest = await readProjectRuleFile(context.root);
-    const currentDirectory = await readDirectoryIdentity(context.directory);
     const currentTemporary = await fileIdentity(context.temporary);
-    const currentRoot = await fileIdentity(context.root);
-    if (
-      !sameFile(context.directoryIdentity, currentDirectory)
-      || !sameFile(context.temporaryIdentity, currentTemporary)
-      || !sameFile(context.rootIdentity, currentRoot)
-    ) {
+    if (!sameFile(context.temporaryIdentity, currentTemporary)) {
       throw new ProjectRuleFileError("readFailed", "The project configuration path changed while preparing the update.");
     }
     const currentTarget = await statIfPresent(context.file);
     if (currentTarget?.isSymbolicLink() || (currentTarget && !currentTarget.isFile())) {
       throw new ProjectRuleFileError("readFailed", "The project configuration is not a regular file.");
     }
-    const currentMode = latest.kind === "missing" ? null : latest.content.mode & 0o777;
-    if (currentMode !== null && !sameMode(currentTemporary, { dev: 0, ino: 0, mode: currentMode })) {
+    // 从最终内容校验到提交不再让出事件循环。首次创建使用排他发布，
+    // 已有文件仍走同目录原子替换，不能阻止其他进程在系统调用之间写入。
+    const verified = verifyProjectRuleVersion(context, version);
+    if (currentTarget && verified && !sameFile(identityOf(currentTarget), verified)) throw staleFileError();
+    if (Boolean(currentTarget) !== Boolean(verified)) throw staleFileError();
+    const temporary = syncFs.lstatSync(context.temporary);
+    if (!temporary.isFile() || !sameFile(context.temporaryIdentity, temporary)) {
+      throw new ProjectRuleFileError("readFailed", "The pending configuration file changed.");
+    }
+    if (verified && !sameMode(temporary, verified)) {
       throw new ProjectRuleFileError("readFailed", "The project configuration permissions changed while preparing the update.");
     }
-    if (contentVersion(latest.kind === "missing" ? null : latest.content.raw) !== version) {
-      throw staleFileError();
-    }
-    // No await, timer, or I/O sits between these final checks and invoking the
-    // atomic replacement. The rename itself is the asynchronous operation.
     if (!active()) throw expiredFileError();
-    await fs.rename(context.temporary, context.file);
+    if (currentTarget) {
+      syncFs.renameSync(context.temporary, context.file);
+    } else {
+      syncFs.linkSync(context.temporary, context.file);
+    }
   } catch (error) {
-    await fs.rm(context.temporary, { force: true }).catch(() => undefined);
     if (error instanceof ProjectRuleFileError) throw error;
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw staleFileError();
     throw new ProjectRuleFileError("writeFailed", "Unable to replace the project configuration.", { cause: error });
+  } finally {
+    discardTemporary(context);
   }
-}
-
-export async function discardProjectRuleFile(context: ProjectRuleCommitContext): Promise<void> {
-  await fs.rm(context.temporary, { force: true }).catch(() => undefined);
 }
 
 export function contentVersion(raw: string | null): string {

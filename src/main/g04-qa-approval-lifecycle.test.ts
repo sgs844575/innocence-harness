@@ -1,3 +1,4 @@
+import syncFs from "node:fs";
 import fs, { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +11,12 @@ let configFile: string;
 let pending: PendingPermissionRegistry;
 let actions: ReturnType<typeof createPermissionActions>;
 const publish = vi.fn();
+
+function failFirstCreation() {
+  return vi.spyOn(syncFs, "linkSync").mockImplementationOnce(() => {
+    throw Object.assign(new Error("simulated creation failure"), { code: "EACCES" });
+  });
+}
 
 function request(requestId = "request-1"): ChatPermissionEvent {
   return {
@@ -100,9 +107,7 @@ describe("G-04 QA approval lifecycle", () => {
   it("preserves the pending request after a write failure so retry and one-time decision both work", async () => {
     addPending();
     const save = await preview("request-1", "deny");
-    const renameSpy = vi.spyOn(fs, "rename").mockRejectedValueOnce(
-      Object.assign(new Error("simulated replacement failure"), { code: "EACCES" }),
-    );
+    const creation = failFirstCreation();
     try {
       await expect(actions.respond("request-1", "deny", { save })).resolves.toMatchObject({
         ok: false,
@@ -112,7 +117,7 @@ describe("G-04 QA approval lifecycle", () => {
       await expect(readFile(configFile)).rejects.toMatchObject({ code: "ENOENT" });
       expect(publish).not.toHaveBeenCalled();
     } finally {
-      renameSpy.mockRestore();
+      creation.mockRestore();
     }
 
     await expect(actions.respond("request-1", "deny", { save })).resolves.toEqual({ ok: true });
@@ -124,9 +129,7 @@ describe("G-04 QA approval lifecycle", () => {
   it("allows a one-time decision after save failure without retaining or replaying the note", async () => {
     addPending();
     const save = await preview("request-1", "deny");
-    const renameSpy = vi.spyOn(fs, "rename").mockRejectedValueOnce(
-      Object.assign(new Error("simulated replacement failure"), { code: "EACCES" }),
-    );
+    const creation = failFirstCreation();
     const note = "  只拒绝本次\n保留原始空白  ";
     try {
       await expect(actions.respond("request-1", "deny", { save, note })).resolves.toMatchObject({
@@ -134,7 +137,7 @@ describe("G-04 QA approval lifecycle", () => {
         reasonCode: "writeFailed",
       });
     } finally {
-      renameSpy.mockRestore();
+      creation.mockRestore();
     }
     expect(pending.get("request-1")!.preview).toBeDefined();
 
