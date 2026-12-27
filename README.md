@@ -11,7 +11,7 @@ InnocenceHarness 是一个本地优先、自带密钥、不绑定平台的桌面
 - 作者：[逆流无邪](https://github.com/sgs844575)
 - 发布记录：<https://github.com/sgs844575/innocence-harness/releases>
 - 许可证：[AGPL-3.0](./LICENSE)
-- 安装包：已发布 `v0.1.0` 与 `v0.1.5`，均只有 Windows x64 安装包；其他平台未验证。
+- 发布平台为 Windows x64，其他平台尚未验证。
 
 ## 主要能力
 
@@ -25,7 +25,9 @@ InnocenceHarness 是一个本地优先、自带密钥、不绑定平台的桌面
 
 ### 已发布安装包
 
-从 [Releases](https://github.com/sgs844575/innocence-harness/releases) 下载 `InnocenceHarnessSetup.exe`。已核对的两个发布版本 `v0.1.0` 与 `v0.1.5` 都只提供 Windows x64 安装包；其他平台未验证。
+从 [Releases](https://github.com/sgs844575/innocence-harness/releases) 下载 `InnocenceHarnessSetup.exe` 安装。需要免安装运行时，下载文件名含 `win32-x64` 的 ZIP，完整解压后启动 `InnocenceHarness.exe`。下载页还提供更新包和 `RELEASES` 清单，手动安装无需下载这两项。可将下载文件的 SHA-256 与同一版本下的 `SHA256SUMS` 核对。
+
+维护者推送形如 `v1.2.3` 的稳定版标签时，[发布流水线](.github/workflows/release.yml) 从标签提取版本，在临时工作区生成安装包和 ZIP。通过类型检查、打包测试、冒烟与退出验收后，流水线校验文件并发布到对应标签。普通分支推送不会发布。
 
 ### 源码运行
 

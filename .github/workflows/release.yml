@@ -1,0 +1,82 @@
+name: 发布桌面应用
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ !github.event.deleted && github.ref_type == 'tag' }}
+    runs-on: windows-2025
+    env:
+      INNOCENCEHARNESS_PACKAGE_DIR: ${{ github.workspace }}\out\InnocenceHarness-win32-x64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.x'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: 在临时工作区应用标签版本
+        shell: bash
+        run: |
+          version=$(node --experimental-strip-types scripts/packaging/releaseAssets.ts version)
+          npm pkg set "version=$version" --workspaces=false
+      - run: npm run typecheck
+      - run: npm run typecheck:packages
+      - run: npx --no-install vitest run tests/packaging scripts/packaging
+      # make 自带打包步骤，单独运行 package 会触发本地版本自增。
+      - run: npm run make -- --platform=win32 --arch=x64
+      - run: npm run package:smoke
+      - run: npx --no-install vitest run tests/packaged-exit
+      - name: 核对应用版本并生成校验清单
+        run: node --experimental-strip-types scripts/packaging/releaseAssets.ts stage
+      - name: 验证压缩包与更新包可完整解压
+        run: |
+          foreach ($file in Get-ChildItem out/release -File | Where-Object Extension -In '.zip', '.nupkg') {
+            & ./node_modules/electron-winstaller/vendor/7z.exe t -bso0 $file.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: out/release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          path: release
+          digest-mismatch: error
+      - name: 核对文件和标签并发布
+        working-directory: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          assets=(InnocenceHarnessSetup.exe "InnocenceHarness-win32-x64-$version.zip" "InnocenceHarness-$version-full.nupkg" RELEASES)
+          sha256sum "${assets[@]}" | cmp - SHA256SUMS
+          commit=$(gh api "repos/$GH_REPO/commits/$GITHUB_REF" --jq .sha)
+          test "$commit" = "$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS \
+            --verify-tag --target "$GITHUB_SHA" --title "InnocenceHarness $GITHUB_REF_NAME" --generate-notes
