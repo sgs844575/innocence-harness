@@ -97,7 +97,8 @@ export interface AutomationService {
   }): Promise<DispatchOutcome | void>;
 }
 
-function parseStoredCandidate(raw: unknown): AutomationCandidate | undefined {
+/** 持久化层与服务层共用同一兼容规则，包括只有触发表达式的旧记录。 */
+export function parseStoredCandidate(raw: unknown): AutomationCandidate | undefined {
   try {
     return AutomationCandidateSchema.parse(raw);
   } catch {

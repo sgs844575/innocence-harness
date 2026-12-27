@@ -1,40 +1,138 @@
-// 自动化页（简版）：列出已存自动化（名称/触发器/启停/删除）。
-import { useEffect, useState } from "react";
-import { ArrowLeft, Trash2, Workflow } from "lucide-react";
+// 自动化页：加载已存任务，按行展示启停或删除的持久化结果。
+import { useEffect, useId, useRef, useState } from "react";
+import { ArrowLeft, CircleAlert, Trash2, Workflow } from "lucide-react";
 import type { AutomationCandidate, AutomationDefinition } from "../../../shared/automationIpc";
-import { api, hasBridge } from "../lib/ipc";
+import { api } from "../lib/ipc";
+import { Switch } from "./ui/Switch";
 
-export function AutomationView({
-  t,
-  onBack,
-}: {
-  t: (key: string) => string;
-  onBack: () => void;
+type Translate = (key: string) => string;
+type RowFeedback = "saving" | "deleting" | "toggleFailed" | "deleteFailed";
+
+function AutomationAlert({ message }: { message: string }): React.JSX.Element {
+  return (
+    <div role="alert" className="mt-2 flex items-start gap-1 text-(length:--font-size-small) leading-(--line-height-small) text-(--color-foreground)">
+      <CircleAlert size={15} strokeWidth={1.5} aria-hidden className="mt-0.5 shrink-0 text-(--color-tool-err)" />
+      <span>{message}</span>
+    </div>
+  );
+}
+
+function AutomationRow({ item, t, onSaved, onDeleted }: {
+  item: AutomationDefinition;
+  t: Translate;
+  onSaved: (saved: AutomationDefinition) => void;
+  onDeleted: (id: string) => void;
 }): React.JSX.Element {
-  const [items, setItems] = useState<AutomationDefinition[]>([]);
+  const [feedback, setFeedback] = useState<RowFeedback | null>(null);
+  const busy = feedback === "saving" || feedback === "deleting";
+  const feedbackId = useId();
+  const description = item.candidate.reviewSummary || item.candidate.trigger.expression;
+  const focused = useRef<HTMLButtonElement | null>(null);
 
+  // 若等待期间焦点已移到别处，不抢回焦点。
   useEffect(() => {
-    if (!hasBridge()) return;
-    void api.listAutomations().then(setItems).catch(() => undefined);
-  }, []);
+    if (busy) return;
+    if (document.activeElement === document.body) focused.current?.focus();
+    focused.current = null;
+  }, [busy]);
 
-  const toggle = async (item: AutomationDefinition) => {
-    await api
-      .updateAutomation({
+  const mutate = async (action: "saving" | "deleting") => {
+    if (busy) return;
+    focused.current = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
+    setFeedback(action);
+    try {
+      if (action === "deleting") {
+        if (await api.deleteAutomation(item.id) === true) onDeleted(item.id);
+        else setFeedback("deleteFailed");
+        return;
+      }
+      const saved = await api.updateAutomation({
         id: item.id,
         // 持久化的宽松形态（trigger 省略 everyMs/idleForMs）回传时按原样透传。
         candidate: item.candidate as AutomationCandidate,
         name: item.name,
         targetSessionId: item.targetSessionId,
         enabled: !item.enabled,
-      })
-      .catch(() => undefined);
-    setItems(await api.listAutomations().catch(() => items));
+      });
+      onSaved(saved);
+      setFeedback(null);
+    } catch {
+      setFeedback(action === "deleting" ? "deleteFailed" : "toggleFailed");
+    }
   };
 
-  const remove = async (id: string) => {
-    await api.deleteAutomation(id).catch(() => undefined);
-    setItems((current) => current.filter((item) => item.id !== id));
+  return (
+    <li className="flex items-center gap-3 rounded-(--radius-pop) border border-(--color-border) bg-(--color-raised) px-4 py-3 max-[600px]:gap-2 max-[600px]:px-3 [&_[role=switch]>span]:bg-(--color-foreground-strong) [&_[role=switch]:enabled:hover]:shadow-(--shadow-focus)">
+      <div className="min-w-0 flex-1">
+        <div title={item.name} className="truncate font-medium text-(--color-foreground)">{item.name}</div>
+        <p title={description} className="truncate text-(--color-faint)">{description}</p>
+        {feedback && (
+          <div id={feedbackId}>
+            {busy
+              ? <small role="status" className="text-(length:--font-size-meta) text-(--color-muted)">{t(`automation.${feedback}`)}</small>
+              : <AutomationAlert message={t(`automation.${feedback}`)} />}
+          </div>
+        )}
+      </div>
+      <Switch
+        checked={item.enabled}
+        label={item.name}
+        disabled={busy}
+        busy={feedback === "saving"}
+        describedBy={feedback ? feedbackId : undefined}
+        onChange={() => void mutate("saving")}
+      />
+      <button
+        type="button"
+        aria-label={`${t("automation.delete")} ${item.name}`}
+        aria-describedby={feedback ? feedbackId : undefined}
+        aria-busy={feedback === "deleting"}
+        disabled={busy}
+        onClick={() => void mutate("deleting")}
+        className="grid size-7 shrink-0 place-items-center rounded-(--radius-control-sm) text-(--color-muted) enabled:hover:bg-(--color-hover) enabled:hover:text-(--color-tool-err) focus-visible:outline-2 focus-visible:outline-(--color-accent) disabled:opacity-45"
+      >
+        <Trash2 size={14} strokeWidth={1.5} aria-hidden />
+      </button>
+    </li>
+  );
+}
+
+export function AutomationView({ t, onBack }: { t: Translate; onBack: () => void }): React.JSX.Element {
+  const [items, setItems] = useState<AutomationDefinition[]>([]);
+  const [load, setLoad] = useState<"loading" | "loaded" | "failed">("loading");
+  const list = useRef<HTMLUListElement>(null);
+  const focusFirst = useRef(false);
+
+  useEffect(() => {
+    if (load !== "loading") return;
+    let current = true;
+    async function fetchItems() {
+      try {
+        const result = await api.listAutomations();
+        if (!current) return;
+        setItems(result);
+        setLoad("loaded");
+      } catch {
+        if (current) setLoad("failed");
+      }
+    }
+    void fetchItems();
+    return () => { current = false; };
+  }, [load]);
+
+  useEffect(() => {
+    if (focusFirst.current && document.activeElement === document.body) {
+      list.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus();
+    }
+    focusFirst.current = false;
+  }, [items]);
+
+  const onSaved = (saved: AutomationDefinition) => {
+    setItems((rows) => rows.map((row) => row.id === saved.id ? saved : row));
+  };
+  const onDeleted = (id: string) => {
+    focusFirst.current = true;
+    setItems((rows) => rows.filter((row) => row.id !== id));
   };
 
   return (
@@ -44,52 +142,41 @@ export function AutomationView({
           type="button"
           onClick={onBack}
           aria-label={t("automation.back")}
-          className="grid size-7 place-items-center rounded-md text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground)"
+          className="grid size-7 place-items-center rounded-(--radius-control-sm) text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground) focus-visible:outline-2 focus-visible:outline-(--color-accent)"
         >
-          <ArrowLeft size={15} />
+          <ArrowLeft size={15} strokeWidth={1.5} aria-hidden />
         </button>
         <h1 className="font-bold text-(--color-foreground-strong)">{t("automation.title")}</h1>
       </div>
-      <div className="scrollbar-thin flex-1 overflow-y-auto p-5">
-        {items.length === 0 && (
-          <div className="flex flex-col items-center gap-2 pt-16 text-(--color-muted)">
-            <Workflow size={20} strokeWidth={1.3} />
-            {t("automation.empty")}
-          </div>
-        )}
-        <ul className="mx-auto max-w-[760px] space-y-2">
-          {items.map((item) => (
-            <li
-              key={item.id}
-              className="flex items-center gap-3 rounded-(--radius-pop) border border-(--color-border) bg-(--color-raised) px-4 py-3"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="truncate font-medium text-(--color-foreground)">{item.name}</div>
-                <div className="truncate text-(--color-faint)">{item.candidate.reviewSummary || item.candidate.trigger.expression}</div>
-              </div>
+      <div className="scrollbar-thin flex-1 overflow-y-auto px-5 py-6 max-[600px]:px-3 max-[600px]:py-4">
+        <div className="mx-auto max-w-(--layout-content-max)">
+          {load === "loading" && <p role="status" className="text-(--color-muted)">{t("automation.loading")}</p>}
+          {load === "failed" && (
+            <>
+              <AutomationAlert message={t("automation.loadFailed")} />
               <button
                 type="button"
-                onClick={() => void toggle(item)}
-                aria-pressed={item.enabled}
-                className={`h-5 w-9 shrink-0 rounded-full transition-colors duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none ${item.enabled ? "bg-(--color-accent)" : "bg-(--color-border)"}`}
+                onClick={() => { focusFirst.current = true; setLoad("loading"); }}
+                className="mt-3 h-8 rounded-(--radius-control-sm) border border-(--color-border) bg-(--color-surface) px-2.5 text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground-strong) focus-visible:outline-2 focus-visible:outline-(--color-accent)"
               >
-                <span
-                  className={`block size-4 rounded-full bg-(--color-foreground-strong) transition-transform duration-(--duration-fast) ease-(--ease-bounce) motion-reduce:transition-none ${
-                    item.enabled ? "translate-x-[18px]" : "translate-x-[2px]"
-                  }`}
-                />
+                {t("automation.retry")}
               </button>
-              <button
-                type="button"
-                aria-label={t("sidebar.delete")}
-                onClick={() => void remove(item.id)}
-                className="grid size-7 shrink-0 place-items-center rounded-md text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-tool-err)"
-              >
-                <Trash2 size={14} />
-              </button>
-            </li>
-          ))}
-        </ul>
+            </>
+          )}
+          {load === "loaded" && items.length === 0 && (
+            <div className="flex flex-col items-center gap-2 pt-16 text-(--color-muted)">
+              <Workflow size={20} strokeWidth={1.3} aria-hidden />
+              {t("automation.empty")}
+            </div>
+          )}
+          {items.length > 0 && (
+            <ul ref={list} className="space-y-2">
+              {items.map((item) => (
+                <AutomationRow key={item.id} item={item} t={t} onSaved={onSaved} onDeleted={onDeleted} />
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
     </div>
   );

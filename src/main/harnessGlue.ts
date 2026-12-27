@@ -197,6 +197,7 @@ function automationFile(): string {
 
 let automationService: AutomationService | undefined;
 let automationLifecycle: AutomationLifecycle | undefined;
+let automationStartupPending = false;
 
 /** Loop 载荷解析：服务未建/查无定义/载荷无效都返回 undefined，回合回退非 loop 路径。 */
 function automationLoopTargetOf(id: string): { name: string; loopFile: string } | undefined {
@@ -315,11 +316,14 @@ export function getBackgroundJobs(): BackgroundJobsFacade {
 
 /** Restores valid confirmed automatic definitions after host session initialization. */
 export function startAutomationLifecycle(): void {
+  automationStartupPending = true;
   getAutomationLifecycle().start();
+  automationStartupPending = false;
 }
 
 /** Releases automatic timers and awaits aborted controlled dispatch cleanup. */
 export async function disposeAutomationLifecycle(): Promise<void> {
+  automationStartupPending = false;
   const lifecycle = automationLifecycle;
   automationLifecycle = undefined;
   await lifecycle?.dispose();
@@ -360,6 +364,8 @@ export function deleteAutomation(id: string): boolean {
 }
 
 export function listAutomations() {
+  // 启动时读取失败后，列表重试也要恢复计时器。就绪前和退出后仅查看数据。
+  if (automationStartupPending) startAutomationLifecycle();
   return getAutomationService().list();
 }
 

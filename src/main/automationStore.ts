@@ -1,57 +1,81 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { AutomationDefinition, AutomationStore } from "@innocenceharness/harness-automation";
+import { parseStoredCandidate, type AutomationDefinition, type AutomationStore } from "@innocenceharness/harness-automation";
 
 interface AutomationDocument {
   version: 1;
   definitions: AutomationDefinition[];
 }
 
-const EMPTY_DOCUMENT: AutomationDocument = { version: 1, definitions: [] };
-
 function clone(definition: AutomationDefinition): AutomationDefinition {
-  return JSON.parse(JSON.stringify(definition)) as AutomationDefinition;
+  return structuredClone(definition);
+}
+
+function checkEntry(item: AutomationDefinition): void {
+  if (typeof item?.id !== "string" || !item.id || item.id !== item.id.trim() ||
+      typeof item.name !== "string" || !item.name.trim() || typeof item.enabled !== "boolean" ||
+      !parseStoredCandidate(item.candidate)) {
+    throw new Error("Invalid automation entry");
+  }
 }
 
 function readDocument(file: string): AutomationDocument {
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<AutomationDocument>;
-    if (parsed.version !== 1 || !Array.isArray(parsed.definitions)) return EMPTY_DOCUMENT;
-    return {
-      version: 1,
-      definitions: parsed.definitions.filter((item): item is AutomationDefinition =>
-        Boolean(item) && typeof item === "object" && typeof item.id === "string" && typeof item.name === "string" && item.candidate !== undefined,
-      ).map(clone),
-    };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      try { fs.renameSync(file, `${file}.corrupt-${Date.now()}`); } catch { /* best effort */ }
+    if (parsed?.version !== 1 || !Array.isArray(parsed.definitions)) {
+      throw new Error("Invalid automation document");
     }
-    return EMPTY_DOCUMENT;
+    const ids = new Set<string>();
+    for (const item of parsed.definitions) {
+      checkEntry(item);
+      if (ids.has(item.id)) throw new Error("Duplicate automation id");
+      ids.add(item.id);
+    }
+    return { version: 1, definitions: parsed.definitions };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, definitions: [] };
+    // 保留原文件，避免空列表覆盖数据。解析异常可能包含原文，不传给日志或界面。
+    throw new Error("Could not read automations");
   }
 }
 
 export function createAutomationStore(file: string): AutomationStore {
   let document = readDocument(file);
-  const persist = (): void => {
+  // 只有原子替换成功后才发布新列表，失败时调度器和内存继续使用原有定义。
+  const persist = (definitions: AutomationDefinition[]): void => {
+    const next: AutomationDocument = { version: 1, definitions };
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const temporary = `${file}.tmp`;
-    fs.writeFileSync(temporary, JSON.stringify(document, null, 2), "utf8");
-    fs.renameSync(temporary, file);
+    const temporary = file + "." + randomUUID() + ".tmp";
+    const fd = fs.openSync(temporary, "wx", 0o600);
+    try {
+      try {
+        fs.writeFileSync(fd, JSON.stringify(next, null, 2), "utf8");
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(temporary, file);
+      document = next;
+    } catch (error) {
+      try { fs.unlinkSync(temporary); } catch { /* 保留原始错误 */ }
+      throw error;
+    }
   };
   return {
     list: () => document.definitions.map(clone),
     save: (definition) => {
-      const index = document.definitions.findIndex((item) => item.id === definition.id);
-      if (index >= 0) document.definitions[index] = clone(definition);
-      else document.definitions.push(clone(definition));
-      persist();
+      checkEntry(definition);
+      const next = document.definitions.slice();
+      const index = next.findIndex((item) => item.id === definition.id);
+      next[index < 0 ? next.length : index] = clone(definition);
+      persist(next);
     },
     remove: (id) => {
       const index = document.definitions.findIndex((definition) => definition.id === id);
       if (index < 0) return false;
-      document.definitions.splice(index, 1);
-      persist();
+      const next = document.definitions.slice();
+      next.splice(index, 1);
+      persist(next);
       return true;
     },
   };
