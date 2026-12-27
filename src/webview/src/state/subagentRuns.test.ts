@@ -315,6 +315,34 @@ describe("filterHydrationEntries", () => {
 });
 
 describe("hydrateSubagentRuns", () => {
+  it("回放保留调用标识，剥离实况预审及人工回执且不修改原始事件", () => {
+    const result: SubagentLifecycleEvent = {
+      ...started, status: "running",
+      tool: {
+        name: "Read", phase: "result", invocationId: "lookup", result: "ok",
+        precheck: { decision: "ask", fallback: "undecided", reason: "仅实况" }, permissionSource: "allowOnce",
+      },
+    };
+    const state = hydrateSubagentRuns(initialSubagentRunsState, [
+      { at: 1, event: started },
+      { at: 2, event: { ...started, status: "running", tool: { name: "Read", phase: "call", invocationId: "lookup" } } },
+      { at: 3, event: result },
+    ]);
+    expect(state.c1!.entries[1]).toEqual({
+      kind: "tool", tool: { name: "Read", phase: "result", invocationId: "lookup", result: "ok", at: 3 },
+    });
+    expect(result.tool?.precheck?.reason).toBe("仅实况");
+    expect(result.tool?.permissionSource).toBe("allowOnce");
+  });
+
+  it("忽略父会话不同的同编号子代理结果", () => {
+    const live = reduceSubagentRuns(initialSubagentRunsState, started, 1);
+    expect(reduceSubagentRuns(live, {
+      ...started, parentSessionId: "other", status: "running",
+      tool: { name: "Read", phase: "result", invocationId: "x", precheck: { decision: "deny", reason: "其他会话" } },
+    }, 2)).toBe(live);
+  });
+
   it("完整事件流回放建档（终态原样），实况档案不被历史覆盖", () => {
     const live = reduceSubagentRuns(initialSubagentRunsState, { ...started, childId: "live" }, 900);
     const state = hydrateSubagentRuns(live, [
@@ -335,6 +363,43 @@ describe("hydrateSubagentRuns", () => {
 });
 
 describe("pairedRunTools", () => {
+  it("同名并行调用按真实编号归并，同序和乱序结果都不串行", () => {
+    const calls = ["a", "b", "c"].map((invocationId, at) => ({
+      name: "Read", phase: "call" as const, invocationId, at, args: { path: invocationId },
+    }));
+    const rows = pairedRunTools([
+      ...calls,
+      { name: "Read", phase: "result", invocationId: "b", result: "second", at: 3,
+        precheck: { decision: "ask", fallback: "error" }, permissionSource: "allowedSession" },
+      { name: "Read", phase: "result", invocationId: "a", result: "first", at: 4,
+        precheck: { decision: "allow", reason: "first reason", cached: true } },
+    ]);
+    expect(rows).toMatchObject([
+      { invocationId: "a", args: { path: "a" }, done: true, result: "first", precheck: { decision: "allow", reason: "first reason", cached: true } },
+      { invocationId: "b", args: { path: "b" }, done: true, result: "second", precheck: { decision: "ask", fallback: "error" }, permissionSource: "allowedSession" },
+      { invocationId: "c", args: { path: "c" }, done: false },
+    ]);
+  });
+
+  it("无键结果仅回退至无键调用，孤立、重号、空键或名称不符都不附加预审", () => {
+    const result = { name: "Read", phase: "result" as const, precheck: { decision: "ask" as const, fallback: "timeout" as const }, permissionSource: "denied" as const };
+    const rows = pairedRunTools([
+      { name: "Read", phase: "call", at: 1 },
+      { name: "Read", phase: "call", invocationId: "a", at: 2 },
+      { ...result, invocationId: "b", at: 3 },
+      { ...result, name: "Write", invocationId: "a", at: 4 },
+      { ...result, at: 5, result: "legacy" },
+      { name: "Read", phase: "call", invocationId: "x", at: 6 },
+      { name: "Read", phase: "call", invocationId: "x", at: 7 },
+      { ...result, invocationId: "x", at: 8 },
+      { name: "Read", phase: "call", invocationId: " ", at: 9 },
+      { ...result, invocationId: " ", at: 10 },
+    ]);
+    expect(rows[0]).toMatchObject({ done: true, result: "legacy" });
+    expect(rows[1]?.done).toBe(false);
+    expect(rows.every((row) => !row.precheck && !row.permissionSource)).toBe(true);
+  });
+
   it("call/result 按名配对；无结果的 call 保持进行中", () => {
     const rows = pairedRunTools([
       { name: "Read", phase: "call", at: 1 },
@@ -369,6 +434,31 @@ describe("pairedRunTools", () => {
 });
 
 describe("runConversationChunks", () => {
+  it("跨段的重复执行编号不显示归属不明的预审", () => {
+    const call = { name: "Read", phase: "call" as const, at: 1, invocationId: "same" };
+    const chunks = runConversationChunks([
+      { kind: "tool", tool: call }, { kind: "text", text: "分段" }, { kind: "tool", tool: call },
+      { kind: "tool", tool: { ...call, phase: "result", precheck: { decision: "allow", reason: "ambiguous" } } },
+    ]);
+    const rows = chunks.flatMap((chunk) => chunk.kind === "tools" ? pairedRunTools(chunk.tools) : []);
+    expect(rows.every((row) => !row.precheck)).toBe(true);
+  });
+
+  it.each(["text", "thinking"] as const)("跨 %s 段返回的已知调用只在原位置展示，续跑不跨界配对", (kind) => {
+    const call = { name: "Edit", phase: "call" as const, at: 1, invocationId: "edit" };
+    const result = { name: "Edit", phase: "result" as const, at: 2, invocationId: "edit",
+      precheck: { decision: "allow" as const, reason: "已确认" } };
+    const mid = { kind, text: "完成前的内容" };
+    const chunks = runConversationChunks([{ kind: "tool", tool: call }, mid, { kind: "tool", tool: result }]);
+    expect(chunks).toEqual([{ kind: "tools", tools: [call, result] }, mid]);
+    const resumed = runConversationChunks([
+      { kind: "tool", tool: call }, { kind: "prompt", text: "继续" }, { kind: "tool", tool: result },
+    ]);
+    expect(resumed).toHaveLength(3);
+    const rows = resumed.flatMap((chunk) => chunk.kind === "tools" ? pairedRunTools(chunk.tools) : []);
+    expect(rows.map((row) => row.precheck)).toEqual([undefined, undefined]);
+  });
+
   it("思考段与连续工具条目组成的工具组按事件顺序交替", () => {
     const chunks = runConversationChunks([
       { kind: "thinking", text: "先看入口" },

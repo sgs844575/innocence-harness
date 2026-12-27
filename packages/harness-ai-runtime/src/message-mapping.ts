@@ -22,38 +22,37 @@ export async function toSdkMessages(
   messages: readonly Message[],
   resolveAttachment?: AttachmentResolver,
 ): Promise<ModelMessage[]> {
-  const toolNames = new Map<string, string>();
+  const toolNames = new Map<string, string[]>();
   const mapped: ModelMessage[] = [];
-  const recordedResults = new Set(messages.flatMap((message) =>
-    message.role === "assistant" ? [] : message.parts.flatMap((part) =>
-      part.type === "toolResult" ? [part.toolCallId] : [],
-    ),
-  ));
+  let firstResult = 0;
+  // 只修复本步尚未配齐的调用。后续步骤可能复用同一编号，不能借用其结果。
+  const closeStep = () => {
+    if (!toolNames.size) return;
+    const missing: MessagePart[] = [];
+    for (const [toolCallId, names] of toolNames) {
+      for (let i = 0; i < names.length; i++) {
+        missing.push({
+          type: "toolResult", toolCallId, isError: true,
+          content: "No tool result was recorded. Execution status is unknown. Verify the current state before retrying any action with side effects.",
+        });
+      }
+    }
+    // 必须排在本步所有真实结果之前，尤其不能晚于工具图像产生的用户消息。
+    mapped.splice(firstResult, 0, { role: "tool", content: toolResults(missing, toolNames) });
+  };
 
   for (const message of messages) {
     if (message.role === "assistant") {
+      closeStep();
       const content = assistantContent(message.parts, toolNames);
       if (content.length > 0) mapped.push({ role: "assistant", content });
-      // Interrupted or partially persisted histories can end after a call.
-      // Repair only the outbound copy; never invent a successful execution.
-      const missing = message.parts.flatMap((part) =>
-        part.type === "toolCall" && !recordedResults.has(part.id)
-          ? [{
-              type: "toolResult" as const,
-              toolCallId: part.id,
-              isError: true,
-              content: "No tool result was recorded. Execution status is unknown. Verify the current state before retrying any action with side effects.",
-            }]
-          : [],
-      );
-      if (missing.length > 0) {
-        mapped.push({ role: "tool", content: toolResults(missing, toolNames) });
-      }
+      firstResult = mapped.length;
       continue;
     }
 
     const results = toolResults(message.parts, toolNames);
     if (results.length > 0) mapped.push({ role: "tool", content: results });
+    if (message.parts.some((part) => part.type === "text" || part.type === "attachment")) closeStep();
 
     // 视觉闭环：工具结果携带的图像以紧跟的 user 消息送达。各 chat
     // completions 兼容端点的 tool 消息只收文本，user 图像是所有 provider
@@ -109,10 +108,11 @@ export async function toSdkMessages(
     mapped.push({ role: "user", content: pieces });
   }
 
+  closeStep();
   return mapped;
 }
 
-function assistantContent(parts: readonly MessagePart[], toolNames: Map<string, string>) {
+function assistantContent(parts: readonly MessagePart[], toolNames: Map<string, string[]>) {
   const content: Array<
     | { type: "text"; text: string }
     | { type: "tool-call"; toolCallId: string; toolName: string; input: Record<string, unknown> }
@@ -122,7 +122,9 @@ function assistantContent(parts: readonly MessagePart[], toolNames: Map<string, 
     if (part.type === "text" && part.text) {
       content.push({ type: "text", text: part.text });
     } else if (part.type === "toolCall") {
-      toolNames.set(part.id, part.toolName);
+      const names = toolNames.get(part.id) ?? [];
+      names.push(part.toolName);
+      toolNames.set(part.id, names);
       content.push({
         type: "tool-call",
         toolCallId: part.id,
@@ -134,10 +136,13 @@ function assistantContent(parts: readonly MessagePart[], toolNames: Map<string, 
   return content;
 }
 
-function toolResults(parts: readonly MessagePart[], toolNames: ReadonlyMap<string, string>) {
+function toolResults(parts: readonly MessagePart[], toolNames: Map<string, string[]>) {
   return parts.flatMap((part) => {
     if (part.type !== "toolResult") return [];
-    const toolName = toolNames.get(part.toolCallId);
+    // 同一步内并行完成的结果由循环按调用顺序写入历史。
+    const names = toolNames.get(part.toolCallId);
+    const toolName = names?.shift();
+    if (names?.length === 0) toolNames.delete(part.toolCallId);
     if (!toolName) {
       throw new Error(`Tool result has no matching call: ${part.toolCallId}`);
     }

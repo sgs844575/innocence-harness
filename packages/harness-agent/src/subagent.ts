@@ -16,6 +16,8 @@ export type SubagentStatus = "started" | "running" | "completed" | "failed" | "c
 export interface SubagentToolActivity {
   name: string;
   phase: "call" | "result";
+  /** 子代理内部单次工具执行的编号，与派生它的 parentInvocationId 分开。 */
+  invocationId?: string;
   isError?: boolean;
   /** Call-phase argument summary (file name / pattern / command head). */
   title?: string;
@@ -69,8 +71,8 @@ export type SubagentLifecycleListener = (event: SubagentLifecycleEvent) => void;
 export type SubagentChildEvent =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
-  | { type: "toolCall"; name: string; args?: Record<string, unknown> }
-  | { type: "toolResult"; name: string; isError: boolean; result?: string }
+  | { type: "toolCall"; name: string; invocationId?: string; args?: Record<string, unknown> }
+  | { type: "toolResult"; name: string; invocationId?: string; isError: boolean; result?: string }
   | { type: "error"; error: string };
 
 export type SubagentChildEventListener = (event: SubagentChildEvent) => void;

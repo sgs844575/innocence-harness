@@ -63,6 +63,8 @@ export interface PermissionAsk {
 export interface RuntimePermissionEvent {
   type: "permission";
   id: string;
+  /** 与子代理生命周期中的工具调用和结果精确关联，旧事件可缺省。 */
+  invocationId?: string;
   toolName: string;
   origin?: PermissionOrigin;
   resolution: Pick<PermissionResolution, "via" | "decision" | "source" | "precheck">;

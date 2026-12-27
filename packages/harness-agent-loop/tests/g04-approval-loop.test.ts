@@ -25,7 +25,7 @@ const origins = [
 
 interface Turn {
   text?: string;
-  toolCalls?: Array<{ toolName: string; args?: Record<string, unknown> }>;
+  toolCalls?: Array<{ id?: string; toolName: string; args?: Record<string, unknown> }>;
 }
 
 function scriptedProvider(turns: Turn[]): Provider {
@@ -40,7 +40,7 @@ function scriptedProvider(turns: Turn[]): Provider {
       for (const [index, call] of (turn.toolCalls ?? []).entries()) {
         yield {
           type: "toolCall",
-          id: `call-${cursor}-${index}`,
+          id: call.id ?? `call-${cursor}-${index}`,
           toolName: call.toolName,
           args: call.args ?? {},
         };
@@ -142,6 +142,67 @@ describe("G-04 loop origin propagation", () => {
 
     expect(asked[0]?.origin).toEqual(origin);
     expect(permissionEvents(events)[0]).toMatchObject({ origin });
+    const invocationId = events.find((event) => event.type === "toolCall")?.invocationId;
+    expect(invocationId).toBeTruthy();
+    if (origin.kind === "subagent") {
+      expect(asked[0]?.invocationId).toBe(invocationId);
+      expect(permissionEvents(events)[0]?.invocationId).toBe(invocationId);
+    } else {
+      expect(asked[0]).not.toHaveProperty("invocationId");
+      expect(permissionEvents(events)[0]).not.toHaveProperty("invocationId");
+    }
+  });
+
+  it("同一步复用模型调用 ID 时，子代理各工具仍按照自己的作用域、参数和预审结果执行", async () => {
+    const executed = new Map<string, string>();
+    const tools = ["FirstCall", "SecondCall"].map((name): Tool => ({
+      ...fakeTool(name, true),
+      permissionResource: (args) => ({ action: "read", kind: "path", scope: String(args.path) }),
+      async execute(args, ctx) {
+        const content = `${name} ${args.path}`;
+        executed.set(ctx.scope.invocationId, content);
+        return { content };
+      },
+    }));
+    const permission = new PermissionEngine({
+      mode: "ask",
+      decider: { ask: async () => "deny" },
+      classifier: {
+        classify: async () => undefined,
+        classifyDetailed: async ({ request }) => ({ decision: "allow", reason: `Review: ${request.resource.scope}` }),
+      },
+    });
+    const calls = [
+      { id: "shared", toolName: "FirstCall", args: { path: "a" } },
+      { id: "shared", toolName: "SecondCall", args: { path: "b" } },
+      { id: "shared", toolName: "FirstCall", args: { path: "c" } },
+    ];
+    const { events, history, run } = await setup(
+      tools, scriptedProvider([{ toolCalls: calls }, { text: "done" }]), permission,
+    );
+    await run("read all", { permissionOrigin: origins[1] });
+
+    const started = events.filter((event) => event.type === "toolCall");
+    const decisions = permissionEvents(events);
+    const finished = toolResultEvents(events);
+    expect(new Set(started.map((event) => event.invocationId)).size).toBe(calls.length);
+    expect(history[1]?.parts).toEqual(calls.map((call) => ({ type: "toolCall", ...call })));
+    expect(JSON.stringify(history)).not.toContain("Review:");
+    expect(JSON.stringify(history)).not.toContain("invocationId");
+    for (const [index, { id, toolName, args }] of calls.entries()) {
+      const invocationId = started[index]!.invocationId!;
+      expect(invocationId).toBeTruthy();
+      expect(started[index]).toMatchObject({ id, call: { toolName, args } });
+      expect(decisions[index]).toMatchObject({
+        id, toolName, invocationId,
+        resolution: { precheck: { decision: "allow", reason: `Review: ${args.path}` } },
+      });
+      const content = `${toolName} ${args.path}`;
+      expect(executed.get(invocationId)).toBe(content);
+      expect(finished.find((event) => event.invocationId === invocationId))
+        .toMatchObject({ toolCallId: id, content, resource: { scope: args.path } });
+      expect(resultsOf(history)[index]).toMatchObject({ toolCallId: id, content });
+    }
   });
 
   it("accepts permissionOrigin in the direct runLoop options and on concurrent calls", async () => {
@@ -204,6 +265,8 @@ describe("G-04 loop origin propagation", () => {
 
     expect(Object.hasOwn(asked[0]!, "origin")).toBe(false);
     expect(Object.hasOwn(permissionEvents(events)[0]!, "origin")).toBe(false);
+    expect(asked[0]).not.toHaveProperty("invocationId");
+    expect(permissionEvents(events)[0]).not.toHaveProperty("invocationId");
   });
 
   it("preserves a project resolution source on the permission event", async () => {
@@ -269,10 +332,42 @@ describe("G-04 loop denial-note privacy", () => {
 
     const permissionEvent = permissionEvents(events)[0]!;
     const resultEvent = toolResultEvents(events)[0]!;
+    expect(resultEvent.content).toBe("Permission denied: askDenied");
     expect(JSON.stringify(permissionEvent)).not.toContain(note);
     expect(JSON.stringify(resultEvent)).not.toContain(note);
     expect(JSON.stringify(audit)).not.toContain(note);
     expect(JSON.stringify(asked)).not.toContain(note);
+  });
+
+  it("子代理拒绝附注只进入对应的模型工具结果，重复 ID 也不进入事件、预审和审计", async () => {
+    const note = "private-child-denial-sentinel";
+    const audit: PermissionAuditEntry[] = [];
+    const inputs: PermissionClassificationInput[] = [];
+    const permission = new PermissionEngine({
+      mode: "ask",
+      decider: { ask: async (req) => req.toolName === "FirstCall" ? { response: "deny", note } : "deny" },
+      classifier: {
+        classify: async (input) => {
+          inputs.push(input);
+          return undefined;
+        },
+      },
+      audit: (entry) => audit.push(entry),
+    });
+    const tools = [fakeTool("FirstCall", true), fakeTool("SecondCall", true)];
+    const { events, history, run } = await setup(tools, scriptedProvider([
+      { toolCalls: tools.map((tool) => ({ id: "shared", toolName: tool.name })) },
+      { text: "done" },
+    ]), permission);
+    await run("try both", { permissionOrigin: origins[1] });
+
+    expect(resultsOf(history).map((part) => part.content)).toEqual([
+      `Permission denied: askDenied\n\nUser note:\n${note}`, "Permission denied: askDenied",
+    ]);
+    expect(toolResultEvents(events).map((event) => event.content))
+      .toEqual(["Permission denied: askDenied", "Permission denied: askDenied"]);
+    expect(JSON.stringify({ events, inputs, audit })).not.toContain(note);
+    expect(JSON.stringify(inputs)).not.toContain("invocationId");
   });
 
   it("keeps concurrent denial notes on their own call ids and never repeats them later", async () => {

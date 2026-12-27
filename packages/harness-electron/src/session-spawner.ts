@@ -151,20 +151,30 @@ export function createSpawnerChildSession(
           ...(identity.routeId ? { routeId: identity.routeId } : {}),
           ...(identity.taskId ? { taskId: identity.taskId } : {}),
         };
-        // toolResult 事件只带 toolCallId：局部记录调用名以补全 result 的工具名。
+        // 每轮独立配对。模型可重复使用调用编号，只有旧事件才按模型编号补全名称。
         const toolNames = new Map<string, string>();
+        const legacyNames = new Map<string, string>();
         const unsubscribe = child.on((event: HarnessEvent) => {
           if (event.type === "token") onEvent?.({ type: "text", text: event.text });
           else if (event.type === "thinking") onEvent?.({ type: "thinking", text: event.text });
           else if (event.type === "toolCall") {
-            toolNames.set(event.id, event.call.toolName);
-            // Args reach the spawner for one-line title projection; the
-            // lifecycle events never carry raw args onward.
-            onEvent?.({ type: "toolCall", name: event.call.toolName, args: event.call.args });
+            if (event.invocationId) toolNames.set(event.invocationId, event.call.toolName);
+            else legacyNames.set(event.id, event.call.toolName);
+            onEvent?.({
+              type: "toolCall",
+              name: event.call.toolName,
+              args: event.call.args,
+              ...(event.invocationId ? { invocationId: event.invocationId } : {}),
+            });
           } else if (event.type === "toolResult") {
+            const names = event.invocationId ? toolNames : legacyNames;
+            const key = event.invocationId || event.toolCallId;
+            const name = names.get(key) ?? event.toolCallId;
+            names.delete(key);
             onEvent?.({
               type: "toolResult",
-              name: toolNames.get(event.toolCallId) ?? event.toolCallId,
+              name,
+              ...(event.invocationId ? { invocationId: event.invocationId } : {}),
               isError: event.isError === true,
               result: event.content,
             });

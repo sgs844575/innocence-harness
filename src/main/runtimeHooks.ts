@@ -24,6 +24,8 @@ import { appendObservedReplyDelta, markObservedReplyError } from "./automationRe
 import { getMainWindow } from "./appWindow";
 import { logger } from "./logger";
 import { ruleTarget, type PendingPermissionRegistry } from "./permissionActions";
+import { appendSubagentHistoryEvent } from "./subagentHistoryStore";
+import { createSubagentPrechecks } from "./subagentPrecheck";
 export type { PendingPermission, PendingPermissionRegistry } from "./permissionActions";
 import type { DesktopNotifyKind } from "./desktopNotify";
 
@@ -64,6 +66,7 @@ export function createRuntimeHooks(
   // 权限决议先于工具结果到达。按回合和调用分别关联，旧事件不推断来源。
   type Receipt = { source?: PermissionSource; note?: string; precheck?: PermissionPrecheck };
   const receipts = new Map<string, Map<string, Receipt>>();
+  const children = createSubagentPrechecks();
   const turnKey = (sessionId: string, messageId: string) => JSON.stringify([sessionId, messageId]);
   function recordReceipt(sessionId: string, messageId: string, id: string, receipt: Receipt) {
     const key = turnKey(sessionId, messageId);
@@ -72,9 +75,16 @@ export function createRuntimeHooks(
     receipts.set(key, byCall);
   }
   return {
-    onPermission: (sessionId, messageId, { id, origin, resolution }) => {
+    onSubagentLifecycle: (event) => {
+      appendSubagentHistoryEvent(sessions.sessionSubagentHistoryFile(event.parentSessionId), event, Date.now());
+      send(IPC.subagentLifecycle, children.live(event));
+    },
+    onPermission: (sessionId, messageId, { id, origin, resolution, invocationId, toolName }) => {
       // 子代理工具结果走独立的生命周期通道，不能按同名调用关联到父会话。
-      if (origin?.kind === "subagent") return;
+      if (origin?.kind === "subagent") {
+        if (resolution.precheck) children.decided(sessionId, origin.childId, invocationId, toolName, resolution.precheck);
+        return;
+      }
       const source = resolution.source === "project"
         ? resolution.decision === "allow" ? "projectAllow" : "projectDeny"
         : resolution.source === "session" && resolution.via === "sessionGrant" ? "sessionGrant" : undefined;
@@ -204,7 +214,9 @@ export function createRuntimeHooks(
           if (settled) return;
           settled = true;
           // 只有显式决定带回执，超时和停止不能冒充用户拒绝。
-          if (receipt && ask.call.toolCallId && origin?.kind !== "subagent") {
+          if (receipt && origin?.kind === "subagent") {
+            if (ask.call.precheck) children.answered(sessionId, origin.childId, ask.call.invocationId, ask.call.toolName, receipt);
+          } else if (receipt && ask.call.toolCallId) {
             const withNote = receipt === "deniedNote" || receipt === "savedDenyNote";
             recordReceipt(sessionId, messageId, ask.call.toolCallId, { source: receipt, note: withNote ? note : undefined });
           }

@@ -215,6 +215,18 @@ describe("buildToolRows", () => {
 });
 
 describe("runToolsToTimelineRows", () => {
+  it.each(["Read", "Edit", "Write"])("工具行、预审和人工回执沿用 %s 实际判定的路径", (name) => {
+    const [row] = runToolsToTimelineRows([{
+      name, done: true, at: 1, invocationId: "checked-call",
+      args: { path: "docs/checked.md", file_path: "docs/unrelated.md" },
+      precheck: { decision: "ask", fallback: "undecided" }, permissionSource: "allowOnce",
+    }]);
+    expect(row).toMatchObject({
+      title: "checked.md", filePath: "docs/checked.md", precheckTarget: "docs/checked.md",
+      permissionTarget: `${name} · ${name === "Read" ? "read" : "write"} · docs/checked.md`,
+    });
+  });
+
   it("面板轨迹行→时间线工具行：摘要作标题、未配对=运行中、result 作展开内容", () => {
     const rows = runToolsToTimelineRows([
       { name: "Grep", done: true, isError: false, title: "pairedRunTools", result: "无匹配", at: 1 },

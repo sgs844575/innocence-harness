@@ -20,6 +20,36 @@ const messages = [
 ];
 
 describe("toSdkMessages", () => {
+  it("同一步重复的调用编号按执行顺序匹配工具名和私有结果，不串到下一步", async () => {
+    const call = (toolName: string) => ({ type: "toolCall" as const, id: "repeated", toolName, args: {} });
+    const result = (content: string, isError = false) => ({ type: "toolResult" as const, toolCallId: "repeated", content, isError });
+    const history = [
+      { role: "assistant" as const, parts: [call("Read"), call("Write")] },
+      { role: "user" as const, parts: [result("private note", true), result("saved")] },
+      { role: "assistant" as const, parts: [call("Edit")] },
+      { role: "user" as const, parts: [result("edited")] },
+    ];
+    const before = structuredClone(history);
+    const outbound = await toSdkMessages(history);
+    expect(outbound[1]).toMatchObject({ role: "tool", content: [
+      { toolName: "Read", output: { type: "error-text", value: expect.stringContaining("private note") } },
+      { toolName: "Write", output: { type: "text", value: expect.stringContaining("saved") } },
+    ] });
+    expect(outbound[3]).toMatchObject({ role: "tool", content: [{ toolName: "Edit" }] });
+    expect(history).toEqual(before);
+  });
+
+  it("中断轮缺少的结果不能由后续同编号的调用补齐", async () => {
+    const outbound = await toSdkMessages([
+      { role: "assistant", parts: [{ type: "toolCall", id: "same", toolName: "Read", args: {} }] },
+      { role: "user", parts: [{ type: "text", text: "Continue." }] },
+      { role: "assistant", parts: [{ type: "toolCall", id: "same", toolName: "Edit", args: {} }] },
+      { role: "user", parts: [{ type: "toolResult", toolCallId: "same", content: "complete" }] },
+    ]);
+    expect(outbound[1]).toMatchObject({ role: "tool", content: [{ toolName: "Read", output: { type: "error-text" } }] });
+    expect(outbound.at(-1)).toMatchObject({ role: "tool", content: [{ toolName: "Edit", output: { type: "text" } }] });
+  });
+
   it("maps assistant calls and user tool results without replaying thinking", async () => {
     expect(await toSdkMessages(messages)).toEqual([
       {

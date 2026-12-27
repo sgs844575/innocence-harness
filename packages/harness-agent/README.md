@@ -32,6 +32,8 @@ childId: string;
 
 该值直接来自派发器已生成的子代理/运行 id，与生命周期事件和运行登记使用同一标识。宿主子会话工厂应将它作为子代理权限来源的 `childId`，不另造 id。该字段不改变父执行作用域、共享权限引擎或现有派生/续跑语义。
 
+子代理的工具调用和结果通过 `SubagentChildEvent.invocationId` 传递同一次工具执行的编号，派发器将其透传到 `SubagentLifecycleEvent.tool.invocationId`。该编号与父任务的 `parentInvocationId` 独立。旧事件可缺省编号，生命周期中不附带预审理由或人工审批附注。
+
 ## 使用
 
 ```ts

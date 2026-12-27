@@ -478,6 +478,11 @@ export interface SubagentLifecycleEvent {
   tool?: {
     name: string;
     phase: "call" | "result";
+    /** 子代理内的调用标识。旧档案可缺省。 */
+    invocationId?: string;
+    /** 以下回执仅随实时结果发送，档案中不保存。 */
+    precheck?: PermissionPrecheck;
+    permissionSource?: PermissionSource;
     isError?: boolean;
     title?: string;
     /** Complete call-phase arguments. */

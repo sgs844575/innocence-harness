@@ -2,20 +2,11 @@
 // 按 childId 索引的运行记录——delta 累加为 text、thinkingDelta/tool/textSegment
 // 载荷按事件顺序追加 entries 对话时间线（思考/正文段被工具活动打断即分段）、
 // 终态记 endedAt。进程内实况（子会话随跑随弃，不持久化）。
+import { archivedSubagentEvent } from "../../../shared/subagentIpc";
+import type { SubagentRunTool } from "./subagentTools";
 import type { SubagentLifecycleEvent, SubagentStatus } from "../../../shared/ipc";
 
-export interface SubagentRunTool {
-  name: string;
-  phase: "call" | "result";
-  isError?: boolean;
-  /** Call 阶段的参数摘要（文件名/模式/命令首行）。 */
-  title?: string;
-  /** Call 阶段的参数有界投影（供复现主时间线工具行格式）。 */
-  args?: Record<string, unknown>;
-  /** Result 阶段的输出摘录（有界）。 */
-  result?: string;
-  at: number;
-}
+export { pairedRunTools, type SubagentRunTool, type SubagentRunToolRow } from "./subagentTools";
 
 /** 对话时间线条目：一段思考文本、一段已闭合正文、一次工具活动（call/result
  *  各自成条）或一条续跑 prompt（resume 重开时追加，与初始 prompt 同形态展示）。 */
@@ -96,6 +87,7 @@ export function reduceSubagentRuns(
   at: number = Date.now(),
 ): SubagentRunsState {
   const existing = state[event.childId];
+  if (existing && existing.parentSessionId !== event.parentSessionId) return state;
   if (!existing) {
     // 面板从 started 起建档；started 之前/之外的迟到事件无档可落，忽略。
     if (event.status !== "started") return state;
@@ -243,7 +235,7 @@ export function hydrateSubagentRuns(
   const lastAt = new Map<string, number>();
   let next = filterHydrationEntries(state, entries).reduce((acc, entry) => {
     lastAt.set(entry.event.childId, Math.max(lastAt.get(entry.event.childId) ?? 0, entry.at));
-    return reduceSubagentRuns(acc, entry.event, entry.at);
+    return reduceSubagentRuns(acc, archivedSubagentEvent(entry.event), entry.at);
   }, state);
   for (const [childId, run] of Object.entries(next)) {
     if (existingIds.has(childId) || run.endedAt !== undefined) continue;
@@ -270,50 +262,6 @@ export function formatRunDuration(t: (key: string) => string, startedAt: number,
     .replace("{m}", String(Math.floor((total % 3_600) / 60)));
 }
 
-/** 面板工具轨迹行：call/result 按名配对，call 无后续 result = 进行中；
- *  result 的摘录与错误态并回同一行（展开详情用）；call 的 args 有界投影
- *  随行携带（复现主时间线富工具行用，旧档案无此字段则退化为简版行）。 */
-export interface SubagentRunToolRow {
-  name: string;
-  done: boolean;
-  isError?: boolean;
-  title?: string;
-  args?: Record<string, unknown>;
-  result?: string;
-  at: number;
-}
-
-export function pairedRunTools(tools: readonly SubagentRunTool[]): SubagentRunToolRow[] {
-  const rows: SubagentRunToolRow[] = [];
-  for (const tool of tools) {
-    if (tool.phase === "call") {
-      rows.push({
-        name: tool.name,
-        done: false,
-        ...(tool.title ? { title: tool.title } : {}),
-        ...(tool.args ? { args: tool.args } : {}),
-        at: tool.at,
-      });
-      continue;
-    }
-    const open = [...rows].reverse().find((row) => !row.done && row.name === tool.name);
-    if (open) {
-      open.done = true;
-      open.isError = tool.isError;
-      if (tool.result) open.result = tool.result;
-    } else {
-      rows.push({
-        name: tool.name,
-        done: true,
-        ...(tool.isError ? { isError: true } : {}),
-        ...(tool.result ? { result: tool.result } : {}),
-        at: tool.at,
-      });
-    }
-  }
-  return rows;
-}
-
 /** 渲染分段：续跑 prompt、思考段、正文段与「连续工具条目」组成的工具组按
  *  事件顺序交替——思考/正文被工具活动打断即成独立段落，工具不跨段合组。 */
 export type SubagentRunChunk =
@@ -324,8 +272,11 @@ export type SubagentRunChunk =
 
 export function runConversationChunks(entries: readonly SubagentRunEntry[]): SubagentRunChunk[] {
   const chunks: SubagentRunChunk[] = [];
+  // 已知调用可跨中间的正文和思考段回填结果。续跑和历史无编号事件保留原分段。
+  const pending = new Map<string, { name: string; group: SubagentRunTool[] } | null>();
   for (const entry of entries) {
     if (entry.kind === "thinking" || entry.kind === "prompt") {
+      if (entry.kind === "prompt") pending.clear();
       chunks.push({ kind: entry.kind, text: entry.text });
       continue;
     }
@@ -335,9 +286,25 @@ export function runConversationChunks(entries: readonly SubagentRunEntry[]): Sub
       else chunks.push({ kind: "text", text: entry.text });
       continue;
     }
+    const { invocationId, phase, name } = entry.tool;
+    const call = invocationId ? pending.get(invocationId) : undefined;
+    if (invocationId && phase === "result" && call && call.name === name) {
+      call.group.push(entry.tool);
+      pending.delete(invocationId);
+      continue;
+    }
     const last = chunks[chunks.length - 1];
-    if (last?.kind === "tools") last.tools.push(entry.tool);
-    else chunks.push({ kind: "tools", tools: [entry.tool] });
+    const group = last?.kind === "tools" ? last.tools : [];
+    if (last?.kind !== "tools") chunks.push({ kind: "tools", tools: group });
+    if (call === null && phase === "result") {
+      const { precheck: _precheck, permissionSource: _source, ...plain } = entry.tool;
+      group.push(plain);
+    } else {
+      group.push(entry.tool);
+    }
+    if (invocationId && phase === "call") {
+      pending.set(invocationId, pending.has(invocationId) ? null : { name, group });
+    }
   }
   return chunks;
 }

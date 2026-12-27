@@ -22,13 +22,12 @@ import {
   Search,
   SquareTerminal,
 } from "lucide-react";
-import type { PermissionSource } from "../../../../shared/ipc";
 import type { TaskRowClue } from "../../state/subagentRuns";
 import { FileCodeView } from "./FileCodeView";
 import type { CodeAppearance } from "./MarkdownView";
 import { ToolGroupRow } from "./ToolGroupRow";
 import { groupToolRows, type ToolGroupingOptions } from "./toolGrouping";
-import type { ToolRowModel } from "./toolRows";
+import { HUMAN_DECISION_SOURCES, type ToolRowModel } from "./toolRows";
 import { PermissionReceipt } from "./PermissionReceipt";
 import { PrecheckDisplay } from "./PrecheckDisplay";
 
@@ -40,10 +39,6 @@ function taskRowClue(row: ToolRowModel): TaskRowClue {
     ...(row.resultText ? { resultText: row.resultText } : {}),
   };
 }
-
-const HUMAN_DECISION_SOURCES = new Set<PermissionSource>([
-  "allowOnce", "allowedSession", "denied", "deniedNote", "savedAllow", "savedDeny", "savedDenyNote",
-]);
 
 function rowIcon(row: ToolRowModel): typeof FileText {
   switch (row.verbKey) {
@@ -271,7 +266,7 @@ export function ToolRow({
         t={t}
         precheck={row.precheck}
         toolName={row.toolName}
-        target={row.precheck ? row.filePath ?? row.command ?? row.title : undefined}
+        target={row.precheckTarget}
       />
       {row.precheck?.decision === "ask" && row.permissionSource && HUMAN_DECISION_SOURCES.has(row.permissionSource) ? (
         <div data-testid="permission-precheck-human-decision" className="mt-(--space-2) text-(length:--font-size-small) font-(--font-weight-emphasis) text-(--color-foreground-strong)">

@@ -11,6 +11,7 @@ export function toRuntimePermissionEvent(
   return {
     type: "permission",
     id: event.id,
+    ...(event.invocationId ? { invocationId: event.invocationId } : {}),
     toolName: event.toolName,
     ...(event.origin ? { origin: event.origin } : {}),
     resolution: {

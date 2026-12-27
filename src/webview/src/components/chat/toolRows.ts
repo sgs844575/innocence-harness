@@ -1,6 +1,11 @@
 // 工具行模型（纯函数，可单测）：toolCall/toolResult 配对成紧凑行——
 // 动词（编辑/写入/读取/终端…）+ 标题（文件名/命令）+ 路径 + ±diff 计数。
+import { normalizePermissionPrecheck } from "../../../../shared/permissionRulesIpc";
 import type { MessagePart, PermissionPrecheck, PermissionSource, ToolCallPart, ToolResultPart } from "../../../../shared/ipc";
+
+export const HUMAN_DECISION_SOURCES: ReadonlySet<PermissionSource> = new Set<PermissionSource>([
+  "allowOnce", "allowedSession", "denied", "deniedNote", "savedAllow", "savedDeny", "savedDenyNote",
+]);
 
 export interface ToolRowModel {
   id: string;
@@ -27,6 +32,8 @@ export interface ToolRowModel {
   permissionNote?: string;
   /** 与结果按调用 ID 关联的预审；旧记录或非法值缺失时不推断。 */
   precheck?: PermissionPrecheck;
+  /** 由调用来源选择可在预审卡中显示的目标。 */
+  precheckTarget?: string;
   /** 编辑/写入展开的 diff 明细（删除行/新增行原文）。 */
   diff?: { removed: string; added: string };
   /** 终端展开的命令摘要。 */
@@ -56,9 +63,14 @@ function countLines(text: string): number {
   return text.split("\n").length;
 }
 
-function fileTitle(args: Record<string, unknown>): { title: string; detail?: string; path?: string } {
-  const raw = typeof args.file_path === "string" ? args.file_path : typeof args.path === "string" ? args.path : "";
-  if (!raw) return { title: "" };
+function isFileTool(name: string): boolean {
+  return name === "Read" || name === "Write" || name === "Edit";
+}
+
+function fileTitle({ args, toolName }: ToolCallPart): { title: string; detail?: string; path?: string } {
+  // 内置文件工具按 path 执行权限判定，旧记录可只有 file_path。
+  const raw = isFileTool(toolName) ? args.path ?? args.file_path : args.file_path ?? args.path;
+  if (typeof raw !== "string" || !raw) return { title: "" };
   const normalized = raw.replace(/\\/g, "/");
   const segments = normalized.split("/").filter(Boolean);
   const title = segments.pop() ?? raw;
@@ -78,7 +90,7 @@ function summarize(call: ToolCallPart): Omit<ToolRowModel, "running" | "isError"
   let todos: TodoItem[] | undefined;
 
   if (verbKey === "tool.verb.edit" || verbKey === "tool.verb.write" || verbKey === "tool.verb.read") {
-    ({ title, detail, path: filePath } = fileTitle(args));
+    ({ title, detail, path: filePath } = fileTitle(call));
     if (verbKey !== "tool.verb.read") {
       const nextText = typeof args.content === "string" ? args.content : typeof args.new_string === "string" ? args.new_string : "";
       const prevText = typeof args.old_string === "string" ? args.old_string : "";
@@ -163,30 +175,6 @@ function permissionNote(source: PermissionSource | undefined, content: string | 
   return note.trim().length > 0 ? note : undefined;
 }
 
-function validPrecheck(value: unknown): PermissionPrecheck | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const candidate = value as { decision?: unknown; reason?: unknown; cached?: unknown; fallback?: unknown };
-  if (candidate.decision === "allow" || candidate.decision === "deny") {
-    if (typeof candidate.reason !== "string") return undefined;
-    if (candidate.cached !== undefined && typeof candidate.cached !== "boolean") return undefined;
-    return {
-      decision: candidate.decision,
-      reason: candidate.reason,
-      ...(candidate.cached === true ? { cached: true } : {}),
-    };
-  }
-  if (candidate.decision === "ask") {
-    if (candidate.fallback !== "undecided" && candidate.fallback !== "timeout" && candidate.fallback !== "error") return undefined;
-    if (candidate.reason !== undefined && typeof candidate.reason !== "string") return undefined;
-    return {
-      decision: "ask",
-      fallback: candidate.fallback,
-      ...(candidate.reason !== undefined ? { reason: candidate.reason } : {}),
-    };
-  }
-  return undefined;
-}
-
 function permissionProjection(call: ToolCallPart, source: PermissionSource | undefined, content?: string, noteStart?: number) {
   const note = permissionNote(source, content, noteStart);
   return {
@@ -202,13 +190,15 @@ export function buildToolRows(parts: readonly MessagePart[]): ToolRowModel[] {
   const results = new Map(parts.filter((p): p is ToolResultPart => p.type === "toolResult").map((p) => [p.toolCallId, p]));
   return calls.map((call) => {
     const result = results.get(call.id);
+    const summary = summarize(call);
+    const precheck = normalizePermissionPrecheck(result?.precheck);
     return {
-      ...summarize(call),
+      ...summary,
       running: result === undefined,
       isError: result?.isError === true,
       resultText: result?.content,
       ...(result?.permissionSource ? permissionProjection(call, result.permissionSource, result.content, result.permissionNoteStart) : {}),
-      ...(result?.precheck ? { precheck: validPrecheck(result.precheck) } : {}),
+      ...(precheck ? { precheck, precheckTarget: summary.filePath ?? summary.command ?? summary.title } : {}),
     };
   });
 }
@@ -221,6 +211,8 @@ export interface TodoItem {
 /** 面板轨迹行的最小形状（state/subagentRuns 的 SubagentRunToolRow 同构，
  *  结构化入参避免本模块反向依赖 state 层）。 */
 export interface RunToolRowInput {
+  invocationId?: string;
+  precheck?: PermissionPrecheck;
   name: string;
   done: boolean;
   isError?: boolean;
@@ -241,30 +233,32 @@ export interface RunToolRowInput {
 export function runToolsToTimelineRows(tools: readonly RunToolRowInput[]): ToolRowModel[] {
   return tools.map((tool, index) => {
     const call: ToolCallPart = { type: "toolCall", id: `run-tool-${index}`, toolName: tool.name, args: tool.args ?? {} };
-    const projection = tool.done && tool.permissionSource
-      ? permissionProjection(call, tool.permissionSource, tool.result, tool.permissionNoteStart)
-      : {};
-    if (tool.args) {
-      const summary = summarize(call);
-      return {
-        ...summary,
-        title: summary.title || tool.title || "",
-        running: !tool.done,
-        isError: tool.isError === true,
-        ...(tool.result !== undefined ? { resultText: tool.result } : {}),
-        ...projection,
-      };
-    }
-    return {
-      id: `run-tool-${index}`,
-      toolName: tool.name,
-      verbKey: verbKeyFor(tool.name),
-      title: tool.title ?? "",
+    const summary: Omit<ToolRowModel, "running" | "isError"> = tool.args
+      ? summarize(call)
+      : { id: call.id, toolName: tool.name, verbKey: verbKeyFor(tool.name), title: "" };
+    const row: ToolRowModel = {
+      ...summary,
+      title: summary.title || tool.title || "",
       running: !tool.done,
       isError: tool.isError === true,
       ...(tool.result !== undefined ? { resultText: tool.result } : {}),
-      ...projection,
     };
+    if (!tool.done) return row;
+    // 兼容已有的显式回执投影。无调用编号的历史配对不会传入实况预审或来源。
+    if (tool.invocationId === undefined && tool.precheck === undefined && tool.permissionSource) {
+      return { ...row, ...permissionProjection(call, tool.permissionSource, tool.result, tool.permissionNoteStart) };
+    }
+    const precheck = tool.invocationId && normalizePermissionPrecheck(tool.precheck);
+    if (!precheck) return row;
+    // 子代理预审只重复已知文件路径，命令和其他原始参数留在原工具行。
+    const path = isFileTool(tool.name) ? summary.filePath : undefined;
+    row.precheck = precheck;
+    row.precheckTarget = path;
+    if (precheck.decision === "ask" && tool.permissionSource && HUMAN_DECISION_SOURCES.has(tool.permissionSource)) {
+      row.permissionSource = tool.permissionSource;
+      row.permissionTarget = path ? permissionTarget({ ...call, args: { path } }) : tool.name;
+    }
+    return row;
   });
 }
 

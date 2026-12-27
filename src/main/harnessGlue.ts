@@ -57,7 +57,6 @@ import { accountTokensRoot, createMcpAuthorizationPort } from "./accountAuth";
 import { sessionHasFinishedTurn, summarizeSessionUsage } from "./sessionUsage";
 import * as sessions from "./sessions";
 import { ensureSessionScratchDir } from "./sessionScratch";
-import { appendSubagentHistoryEvent } from "./subagentHistoryStore";
 import { appDataRoot } from "./appDataRoot";
 import { getMainWindow } from "./appWindow";
 import { computerActivity } from "./computerActivity";
@@ -710,14 +709,6 @@ const runtime = new HarnessRuntime({
       () => settings.questionAutoContinue === true,
       permissionRoot,
     ),
-    onSubagentLifecycle: (event) => {
-      // 广播实况的同时落盘档案（delta 不落盘，见 subagentHistoryStore）——
-      // 渲染层重启后按会话回放建档，历史运行才可再查看。档案 sidecar 与主
-      // 转录同目录，路径经会话外观的文件映射解析。
-      appendSubagentHistoryEvent(sessions.sessionSubagentHistoryFile(event.parentSessionId), event, Date.now());
-      const win = getMainWindow();
-      if (win && !win.isDestroyed()) win.webContents.send(IPC.subagentLifecycle, event);
-    },
   },
 });
 

@@ -20,6 +20,31 @@ export type PermissionPrecheck =
   | { decision: "allow" | "deny"; reason: string; cached?: boolean }
   | { decision: "ask"; fallback: "undecided" | "timeout" | "error"; reason?: string };
 
+/** 实时回执只透传已知字段，不复制权限请求、原始错误或拒绝附注。 */
+export function normalizePermissionPrecheck(value: unknown): PermissionPrecheck | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const candidate = value as { decision?: unknown; reason?: unknown; cached?: unknown; fallback?: unknown };
+  if (candidate.decision === "allow" || candidate.decision === "deny") {
+    if (typeof candidate.reason !== "string") return undefined;
+    if (candidate.cached !== undefined && typeof candidate.cached !== "boolean") return undefined;
+    return {
+      decision: candidate.decision,
+      reason: candidate.reason,
+      ...(candidate.cached === true ? { cached: true } : {}),
+    };
+  }
+  if (candidate.decision === "ask") {
+    if (candidate.fallback !== "undecided" && candidate.fallback !== "timeout" && candidate.fallback !== "error") return undefined;
+    if (candidate.reason !== undefined && typeof candidate.reason !== "string") return undefined;
+    return {
+      decision: "ask",
+      fallback: candidate.fallback,
+      ...(candidate.reason !== undefined ? { reason: candidate.reason } : {}),
+    };
+  }
+  return undefined;
+}
+
 export type PermissionRuleKind = "allow" | "deny";
 export type PermissionRuleErrorCode =
   | "noWorkspace" | "planKind" | "ambiguous" | "configInvalid" | "readFailed"

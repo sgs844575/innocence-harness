@@ -162,10 +162,11 @@ describe("G-09a WP1 detailed precheck contracts", () => {
     expect(resolution.decision).toBe(decision);
   });
 
-  it("passes a fresh classifier copy without precheck or toolCallId and never mutates the request", async () => {
+  it("passes a fresh classifier copy without precheck or correlation ids and never mutates the request", async () => {
     const req: PermissionRequest = {
       ...writeRequest("src/a.ts", { command: "private-token" }),
       toolCallId: "call-correlation-1",
+      invocationId: "child-invocation-1",
       origin: { kind: "subagent", childId: "child-1" },
       precheck: {
         decision: "ask",
@@ -202,12 +203,14 @@ describe("G-09a WP1 detailed precheck contracts", () => {
     if (!snapshot) throw new Error("Expected the detailed classifier to receive a request snapshot");
     expect(Object.hasOwn(snapshot, "precheck")).toBe(false);
     expect(Object.hasOwn(snapshot, "toolCallId")).toBe(false);
+    expect(Object.hasOwn(snapshot, "invocationId")).toBe(false);
     expect(snapshot.args).toEqual(req.args);
     expect(snapshot.resource).toEqual(req.resource);
     expect(snapshot.origin).toEqual(req.origin);
     expect(JSON.stringify(req)).toBe(before);
     expect(asked[0]).not.toBe(req);
     expect(asked[0]?.toolCallId).toBe("call-correlation-1");
+    expect(asked[0]?.invocationId).toBe("child-invocation-1");
     expect(asked[0]?.precheck).toEqual({ decision: "ask", fallback: "undecided", reason: "Still undecided." });
     expect(audit[0]?.request).toBe(req);
     expect(JSON.stringify(audit[0]?.request.precheck)).not.toContain("private-token");

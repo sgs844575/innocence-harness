@@ -1,7 +1,6 @@
 // 子代理会话事件转发（createSpawnerChildSession 直测，静态脊柱）：
 // 子会话内部的 toolCall/toolResult 转发给宿主——call 携带 args、result 携带
-// 输出文本（spawner 将其投影为一行 title/有界摘录后才进入 lifecycle，原始
-// 载荷不出 spawner），result 事件经局部 toolCallId→name 表补回工具名。
+// 输出文本。按本次调用的 invocationId 为 result 补回工具名。
 import { describe, expect, it } from "vitest";
 import { PermissionEngine } from "@innocenceharness/harness-permissions";
 import type { SpawnerChildMaterials, SubagentChildEvent } from "@innocenceharness/harness-agent";
@@ -73,9 +72,51 @@ describe("spawner child event forwarding", () => {
 
     expect(result.finalText).toBe("子代理结论");
     expect(events).toContainEqual({ type: "thinking", text: "推理" } as SubagentChildEvent);
-    expect(events).toContainEqual({ type: "toolCall", name: "Probe", args: {} });
-    expect(events).toContainEqual({ type: "toolResult", name: "Probe", isError: false, result: "probe-done" });
+    const invocationId = events.find((event) => event.type === "toolCall")?.invocationId;
+    expect(invocationId).toEqual(expect.any(String));
+    expect(events).toContainEqual({ type: "toolCall", name: "Probe", args: {}, invocationId });
+    expect(events).toContainEqual({ type: "toolResult", name: "Probe", isError: false, result: "probe-done", invocationId });
     expect(events).toContainEqual({ type: "text", text: "子代理结论" });
     await child.dispose();
+  });
+
+  it("模型复用同一个调用编号时，重叠执行的工具结果仍指向原调用", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let first = true;
+    const child = await createSpawnerChildSession(parentOptions(), {
+      ...materials(),
+      provider: {
+        id: "parallel",
+        async *chat(): AsyncIterable<Delta> {
+          if (first) {
+            first = false;
+            yield { type: "toolCall", id: "same", toolName: "First", args: {} };
+            yield { type: "toolCall", id: "same", toolName: "Second", args: {} };
+          } else yield { type: "text", text: "Done" };
+        },
+      },
+      tools: [
+        { ...probeTool(), name: "First", async execute() { await gate; return { content: "first" }; } },
+        { ...probeTool(), name: "Second", async execute() { return { content: "second" }; } },
+      ],
+    });
+    try {
+      const events: SubagentChildEvent[] = [];
+      await child.run("Run both tools.", undefined, {}, (event) => {
+        events.push(event);
+        if (event.type === "toolCall" && event.name === "Second") release();
+      });
+      const calls = events.filter((event) => event.type === "toolCall");
+      expect(calls.map((event) => event.name)).toEqual(["First", "Second"]);
+      expect(new Set(calls.map((event) => event.invocationId)).size).toBe(2);
+      for (const { name, invocationId } of calls) {
+        expect(invocationId).toEqual(expect.any(String));
+        expect(events).toContainEqual({ type: "toolResult", name, invocationId, result: name.toLowerCase(), isError: false });
+      }
+    } finally {
+      release();
+      await child.dispose();
+    }
   });
 });

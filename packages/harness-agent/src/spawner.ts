@@ -426,6 +426,7 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
           tool: {
             name: event.name,
             phase: "call",
+            ...(event.invocationId ? { invocationId: event.invocationId } : {}),
             ...(title ? { title } : {}),
             ...(event.args ? { args: { ...event.args } } : {}),
           },
@@ -438,6 +439,7 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
           tool: {
             name: event.name,
             phase: "result",
+            ...(event.invocationId ? { invocationId: event.invocationId } : {}),
             isError: event.isError,
             ...(event.result ? { result: event.result } : {}),
           },

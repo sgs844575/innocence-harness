@@ -29,7 +29,9 @@ function basenameOf(rawPath: string): string {
 export function summarizeToolTitle(name: string, args: Record<string, unknown> | undefined): string | undefined {
   if (!args) return undefined;
   const lower = name.toLowerCase();
-  const filePath = str(args, "file_path") ?? str(args, "path");
+  const filePath = name === "Read" || name === "Write" || name === "Edit"
+    ? str(args, "path") ?? str(args, "file_path")
+    : str(args, "file_path") ?? str(args, "path");
   if (filePath) return basenameOf(filePath);
   const pattern = str(args, "pattern") ?? str(args, "query");
   if (pattern) return clipOneLine(pattern);

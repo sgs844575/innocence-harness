@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { SubagentLifecycleEvent } from "../shared/ipc";
+import { archivedSubagentEvent } from "../shared/subagentIpc";
 
 /** 一条落盘记录：事件 + 事件时刻（reducer 回放需要真实时间轴）。 */
 export interface SubagentHistoryEntry {
@@ -34,7 +35,7 @@ export function appendSubagentHistoryEvent(file: string | null, event: SubagentL
       fs.mkdirSync(dir, { recursive: true });
       ensuredDirs.add(dir);
     }
-    fs.appendFileSync(file, `${JSON.stringify({ at, event })}\n`, "utf8");
+    fs.appendFileSync(file, `${JSON.stringify({ at, event: archivedSubagentEvent(event) })}\n`, "utf8");
   } catch {
     // 档案写失败不阻断事件转发与聊天轮次。
   }
@@ -63,7 +64,7 @@ export function readSubagentHistory(file: string | null): SubagentHistoryEntry[]
         typeof (parsed.event as SubagentLifecycleEvent).parentSessionId === "string" &&
         typeof (parsed.event as SubagentLifecycleEvent).status === "string"
       ) {
-        entries.push({ at: parsed.at, event: parsed.event as SubagentLifecycleEvent });
+        entries.push({ at: parsed.at, event: archivedSubagentEvent(parsed.event as SubagentLifecycleEvent) });
       }
     } catch {
       // 坏行（截断/手改）：跳过，后续行仍可回放。

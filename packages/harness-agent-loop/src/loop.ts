@@ -316,6 +316,7 @@ export async function runLoop(
     resolveAttachment,
   } = opts;
   const toolTimeoutMs = opts.toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
+  const isChildRun = opts.permissionOrigin?.kind === "subagent";
 
   // Shallow copy: history owns its entries even when the caller reuses the
   // canonical Message object it passed in.
@@ -422,19 +423,19 @@ export async function runLoop(
       /** Per-call preparation. Complete args are carried unchanged by
        * history, events, permission requests and audit records. */
       interface PreparedCall {
-        part: ToolCallPart;
         tool?: Tool;
         ctx?: ToolContext;
         resource?: PermissionResource;
         args: Record<string, unknown>;
         failure?: string;
       }
-      const prepared = new Map<string, PreparedCall>();
+      // 模型可能在同一步复用调用 ID。用原始调用对象区分参数、资源和执行作用域。
+      const prepared = new Map<ToolCallPart, PreparedCall>();
       for (const part of calls) {
         const completeArgs = structuredClone(part.args);
         const tool = tools.get(part.toolName);
         if (!tool) {
-          prepared.set(part.id, { part, tool: undefined, args: completeArgs });
+          prepared.set(part, { args: completeArgs });
           continue;
         }
         // Fresh scope per invocation — never a session-level reused one —
@@ -453,12 +454,11 @@ export async function runLoop(
         try {
           await tool.validateArgs?.(structuredClone(completeArgs));
           const resource = await tool.permissionResource(structuredClone(completeArgs), invocationCtx);
-          prepared.set(part.id, { part, tool, ctx: invocationCtx, resource, args: completeArgs });
+          prepared.set(part, { tool, ctx: invocationCtx, resource, args: completeArgs });
         } catch (error) {
           // Keep the original invocation visible even when preparation fails.
           const reason = formatUnknownError(error);
-          prepared.set(part.id, {
-            part,
+          prepared.set(part, {
             tool,
             ctx: invocationCtx,
             args: completeArgs,
@@ -470,7 +470,7 @@ export async function runLoop(
       // Persisted assistant message: tool arguments enter history unchanged.
       const withCompleteArgs = (part: MessagePart): MessagePart =>
         part.type === "toolCall"
-          ? { ...part, args: structuredClone(prepared.get(part.id)?.args ?? part.args) }
+          ? { ...part, args: structuredClone(prepared.get(part)!.args) }
           : part;
       // 合并一次、两处共享同一结果（mergeTextParts 历史上会改写入参 text，
       // 二次调用会把正文拼重）。
@@ -489,7 +489,7 @@ export async function runLoop(
       const resultParts: ToolResultPart[] = [];
       const inflight: Promise<void>[] = [];
       for (const [index, part] of calls.entries()) {
-        const item = prepared.get(part.id)!;
+        const item = prepared.get(part)!;
         const started = Date.now();
         const toolTrace = part.toolName.startsWith("mcp__")
           ? telemetry?.startMcpCall({
@@ -509,21 +509,23 @@ export async function runLoop(
           content: string,
           isError: boolean,
           outcome: ToolOutcome,
-          images?: ToolImage[],
+          { images, denialNote }: { images?: ToolImage[]; denialNote?: string } = {},
         ) => {
+          // 子代理事件会被归档，附注只随本次工具结果进入子代理的模型历史。
+          const modelContent = denialNote === undefined ? content : `${content}\n\nUser note:\n${denialNote}`;
           // 图像只进历史（provider 映射消费），事件保持精简：UI/IPC 面
           // 不承载几百 KB 的 base64。
           resultParts[index] = {
             type: "toolResult",
             toolCallId: part.id,
-            content,
+            content: modelContent,
             ...(images && images.length > 0 ? { images } : {}),
             isError: isError || undefined,
           };
           onEvent({
             type: "toolResult",
             toolCallId: part.id,
-            content,
+            content: isChildRun ? content : modelContent,
             isError: isError || undefined,
             durationMs: Date.now() - started,
             invocationId,
@@ -561,12 +563,16 @@ export async function runLoop(
           continue;
         }
 
+        const correlation = {
+          ...(opts.permissionOrigin ? { origin: opts.permissionOrigin } : {}),
+          ...(isChildRun ? { invocationId } : {}),
+        };
         const request: PermissionRequest = {
           toolName: item.tool.name,
           resource: item.resource!,
           args: structuredClone(item.args),
           toolCallId: part.id,
-          ...(opts.permissionOrigin ? { origin: opts.permissionOrigin } : {}),
+          ...correlation,
         };
         let resolution;
         let denialNote: string | undefined;
@@ -590,13 +596,11 @@ export async function runLoop(
           id: part.id,
           toolName: part.toolName,
           resolution,
-          ...(opts.permissionOrigin ? { origin: opts.permissionOrigin } : {}),
+          ...correlation,
         });
 
         if (resolution.decision === "deny") {
-          failClosed(
-            `Permission denied: ${resolution.reasonCode ?? resolution.via}${denialNote !== undefined ? `\n\nUser note:\n${denialNote}` : ""}`,
-          );
+          finish(`Permission denied: ${resolution.reasonCode ?? resolution.via}`, true, "error", { denialNote });
           continue;
         }
 
@@ -646,7 +650,7 @@ export async function runLoop(
               result.content,
               result.isError === true,
               result.isError === true ? "error" : "success",
-              result.images,
+              { images: result.images },
             );
           } catch (err) {
             // Tool failures feed back to the model instead of killing the loop.

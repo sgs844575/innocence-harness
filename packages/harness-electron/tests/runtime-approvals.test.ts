@@ -348,6 +348,70 @@ describe("G-04 WP3b runtime approvals", () => {
     });
   });
 
+  it("子代理预审转人工时调用、询问、决定和结果共用一次执行编号，理由与附注不进入生命周期", async () => {
+    await inTemporaryWorkspace(async (workspaceRoot) => {
+      const note = "private-denial-note";
+      const precheck = { decision: "ask", fallback: "undecided", reason: "private-precheck-reason" } as const;
+      const recorded = hooks({ response: "deny", note });
+      let first = true;
+      let modelHistory = "";
+      const parent = await AgentSession.create({
+        allowStaticSpine: true,
+        workspaceRoot,
+        plugins: [readToolPlugin()],
+        provider: {
+          id: "child-precheck",
+          async *chat(request): AsyncIterable<Delta> {
+            if (first) {
+              first = false;
+              yield { type: "toolCall", id: "read", toolName: "Read", args: { path: "guide.md" } };
+            } else {
+              modelHistory = JSON.stringify(request.messages);
+              yield { type: "text", text: "Done" };
+            }
+          },
+        },
+        permission: {
+          mode: "ask",
+          classifier: { classify: async () => undefined, classifyDetailed: async () => precheck },
+          decider: { ask: (call) => recorded.askPermission("parent", "message", { requestId: "ask", call }) },
+        },
+        logger: recorded.log,
+        lifecycle: { emit: (event) => recorded.lifecycle.push(event) },
+        permissionEvent: (event) => recorded.permissions.push(event),
+      });
+      try {
+        await parent.spawner.run({
+          systemPrompt: "Read the requested guide.",
+          prompt: "Read guide.md.",
+          tools: ["Read"],
+          parentScope: { sessionId: "parent", toolName: "Task", invocationId: "spawn" },
+        });
+        const activities = recorded.lifecycle.filter((event) => event.tool);
+        const invocationId = activities[0]?.tool?.invocationId;
+        expect(invocationId).toEqual(expect.any(String));
+        expect(invocationId).not.toBe("spawn");
+        expect(activities.map((event) => event.tool)).toMatchObject([
+          { name: "Read", phase: "call", invocationId },
+          { name: "Read", phase: "result", invocationId, isError: true },
+        ]);
+        const origin = { kind: "subagent", childId: activities[0]!.childId };
+        expect(recorded.asks).toMatchObject([{ ask: { call: { origin, invocationId, precheck } } }]);
+        expect(recorded.permissions).toMatchObject([{
+          id: "read", invocationId, origin, resolution: { decision: "deny", via: "ask", precheck },
+        }]);
+        expect(modelHistory).toContain(note);
+        expect(modelHistory).not.toContain(precheck.reason);
+        expect(JSON.stringify(recorded.permissions)).not.toContain(note);
+        const visible = JSON.stringify([recorded.lifecycle, recorded.logs]);
+        expect(visible).not.toContain(precheck.reason);
+        expect(visible).not.toContain(note);
+      } finally {
+        await parent.dispose();
+      }
+    });
+  });
+
   it("AC-3/13: cancels a real child while it awaits an ask and settles without leaking the note", async () => {
     await inTemporaryWorkspace(async (workspaceRoot) => {
       const recorded = hooks("allow");

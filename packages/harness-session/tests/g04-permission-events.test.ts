@@ -27,6 +27,7 @@ describe("G-04 permission event contract", () => {
       id: "call-1",
       toolName: "Read",
       origin,
+      ...(origin.kind === "subagent" ? { invocationId: "child-invocation" } : {}),
       resolution: {
         decision: "allow",
         via: "ask",
@@ -39,6 +40,7 @@ describe("G-04 permission event contract", () => {
 
     expect(seen).toEqual([event]);
     expect(seen[0]).toMatchObject({ origin });
+    if (origin.kind === "subagent") expect(seen[0]).toHaveProperty("invocationId", "child-invocation");
   });
 
   it("broadcasts legacy permission events with neither origin field", async () => {
@@ -57,5 +59,6 @@ describe("G-04 permission event contract", () => {
 
     expect(seen).toEqual([event]);
     expect(Object.hasOwn(seen[0]!, "origin")).toBe(false);
+    expect(Object.hasOwn(seen[0]!, "invocationId")).toBe(false);
   });
 });

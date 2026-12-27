@@ -5,13 +5,18 @@ import type { Message } from "@innocenceharness/harness-providers";
 import { toSdkMessages } from "../src/message-mapping";
 
 describe("incomplete tool history replay", () => {
-  it.each([false, true])("repairs missing results before a continuation: %s", async (continueTurn) => {
+  it.each([
+    { continueTurn: false, withImage: false },
+    { continueTurn: true, withImage: false },
+    { continueTurn: true, withImage: true },
+  ])("repairs missing results before a continuation: %o", async ({ continueTurn, withImage }) => {
     const history: Message[] = [{ role: "assistant", parts: [
       { type: "text", text: "Checking." },
       { type: "toolCall", id: "missing", toolName: "inspect", args: {} },
       { type: "toolCall", id: "done", toolName: "inspect", args: {} },
     ] }, { role: "user", parts: [
-      { type: "toolResult", toolCallId: "done", content: "Actual output" },
+      { type: "toolResult", toolCallId: "done", content: "Actual output",
+        ...(withImage ? { images: [{ mediaType: "image/png", data: "WQ==" }] } : {}) },
     ] }];
     if (continueTurn) history.push({ role: "user", parts: [{ type: "text", text: "Continue." }] });
     const snapshot = structuredClone(history);
@@ -23,6 +28,7 @@ describe("incomplete tool history replay", () => {
     expect(mapped[2]).toMatchObject({ role: "tool", content: [{
       toolCallId: "done", output: { type: "text", value: expect.stringContaining("Actual output") },
     }] });
+    if (withImage) expect(mapped[3]?.role).toBe("user");
     const model = new MockLanguageModelV3({ doGenerate: {
       content: [{ type: "text", text: "Resumed." }],
       finishReason: { unified: "stop", raw: "stop" },

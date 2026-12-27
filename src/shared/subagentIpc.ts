@@ -1,4 +1,13 @@
 import type { CatalogPreset, SavedPreset } from "@innocenceharness/plugin-subagent";
+import type { SubagentLifecycleEvent } from "./ipc";
+
+/** 档案只保存工具轨迹。读回时也不采信旧文件中的实时预审字段。 */
+export function archivedSubagentEvent(event: SubagentLifecycleEvent): SubagentLifecycleEvent {
+  if (!event.tool || typeof event.tool !== "object") return event;
+  const { precheck: _precheck, permissionSource: _source, ...tool } = event.tool;
+  return { ...event, tool };
+}
+
 export type { CatalogPreset, SavedPreset };
 export const SubagentSettingsChannels = {
   subagentWorkspaces: "subagent-settings:workspaces",

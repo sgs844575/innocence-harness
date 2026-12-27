@@ -222,6 +222,30 @@ describe("spawner lifecycle port", () => {
     expect(lifecycle[completedIndex - 1]).toMatchObject({ status: "running", textSegment: "结论" });
   });
 
+  it("子代理同名工具乱序结束时保留每次调用的编号，旧事件仍无编号", async () => {
+    const lifecycle: SubagentLifecycleEvent[] = [];
+    const { factory, gates } = makeFactory({
+      childEvents: [
+        { type: "toolCall", name: "Read", invocationId: "one" },
+        { type: "toolCall", name: "Read", invocationId: "two" },
+        { type: "toolResult", name: "Read", invocationId: "two", isError: false, result: "second" },
+        { type: "toolResult", name: "Read", invocationId: "one", isError: true, result: "first" },
+        { type: "toolCall", name: "Read" },
+        { type: "toolResult", name: "Read", isError: false },
+      ],
+    });
+    const ctx = await withSpawner({ sessionFactory: factory, lifecycle: { emit: (event) => lifecycle.push(event) } });
+    await runOne(ctx, gates);
+    expect(lifecycle.flatMap((event) => event.tool ?? [])).toStrictEqual([
+      { name: "Read", phase: "call", invocationId: "one" },
+      { name: "Read", phase: "call", invocationId: "two" },
+      { name: "Read", phase: "result", invocationId: "two", isError: false, result: "second" },
+      { name: "Read", phase: "result", invocationId: "one", isError: true, result: "first" },
+      { name: "Read", phase: "call" },
+      { name: "Read", phase: "result", isError: false },
+    ]);
+  });
+
   it("closes assistant text into textSegment at tool-activity boundaries (args bounded)", async () => {
     const lifecycle: SubagentLifecycleEvent[] = [];
     const { factory, gates } = makeFactory({

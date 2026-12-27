@@ -7,6 +7,10 @@ describe("summarizeToolTitle", () => {
     expect(summarizeToolTitle("Edit", { path: "src/b/c.ts" })).toBe("c.ts");
   });
 
+  it.each(["Read", "Write", "Edit"])("%s 使用权限判定的路径，旧字段只作兼容", (name) => {
+    expect(summarizeToolTitle(name, { path: "checked.md", file_path: "unrelated.md" })).toBe("checked.md");
+  });
+
   it("搜索工具取 pattern/query（多行取首行）", () => {
     expect(summarizeToolTitle("Grep", { pattern: "reduceSubagentRuns" })).toBe("reduceSubagentRuns");
     expect(summarizeToolTitle("Glob", { pattern: "**/*.spec.ts" })).toBe("**/*.spec.ts");

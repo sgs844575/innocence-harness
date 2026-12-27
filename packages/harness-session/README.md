@@ -29,6 +29,7 @@
 {
   type: "permission";
   id: string;
+  invocationId?: string;
   toolName: string;
   resolution: PermissionResolution;
   origin?: PermissionOrigin;
@@ -37,7 +38,7 @@
 
 `origin` 由循环从运行时实际发起者填入；会话服务只透传广播，不根据会话 id 推断来源。旧事件没有 `origin`，回放与消费者按未知来源处理。`resolution.source` 与 `resolution.reasonCode` 同样保持可选，避免把缺失信息误报为项目规则或会话授权。
 
-用户拒绝附注不属于事件契约，不进入 `HarnessEvent`。
+子代理的 `permission` 事件使用与 `toolCall`、`toolResult` 一致的 `invocationId` 关联调用。权限事件和子代理工具结果事件均不携带用户拒绝附注。
 
 ## 使用
 

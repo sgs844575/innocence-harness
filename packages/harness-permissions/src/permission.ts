@@ -354,7 +354,7 @@ export class PermissionEngine {
 
     let precheck: PermissionPrecheck | undefined;
     if (!planMustAsk && this.classifier) {
-      const { toolCallId: _toolCallId, precheck: _precheck, ...classificationRequest } = request;
+      const { toolCallId: _toolCallId, invocationId: _invocationId, precheck: _precheck, ...classificationRequest } = request;
       const input: PermissionClassificationInput = {
         request: classificationRequest,
         tool: { readOnly: toolMeta.readOnly, sideEffect: toolMeta.sideEffect ?? "unknown" },
