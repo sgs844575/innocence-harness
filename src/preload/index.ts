@@ -3,6 +3,7 @@ import { McpSettingsChannels } from "../shared/mcpSettingsIpc";
 // process. Exposes a minimal, typed API surface (contextBridge) with
 // sandbox + contextIsolation and no Node in the renderer.
 import { contextBridge, ipcRenderer } from "electron";
+import { appUpdateChannels } from "../shared/appUpdateIpc";
 import { MemoryIpcChannels } from "../shared/memoryIpc";
 import { SubagentSettingsChannels } from "../shared/subagentIpc";
 import { PluginCatalogChannels } from "../shared/pluginCatalogIpc";
@@ -87,6 +88,11 @@ const api: InnocenceCodeApi = {
   memoryReadFile: (target, name) => ipcRenderer.invoke(MemoryIpcChannels.memoryReadFile, target, name),
   memoryOpenFile: (target, name, action) => ipcRenderer.invoke(MemoryIpcChannels.memoryOpenFile, target, name, action),
   getAppInfo: () => ipcRenderer.invoke(IPC.appInfo),
+  getAppUpdate: () => ipcRenderer.invoke(appUpdateChannels.get),
+  checkAppUpdate: () => ipcRenderer.invoke(appUpdateChannels.check),
+  downloadAppUpdate: () => ipcRenderer.invoke(appUpdateChannels.download),
+  installAppUpdate: () => ipcRenderer.invoke(appUpdateChannels.install),
+  onAppUpdate: (cb) => subscribe(appUpdateChannels.changed, cb as never),
   getAppMetrics: () => ipcRenderer.invoke(IPC.appMetrics),
   exportLogs: () => ipcRenderer.invoke(IPC.appExportLogs),
   getDataRoot: () => ipcRenderer.invoke(IPC.appGetDataRoot),

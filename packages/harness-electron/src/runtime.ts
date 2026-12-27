@@ -315,6 +315,11 @@ export class HarnessRuntime {
     return this.cache.isRunning(routeCacheKey(sessionId, routeId || DEFAULT_ROUTE_ID));
   }
 
+  /** 汇总所有会话的运行态，包含已切走的任务分支和后台回合。 */
+  hasRunningRoutes(): boolean {
+    return this.cache.hasRunningRoutes();
+  }
+
   /**
    * Rewinds one route's in-memory history to its first `keptUserTurns` user
    * turns (a turn starts at a user message carrying text — the loop's

@@ -108,7 +108,7 @@ export interface HarnessSettings extends BrowserSettings, ComputerSettings {
    *  扩展名承接工作台焦点文件的诊断；空数组/缺省 = 不启用。坏项在
    *  归一化时剔除，服务消费端再做严格校验（harness-lsp）。 */
   languageServers?: LanguageServerSetting[];
-  /** 出口流量 HTTP 代理 URL；"" = 直连（渲染层跟随系统代理）。重启生效。 */
+  /** 出口流量 HTTP 代理 URL。留空时保留环境变量，重启生效。 */
   httpProxy?: string;
   /** 代理绕过主机列表（英文逗号分隔）；重启生效。 */
   proxyBypass?: string;
@@ -116,9 +116,9 @@ export interface HarnessSettings extends BrowserSettings, ComputerSettings {
   customCaCert?: string;
   /** Chromium 硬件加速；默认开，关闭需重启生效。 */
   hardwareAcceleration?: boolean;
-  /** 接受预览版更新通道；默认关。（更新器落地前仅持久化偏好。） */
+  /** 保留旧预览版偏好，目前仅支持稳定版。 */
   previewUpdates?: boolean;
-  /** 检测到更新后自动下载；默认开。（更新器落地前仅持久化偏好。） */
+  /** 稳定版自动检查与下载，默认开。 */
   autoDownloadUpdates?: boolean;
   /** 任务完成/失败/待确认时发送桌面通知；默认开。 */
   taskNotifications?: boolean;

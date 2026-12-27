@@ -85,6 +85,11 @@ export class RouteSessionCache {
     return this.running.has(key);
   }
 
+  /** 路由构建期间也算忙；已完成并保留在 sessions 的会话不计入。 */
+  hasRunningRoutes(): boolean {
+    return this.running.size > 0 || this.building.size > 0;
+  }
+
   /** Registers the run controller of one key; one route runs one turn at a time. */
   startRun(key: string, controller: AbortController): void {
     this.running.set(key, controller);

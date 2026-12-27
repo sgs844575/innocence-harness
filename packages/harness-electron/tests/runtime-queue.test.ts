@@ -118,8 +118,11 @@ describe("HarnessRuntime queue lane", () => {
     const third = send(runtime, "q-1", "问三", "m3", "queue", dispositions.m3);
     // 全程忙闲面无空档：排队期间路由始终 running。
     expect(runtime.isRouteRunning("q-1")).toBe(true);
+    await first;
+    expect(runtime.hasRunningRoutes()).toBe(true);
     await Promise.all([first, second, third]);
     expect(runtime.isRouteRunning("q-1")).toBe(false);
+    expect(runtime.hasRunningRoutes()).toBe(false);
 
     expect(dispositions.m1).toEqual(["started"]);
     expect(dispositions.m2).toEqual(["queued", "started"]);
@@ -217,6 +220,7 @@ describe("HarnessRuntime queue lane", () => {
     await runtime.dispose("q-dispose");
     await Promise.all([first, second]);
 
+    expect(runtime.hasRunningRoutes()).toBe(false);
     expect(chatCalls).toBe(1); // m2 从未开跑
     expect(recorded.completions.map((c) => c.messageId)).toEqual(["m1"]);
     expect(recorded.errors).toHaveLength(1);

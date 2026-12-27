@@ -836,6 +836,11 @@ export function applyHostSettingsSideEffects(): void {
   applyKeepAwake(settings.keepAwake === true);
 }
 
+/** 重启前使用运行时全量状态，不依赖当前活动会话或任务绑定。 */
+export function hasRunningAgentTasks(): boolean {
+  return runtime.hasRunningRoutes();
+}
+
 /** 会话是否有存活回合（主路由 + 任务绑定路由；自动归档的排除条件）。 */
 export function isSessionRunning(sessionId: string): boolean {
   if (runtime.isRouteRunning(sessionId)) return true;

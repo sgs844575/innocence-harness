@@ -50,6 +50,7 @@ import { streamDisplayFromSettings } from "./components/chat/toolGrouping";
 import type { ComposerDraft } from "./components/Composer";
 import { BranchPicker } from "./components/BranchPicker";
 import { GitGraphDialog } from "./components/GitGraphDialog";
+import { useAppUpdates } from "./state/useAppUpdates";
 import { AppMenu } from "./components/AppMenu";
 import { CallTraceDialog } from "./components/CallTraceDialog";
 import { OnboardingDialog, type OnboardingChoice } from "./components/onboarding/OnboardingDialog";
@@ -727,6 +728,10 @@ export function App(): React.JSX.Element {
     setSettingsSection("general");
     setView("settings");
   }, []);
+  const updates = useAppUpdates(
+    hasBridge() && typeof api.getAppUpdate === "function" && typeof api.onAppUpdate === "function" ? api : undefined,
+    openSettings,
+  );
   // 「管理模型」入口直达模型分区。
   const openModelSettings = useCallback(() => {
     setSettingsSection("models");
@@ -1002,6 +1007,7 @@ export function App(): React.JSX.Element {
                 setView("chat");
               }}
               onOpenWorkspace={() => void openWorkspace()}
+              onCheckUpdates={updates?.openFromMenu}
               onFeedback={hasBridge() ? () => void api.openExternal(ISSUES_URL).catch(() => undefined) : undefined}
               onError={showError}
             />
@@ -1082,6 +1088,7 @@ export function App(): React.JSX.Element {
               t={t}
               settings={settings}
               appInfo={appInfo}
+              updates={updates}
               section={settingsSection}
               onPatchSettings={patchSettings}
               onPatchBrowserSettings={patch}

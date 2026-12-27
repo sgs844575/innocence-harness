@@ -3,6 +3,8 @@
 // 面板只发 onPatchSettings 与回调，宿主（App）负责 IPC 与目录选择。
 import type { AppInfo, HarnessSettings, PermissionMode } from "../../../../shared/ipc";
 import type { HarnessSettingsPatch } from "../../../../shared/settingsPatch";
+import type { AppUpdateController } from "../../state/useAppUpdates";
+import { AppUpdateRows } from "./AppUpdateRows";
 import { StreamSettings } from "./StreamSettings";
 import { Select } from "../ui/Select";
 import { Switch } from "../ui/Switch";
@@ -29,6 +31,7 @@ export function GeneralPanel({
   t,
   settings,
   appInfo,
+  updates,
   onPatchSettings,
   dataRoot,
   onChangeDataRoot,
@@ -37,6 +40,7 @@ export function GeneralPanel({
   t: (key: string) => string;
   settings: HarnessSettings;
   appInfo: AppInfo | null;
+  updates?: AppUpdateController;
   onPatchSettings: (patch: HarnessSettingsPatch) => void;
   /** 当前数据根目录；空值 = 隐藏数据存储卡片。 */
   dataRoot?: string | null;
@@ -131,6 +135,14 @@ export function GeneralPanel({
         />
       </div>
 
+      <AppUpdateRows
+        t={t}
+        updates={updates}
+        version={appInfo?.version}
+        autoDownload={settings.autoDownloadUpdates !== false}
+        onAutoDownload={(next) => onPatchSettings({ autoDownloadUpdates: next })}
+      />
+
       {/* 应用行为（托盘项仅 Windows 可用） */}
       <div className={card}>
         <SettingsRow title={t("settings.general.hardwareAccel")} desc={t("settings.general.hardwareAccel.desc")}>
@@ -138,20 +150,6 @@ export function GeneralPanel({
             checked={settings.hardwareAcceleration !== false}
             onChange={(next) => onPatchSettings({ hardwareAcceleration: next })}
             label={t("settings.general.hardwareAccel")}
-          />
-        </SettingsRow>
-        <SettingsRow title={t("settings.general.previewUpdates")} desc={t("settings.general.previewUpdates.desc")}>
-          <Switch
-            checked={settings.previewUpdates === true}
-            onChange={(next) => onPatchSettings({ previewUpdates: next })}
-            label={t("settings.general.previewUpdates")}
-          />
-        </SettingsRow>
-        <SettingsRow title={t("settings.general.autoUpdates")} desc={t("settings.general.autoUpdates.desc")}>
-          <Switch
-            checked={settings.autoDownloadUpdates !== false}
-            onChange={(next) => onPatchSettings({ autoDownloadUpdates: next })}
-            label={t("settings.general.autoUpdates")}
           />
         </SettingsRow>
         <SettingsRow title={t("settings.general.taskNotifications")} desc={t("settings.general.taskNotifications.desc")}>

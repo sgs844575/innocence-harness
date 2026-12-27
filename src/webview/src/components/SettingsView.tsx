@@ -9,6 +9,7 @@ import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import type { AppInfo, HarnessSettings, ModelConnectionResult, ModelInfo, ModelPrices, ProviderProfile, ThemeMode } from "../../../shared/ipc";
 import logoUrl from "../../../../logo.svg";
+import type { AppUpdateController } from "../state/useAppUpdates";
 import { GeneralPanel } from "./settings/GeneralPanel";
 import { PermissionsPanel } from "./settings/PermissionsPanel";
 import { ModelsPanel } from "./settings/ModelsPanel";
@@ -54,6 +55,7 @@ interface Props {
   t: (key: string) => string;
   settings: HarnessSettings | null;
   appInfo: AppInfo | null;
+  updates?: AppUpdateController;
   /** 当前分区（由设置侧栏驱动）。 */
   section: SettingsSection;
   onPatchSettings: (patch: HarnessSettingsPatch) => void;
@@ -175,7 +177,7 @@ function CodePreviewCard({
   );
 }
 
-export function SettingsView({ t, settings, appInfo, section, onPatchSettings, onPatchPermissionSettings, onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi, hooksApi, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace, sessionId = "", permissionWorkspace = "", onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onMatchModel, onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme }: Props): React.JSX.Element {
+export function SettingsView({ t, settings, appInfo, updates, section, onPatchSettings, onPatchPermissionSettings, onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi, hooksApi, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace, sessionId = "", permissionWorkspace = "", onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onMatchModel, onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme }: Props): React.JSX.Element {
   const extension = usePluginClients().settings.find((slot) => section === "plugin:" + slot.key);
   return (
     <div className="scrollbar-thin h-full overflow-y-auto p-6">
@@ -208,6 +210,7 @@ export function SettingsView({ t, settings, appInfo, section, onPatchSettings, o
           t={t}
           settings={settings}
           appInfo={appInfo}
+          updates={updates}
           onPatchSettings={onPatchSettings}
           dataRoot={dataRoot}
           onChangeDataRoot={onChangeDataRoot}

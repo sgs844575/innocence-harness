@@ -4,6 +4,7 @@ import { app, Menu, session } from "electron";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { squirrelEventFromArgv, squirrelShortcutAction } from "./squirrel-events";
+import { registerAppUpdates } from "./appUpdateHost";
 import {
   handleAppScheme,
   handleContentScheme,
@@ -25,6 +26,7 @@ import {
   initHarness,
   stopChatTurn,
   isSessionRunning,
+  hasRunningAgentTasks,
   startAutomationLifecycle,
   disposeAllRuntime,
   disposeAutomationLifecycle,
@@ -140,6 +142,7 @@ let dockTerminalService: DockTerminalIpcService | undefined;
 let taskRuntimeDeps: TaskRuntimeIpcDeps | undefined;
 /** 自动归档巡检服务 — 关机时停表。 */
 let autoArchiveService: AutoArchiveService | undefined;
+let appUpdates: ReturnType<typeof registerAppUpdates> | undefined;
 
 const appLifecycle = createMainAppLifecycle({
   createMainWindow,
@@ -215,6 +218,13 @@ if (!gotLock) {
       // 常规设置的主进程副作用（关闭到托盘/阻止休眠）：启动时应用一次，
       // 之后每次设置提交在 harnessGlue 内幂等重放。
       applyHostSettingsSideEffects();
+      appUpdates = registerAppUpdates({
+        controlled: testOverrides.enabled,
+        firstRun: process.argv.includes("--squirrel-firstrun"),
+        autoDownload: () => getHarnessSettings().autoDownloadUpdates !== false,
+        getOwner: () => getMainWindow()?.webContents,
+        isBusy: hasRunningAgentTasks,
+      });
 
       // 自动归档巡检：启动立即一轮 + 周期巡检，每轮读当前设置。
       autoArchiveService = startAutoArchive({
@@ -314,6 +324,7 @@ if (!gotLock) {
     // 退出流程置标：关闭到托盘的 close 拦截自此失效，托盘随退出销毁；巡
     // 检计时器与电源阻止器同步释放（幂等，quit 重入安全）。
     markTrayQuitting();
+    appUpdates?.stop();
     autoArchiveService?.stop();
     disposeKeepAwake();
     disposeComputerActivity();
@@ -326,7 +337,7 @@ if (!gotLock) {
       logger.error("shutdown dispose failed", { error: String(err) });
     }).finally(() => {
       shutdown.markReleased();
-      app.quit();
+      if (!appUpdates?.restartAfterShutdown()) app.quit();
     });
   });
 

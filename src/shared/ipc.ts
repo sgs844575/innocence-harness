@@ -1,3 +1,4 @@
+import type { AppUpdateApi } from "./appUpdateIpc";
 import type { McpSettingsApi } from "./mcpSettingsIpc";
 import { modelConnectionChannels, type ModelConnectionApi, type ModelPrices } from "./modelConnectionIpc";
 export type * from "./modelConnectionIpc";
@@ -748,7 +749,7 @@ export interface HarnessSettings {
   terminalShell?: "auto" | "cmd" | "powershell" | "gitbash" | "wsl";
   /** 增强 Find/Grep（外部引擎优先，关闭 = 内置扫描）；仅新会话生效，默认开。与 harness-electron 同步。 */
   enhancedFindGrep?: boolean;
-  /** 出口流量 HTTP 代理；"" = 直连。重启生效。与 harness-electron 同步。 */
+  /** 出口流量 HTTP 代理。留空时保留环境变量，重启生效。 */
   httpProxy?: string;
   /** 代理绕过主机列表（逗号分隔）。重启生效。与 harness-electron 同步。 */
   proxyBypass?: string;
@@ -833,7 +834,7 @@ import type { SkillSettingsApi } from "./skillSettingsIpc";
 import type { CommandSettingsApi } from "./commandSettingsIpc";
 import type { HookSettingsApi } from "./hookSettingsIpc";
 import type { WorkbenchApi } from "./workbenchIpc";
-export interface InnocenceCodeApi extends ModelConnectionApi, PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
+export interface InnocenceCodeApi extends AppUpdateApi, ModelConnectionApi, PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
   getAppInfo(): Promise<AppInfo>;
   /** 进程监视器：当前各进程 CPU/内存快照（顶栏应用菜单）。 */
   getAppMetrics(): Promise<AppProcessMetric[]>;

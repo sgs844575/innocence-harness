@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 
 /** 卡片行：标题 + 描述（左）与控件（右），行间发丝分隔。 */
-export function SettingsRow({ title, desc, children, stackOnNarrow }: { title: string; desc?: string; children: ReactNode; stackOnNarrow?: boolean }): React.JSX.Element {
+export function SettingsRow({ title, desc, children, stackOnNarrow }: { title: string; desc?: ReactNode; children: ReactNode; stackOnNarrow?: boolean }): React.JSX.Element {
   return (
     <div className={`flex items-center gap-4 px-4 py-3.5 ${stackOnNarrow ? "max-[700px]:flex-col max-[700px]:items-stretch max-[700px]:gap-2" : ""}`}>
       <div className="min-w-0 flex-1">

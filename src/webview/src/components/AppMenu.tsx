@@ -2,7 +2,7 @@
 // 在资源管理器中打开/关于/检查更新/进程监视器/反馈类/导出日志/关闭窗口。
 // 无对应能力的入口保持禁用并带原因（对齐「…」会话菜单约定）；关于/进程
 // 监视器对话框由本组件自管，经 portal 挂到 body 以逃出顶栏层叠上下文。
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown } from "lucide-react";
 import { api, hasBridge } from "../lib/ipc";
@@ -19,6 +19,7 @@ interface Props {
   workspaceRoot: string;
   onNewTask: () => void;
   onOpenWorkspace: () => void;
+  onCheckUpdates?: () => void;
   /** 问题反馈外链；缺省（无桥）时该入口禁用。 */
   onFeedback?: () => void;
   onError: (message: string) => void;
@@ -41,10 +42,12 @@ export function AppMenu({
   workspaceRoot,
   onNewTask,
   onOpenWorkspace,
+  onCheckUpdates,
   onFeedback,
   onError,
 }: Props): React.JSX.Element {
   const [dialog, setDialog] = useState<"about" | "procmon" | null>(null);
+  const openUpdates = useRef(false);
   const soon = t("titlebar.menu.comingSoon");
   const mod = platform === "darwin" ? "⌘" : "Ctrl+";
 
@@ -66,6 +69,12 @@ export function AppMenu({
   return (
     <>
       <DropdownMenu
+        onCloseAutoFocus={(event) => {
+          if (!openUpdates.current) return;
+          openUpdates.current = false;
+          event.preventDefault();
+          onCheckUpdates?.();
+        }}
         align="end"
         sideOffset={4}
         contentClassName="min-w-52"
@@ -97,7 +106,8 @@ export function AppMenu({
         <DropdownMenuItem onSelect={() => setDialog("about")}>
           {itemContent(t("titlebar.appMenu.about"))}
         </DropdownMenuItem>
-        <DropdownMenuItem disabled description={soon}>
+        <DropdownMenuItem disabled={!onCheckUpdates} description={!onCheckUpdates ? soon : undefined}
+          onSelect={() => { openUpdates.current = true; }}>
           {itemContent(t("titlebar.appMenu.checkUpdates"))}
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => setDialog("procmon")}>

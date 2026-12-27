@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppMenu } from "./AppMenu";
 
@@ -54,6 +54,14 @@ describe("AppMenu", () => {
     // 快捷键提示（非 mac 平台缺省 Ctrl+）。
     expect(screen.getByText("Ctrl+N")).toBeTruthy();
     expect(screen.getByText("Ctrl+O")).toBeTruthy();
+  });
+
+  it("等待菜单移除后才定位更新区，避免焦点被触发按钮抢回", async () => {
+    const onCheckUpdates = vi.fn(() => document.querySelector('[role="menu"]'));
+    renderMenu({ onCheckUpdates });
+    fireEvent.click(screen.getByText("titlebar.appMenu.checkUpdates"));
+    await waitFor(() => expect(onCheckUpdates).toHaveBeenCalledOnce());
+    expect(onCheckUpdates.mock.results[0]?.value).toBeNull();
   });
 
   it("新建任务/打开工作区触发对应回调", () => {

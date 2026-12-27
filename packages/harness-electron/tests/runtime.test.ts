@@ -1120,6 +1120,48 @@ describe("HarnessRuntime route forks", () => {
 });
 
 describe("HarnessRuntime route cache", () => {
+  it("构建中的任务分支与独立后台会话都阻止重启，已缓存的空闲路由不阻止", async () => {
+    let releaseBranch!: () => void;
+    let releaseBackground!: () => void;
+    const branchGate = new Promise<void>((resolve) => { releaseBranch = resolve; });
+    const backgroundGate = new Promise<void>((resolve) => { releaseBackground = resolve; });
+    const recorded = emptyRecorded();
+    const runtime = new HarnessRuntime({
+      ...runtimeOptions([{ text: "ok" }], { workspaceRoot: workspace }, recorded),
+      pluginsForSession: async ({ routeId }) => {
+        await (routeId === "branch" ? branchGate : backgroundGate);
+        return [];
+      },
+    });
+    try {
+      expect(runtime.hasRunningRoutes()).toBe(false);
+      const branch = runtime.send({
+        sessionId: "task-chat", taskId: "task", routeId: "branch", messageId: "branch-message", text: "review",
+      });
+      expect(runtime.isRouteRunning("task-chat")).toBe(false);
+      expect(runtime.hasRunningRoutes()).toBe(true);
+
+      const background = runtime.send({
+        sessionId: "background-chat", taskId: "", routeId: "main", messageId: "background-message",
+        text: "check", origin: { kind: "background", routeId: "main" },
+      });
+      releaseBranch();
+      await branch;
+      expect(runtime.isRouteRunning("task-chat", "branch")).toBe(false);
+      expect(runtime.hasRunningRoutes()).toBe(true);
+
+      releaseBackground();
+      await background;
+      expect(recorded.completed).toBe(2);
+      expect(recorded.errors).toEqual([]);
+      expect(runtime.hasRunningRoutes()).toBe(false);
+    } finally {
+      releaseBranch();
+      releaseBackground();
+      await runtime.disposeAll();
+    }
+  });
+
   it("does not share AgentSession history between routes", async () => {
     const agentFactory = recordingAgentFactory();
     const runtime = new HarnessRuntime({
@@ -1218,6 +1260,7 @@ describe("HarnessRuntime route cache", () => {
     await chatTurn(runtime, "retry-1", "一", "m-r1");
     expect(recorded.errors).toHaveLength(1);
     expect(recorded.completed).toBe(0);
+    expect(runtime.hasRunningRoutes()).toBe(false);
 
     await chatTurn(runtime, "retry-1", "二", "m-r2");
     expect(recorded.completed).toBe(1);

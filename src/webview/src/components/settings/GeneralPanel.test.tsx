@@ -80,6 +80,25 @@ describe("GeneralPanel 渲染", () => {
 });
 
 describe("GeneralPanel 开关", () => {
+  it("缺少更新服务时显示手动安装提示，隐藏旧偏好且不能写入", () => {
+    const onPatchSettings = vi.fn();
+    renderPanel({
+      t: createT("zh-CN"),
+      settings: { ...settings, previewUpdates: true, autoDownloadUpdates: true },
+      onPatchSettings,
+    });
+    expect(screen.getByText("开发版和免安装版不支持自动更新。请手动安装新版本。")).toBeTruthy();
+    expect(screen.getByText("目前仅提供稳定版更新。")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "检查更新" })).toBeDisabled();
+    for (const name of ["预览版更新", "自动下载更新"]) {
+      const control = screen.getByRole("switch", { name });
+      expect(control).toBeDisabled();
+      expect(control).toHaveAttribute("aria-checked", "false");
+      fireEvent.click(control);
+    }
+    expect(onPatchSettings).not.toHaveBeenCalled();
+  });
+
   it("默认开启的字段点击后写入 false，默认关闭的写入 true", () => {
     const onPatchSettings = vi.fn();
     renderPanel({ onPatchSettings });

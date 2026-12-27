@@ -10,6 +10,7 @@ export function DropdownMenu({
   contentClassName = "",
   align,
   sideOffset,
+  onCloseAutoFocus,
 }: {
   trigger: ReactNode;
   children: ReactNode;
@@ -17,12 +18,13 @@ export function DropdownMenu({
   /** 对齐触发器的方式（右缘触发器传 "end" 防溢出）。 */
   align?: "start" | "center" | "end";
   sideOffset?: number;
+  onCloseAutoFocus?: (event: Event) => void;
 }): React.JSX.Element {
   return (
     <RadixDropdownMenu.Root>
       <RadixDropdownMenu.Trigger asChild>{trigger}</RadixDropdownMenu.Trigger>
       <RadixDropdownMenu.Portal>
-        <RadixDropdownMenu.Content align={align} sideOffset={sideOffset} className={`${contentClass} ${contentClassName}`}>
+        <RadixDropdownMenu.Content align={align} sideOffset={sideOffset} onCloseAutoFocus={onCloseAutoFocus} className={`${contentClass} ${contentClassName}`}>
           {children}
         </RadixDropdownMenu.Content>
       </RadixDropdownMenu.Portal>
