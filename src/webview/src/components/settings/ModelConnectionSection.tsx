@@ -1,3 +1,4 @@
+import type { Ref } from "react";
 import { Check, CircleAlert, CircleCheck, LoaderCircle } from "lucide-react";
 import type { ModelInfo } from "../../../../shared/ipc";
 import { connectionFailureKey, type ModelConnectionView } from "./modelConnectionView";
@@ -7,16 +8,20 @@ export function ModelConnectionSection({
   models,
   targetId,
   pending,
+  blocked,
   receipt,
   onSelectTarget,
+  buttonRef,
   onTest,
 }: {
   t: (key: string) => string;
   models: ModelInfo[];
   targetId: string;
   pending: boolean;
+  blocked: boolean;
   receipt: ModelConnectionView | null;
   onSelectTarget: (id: string) => void;
+  buttonRef: Ref<HTMLButtonElement>;
   onTest: () => void;
 }): React.JSX.Element {
   return (
@@ -26,7 +31,8 @@ export function ModelConnectionSection({
         <div className="flex-1" />
         <button
           type="button"
-          disabled={pending || models.length === 0}
+          ref={buttonRef}
+          disabled={blocked || models.length === 0}
           onClick={onTest}
           className="flex h-8 items-center gap-1.5 rounded-md bg-(--color-brand) px-3 text-(--color-inverse) transition-opacity duration-(--duration-fast) hover:opacity-80 disabled:opacity-45 motion-reduce:transition-none"
         >

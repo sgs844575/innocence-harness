@@ -6,6 +6,7 @@ import { api, hasBridge } from "../lib/ipc";
 
 export interface SettingsController {
   settings: HarnessSettings | null;
+  saveApiKey: (profileId: string, apiKey: string) => Promise<void>;
   patch: (patch: HarnessSettingsPatch) => Promise<void>;
 }
 
@@ -22,5 +23,10 @@ export function useSettings(): SettingsController {
     setSettings(committed);
   }, []);
 
-  return { settings, patch };
+  const saveApiKey = useCallback(async (profileId: string, apiKey: string) => {
+    const committed = await api.setProviderApiKey(profileId, apiKey);
+    setSettings(committed);
+  }, []);
+
+  return { settings, patch, saveApiKey };
 }

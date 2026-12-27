@@ -1,7 +1,8 @@
-import { useState } from "react";
-import { Box, CirclePlus } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Box, CircleAlert, CirclePlus } from "lucide-react";
 import { PROVIDER_PRESET_MIRROR, type ProviderProfile } from "../../../../shared/ipc";
 import type { HarnessSettingsPatch } from "../../../../shared/settingsPatch";
+import type { useProviderKeyDraft } from "./useProviderKeyDraft";
 import { ApiFormatPicker } from "./ApiFormatPicker";
 import { Switch } from "../ui/Switch";
 
@@ -9,22 +10,32 @@ export function ProviderDetails({
   t,
   profile,
   active,
-  canSetApiKey,
-  onSetApiKey,
+  keyDraft,
+  requestPending,
+  onKeySaved,
   onPatchSettings,
   onConfigurationDraft,
 }: {
   t: (key: string) => string;
   profile: ProviderProfile;
   active: boolean;
-  canSetApiKey: boolean;
-  onSetApiKey?: (profileId: string, apiKey: string) => void;
+  keyDraft: ReturnType<typeof useProviderKeyDraft>;
+  requestPending: boolean;
+  onKeySaved: () => void;
   onPatchSettings: (patch: HarnessSettingsPatch) => void;
   onConfigurationDraft?: () => void;
 }): React.JSX.Element {
   const [nameDraft, setNameDraft] = useState<string | null>(null);
   const [urlDraft, setUrlDraft] = useState<string | null>(null);
-  const [keyDraft, setKeyDraft] = useState<string | null>(null);
+  const keyHintId = useId();
+  const keyHint = keyDraft.state && !keyDraft.saving;
+  const saveButton = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const button = saveButton.current;
+    if (!button || keyDraft.saving) return;
+    saveButton.current = null;
+    if (!keyDraft.state && (document.activeElement === document.body || document.activeElement === button)) onKeySaved();
+  }, [keyDraft.state, keyDraft.saving, onKeySaved]);
   const patchProfile = (changes: Partial<ProviderProfile>): void => {
     onPatchSettings({ providerProfiles: { updates: [{ id: profile.id, changes }] } });
   };
@@ -96,30 +107,40 @@ export function ProviderDetails({
           <span className={fieldLabel}>{t("settings.models.apiKey")}</span>
           <div className="flex min-w-0 items-center gap-2">
             <input
-              value={keyDraft ?? profile.apiKey}
+              value={keyDraft.value}
+              autoComplete="off"
+              spellCheck={false}
+              aria-describedby={keyHint ? keyHintId : undefined}
               onChange={(event) => {
                 onConfigurationDraft?.();
-                setKeyDraft(event.target.value);
+                keyDraft.edit(event.target.value);
               }}
               placeholder={t("settings.models.apiKey.notConfigured")}
               aria-label={t("settings.models.apiKey")}
-              disabled={!canSetApiKey}
+              disabled={!keyDraft.editable}
               className={`${input} font-mono`}
             />
             <button
               type="button"
-              disabled={!canSetApiKey}
-              onClick={() => {
+              disabled={!keyDraft.editable || requestPending}
+              onClick={(event) => {
+                saveButton.current = event.currentTarget;
                 onConfigurationDraft?.();
-                const apiKey = keyDraft ?? profile.apiKey;
-                onSetApiKey?.(profile.id, apiKey);
-                setKeyDraft(apiKey);
+                void keyDraft.save();
               }}
               className="h-8 shrink-0 rounded-md bg-(--color-brand) px-3 text-(--color-inverse) transition-opacity duration-(--duration-fast) hover:opacity-80 disabled:opacity-30 motion-reduce:transition-none"
             >
-              {t("settings.models.save")}
+              {t(keyDraft.saving ? "settings.models.key.saving" : "settings.models.save")}
             </button>
           </div>
+          {keyHint && (
+            <div id={keyHintId} role={keyDraft.state === "failed" ? "alert" : "status"}
+              className="col-start-2 flex items-start gap-1.5 text-(length:--font-size-small) text-(--color-foreground)">
+              <CircleAlert size={15} strokeWidth={1.5} aria-hidden
+                className={`mt-0.5 shrink-0 ${keyDraft.state === "failed" ? "text-(--color-tool-err)" : "text-(--color-tool-warn)"}`} />
+              {t(keyDraft.state === "failed" ? "settings.models.key.failed" : "settings.models.key.unsaved")}
+            </div>
+          )}
         </div>
       </div>
     </>

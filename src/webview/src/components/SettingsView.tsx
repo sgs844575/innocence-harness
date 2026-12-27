@@ -77,7 +77,7 @@ interface Props {
   onClearBrowserData?: (kind: BrowserDataKind) => Promise<BrowserDataResult>;
   onSetTheme: (mode: ThemeMode) => void;
   /** API 密钥写入宿主安全存储；缺省 = 面板隐藏密钥保存。 */
-  onSetApiKey?: (profileId: string, apiKey: string) => void;
+  onSetApiKey?: (profileId: string, apiKey: string) => Promise<void>;
   /** 从供应商拉取模型清单；缺省 = 隐藏拉取钮。 */
   onFetchModels?: (profile: ProviderProfile) => Promise<ModelInfo[]>;
   /** 测试指定配置与模型，不改变当前会话选择。 */

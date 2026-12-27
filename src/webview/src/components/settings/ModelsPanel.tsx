@@ -18,6 +18,7 @@ import { ModelRatesDialog } from "./ModelRatesDialog";
 import { ModelConnectionSection } from "./ModelConnectionSection";
 import { ModelRateList } from "./ModelRateList";
 import { ProviderColumn, ProviderDetails } from "./ProviderDetails";
+import { useProviderKeyDraft, type SaveProviderKey } from "./useProviderKeyDraft";
 import { useModelConnectionRequest, type ModelConnectionView } from "./modelConnectionView";
 
 interface Props {
@@ -25,7 +26,7 @@ interface Props {
   settings: HarnessSettings;
   onPatchSettings: (patch: HarnessSettingsPatch) => void;
   /** 保存供应商 API 密钥；缺省 = 不支持。 */
-  onSetApiKey?: (profileId: string, apiKey: string) => void;
+  onSetApiKey?: SaveProviderKey;
   /** 从供应商拉取模型清单（宿主 listProviderModels + enrichModels）。 */
   onFetchModels?: (profile: ProviderProfile) => Promise<ModelInfo[]>;
   /** 测试用户选择的配置与模型；缺省 = 不显示测试入口。 */
@@ -56,6 +57,9 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
   }, []);
   useEffect(() => () => { fetchSequence.current += 1; }, []);
   const connection = useModelConnectionRequest();
+  const testButton = useRef<HTMLButtonElement>(null);
+  const keyDraft = useProviderKeyDraft(selected, onSetApiKey);
+  const requestBlocked = Boolean(keyDraft.state) || connection.pending || fetching;
   const [testModelId, setTestModelId] = useState<string>(() => settings.activeModel || selected?.models[0]?.id || "");
   const [ratesModel, setRatesModel] = useState<ModelInfo | null>(null);
   const reset = connection.reset;
@@ -78,7 +82,8 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
 
   const fetchModels = useCallback((): void => {
     const profile = selected;
-    if (!profile || !onFetchModels) return;
+    if (!profile || !onFetchModels || requestBlocked) return;
+    reset();
     const current = ++fetchSequence.current;
     const existing = new Set(profile.models.map((model) => model.id));
     setFetching(true);
@@ -98,13 +103,14 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
       .finally(() => {
         if (fetchSequence.current === current) setFetching(false);
       });
-  }, [onFetchModels, selected]);
+  }, [onFetchModels, selected, requestBlocked, reset]);
 
   const commit = (next: HarnessSettings): void => onPatchSettings(diffSettingsSnapshot(settings, next));
   const mutateProfile = (id: string, changes: Partial<ProviderProfile>): void =>
     commit({ ...settings, profiles: profiles.map((p) => (p.id === id ? { ...p, ...changes } : p)) });
 
   const selectProfile = (id: string): void => {
+    if (selected?.id === id) return;
     fetchReset();
     setSelectedId(id);
   };
@@ -171,9 +177,10 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
   };
 
   const testConnection = (): void => {
-    if (!selected || !onTestConnection) return;
+    if (!selected || !onTestConnection || requestBlocked) return;
     const target = selected.models.find((model) => model.id === testModelId) ?? selected.models[0];
     if (!target) return;
+    fetchReset();
     void connection.run(async (): Promise<ModelConnectionView> => {
       const result = await onTestConnection(selected.id, target.id);
       return result.ok
@@ -203,8 +210,9 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
             t={t}
             profile={selected}
             active={settings.activeProfileId === selected.id}
-            canSetApiKey={Boolean(onSetApiKey)}
-            onSetApiKey={onSetApiKey}
+            keyDraft={keyDraft}
+            onKeySaved={() => testButton.current?.focus()}
+            requestPending={connection.pending || fetching}
             onPatchSettings={onPatchSettings}
             onConfigurationDraft={() => {
               reset();
@@ -217,7 +225,9 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
                 t={t}
                 models={selected.models}
                 targetId={testModelId}
-                pending={connection.pending || fetching}
+                buttonRef={testButton}
+                pending={connection.pending}
+                blocked={requestBlocked}
                 receipt={connection.receipt}
                 onSelectTarget={(id) => {
                   connection.reset();
@@ -237,6 +247,7 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
               activeModelId={activeModelId}
               canEditRates={Boolean(onSaveModelRates)}
               canFetch={Boolean(onFetchModels)}
+              fetchBlocked={requestBlocked}
               fetching={fetching}
               noNewModels={noNewModels}
               busy={connection.pending || fetching}
@@ -249,6 +260,7 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
             <div className="flex justify-end border-t border-(--color-hairline) pt-3">
               <button
                 type="button"
+                disabled={keyDraft.saving}
                 onClick={() => deleteProvider(selected.id)}
                 className="flex h-8 items-center gap-1.5 rounded-md border border-(--color-tool-err)/40 px-3 text-(--color-tool-err) hover:bg-(--color-tool-err)/10"
               >

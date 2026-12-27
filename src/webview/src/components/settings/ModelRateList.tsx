@@ -9,6 +9,7 @@ export function ModelRateList({
   canEditRates,
   canFetch,
   fetching,
+  fetchBlocked,
   noNewModels,
   busy,
   onFetch,
@@ -23,6 +24,7 @@ export function ModelRateList({
   canEditRates: boolean;
   canFetch: boolean;
   fetching: boolean;
+  fetchBlocked: boolean;
   noNewModels: boolean;
   busy: boolean;
   onFetch: () => void;
@@ -43,7 +45,7 @@ export function ModelRateList({
             <button
               type="button"
               onClick={onFetch}
-              disabled={fetching || busy}
+              disabled={fetchBlocked}
               title={t("settings.models.fetch")}
               className="flex h-7 items-center gap-1.5 rounded-md border border-(--color-border) px-2 text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground) disabled:opacity-45"
             >

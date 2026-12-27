@@ -338,6 +338,100 @@ describe("ModelsPanel G-03a", () => {
     expect(onTestConnection).toHaveBeenCalledTimes(1);
   });
 
+  it("拉取模型只显示拉取进度，结束后可以单独测试", async () => {
+    const pending = deferred<ModelInfo[]>();
+    const onTestConnection = vi.fn(async () => ({ ok: true as const, modelId: "model", latencyMs: 50 }));
+    renderPanel({ onFetchModels: () => pending.promise, onTestConnection });
+    fireEvent.click(screen.getByRole("button", { name: "settings.models.fetch" }));
+    expect(screen.getByRole("status")).toHaveTextContent("settings.models.fetching");
+    expect(screen.getByRole("button", { name: "settings.models.test" })).toBeDisabled();
+    expect(screen.queryByText("settings.models.test.pending")).toBeNull();
+    expect(onTestConnection).not.toHaveBeenCalled();
+    const providers = screen.getByTestId("model-provider-list");
+    fireEvent.click(within(providers).getAllByRole("button")[0]!);
+    expect(screen.getByRole("button", { name: "settings.models.fetch" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "settings.models.test" })).toBeDisabled();
+    await act(async () => pending.resolve([]));
+    fireEvent.click(screen.getByRole("button", { name: "settings.models.test" }));
+    expect(await screen.findByText("settings.models.test.success")).toBeTruthy();
+    expect(screen.queryByText("settings.models.fetch.noNew")).toBeNull();
+  });
+
+  it("未保存密钥和保存过程中不发送请求，保存失败可修改和重试", async () => {
+    const save = deferred<void>();
+    const retry = deferred<void>();
+    const onSetApiKey = vi.fn().mockReturnValueOnce(save.promise).mockReturnValueOnce(retry.promise);
+    const onTestConnection = vi.fn();
+    const onFetchModels = vi.fn();
+    renderPanel({ onSetApiKey, onTestConnection, onFetchModels });
+    const input = screen.getByLabelText("settings.models.apiKey");
+    const test = screen.getByRole("button", { name: "settings.models.test" });
+    const fetch = screen.getByRole("button", { name: "settings.models.fetch" });
+    const button = screen.getByRole("button", { name: "settings.models.save" });
+    fireEvent.change(input, { target: { value: "new-key" } });
+    expect(screen.getByText("settings.models.key.unsaved")).toBeTruthy();
+    expect(test).toBeDisabled();
+    expect(fetch).toBeDisabled();
+    fireEvent.click(test);
+    fireEvent.click(fetch);
+    expect(onTestConnection).not.toHaveBeenCalled();
+    expect(onFetchModels).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    expect(input).toBeDisabled();
+    expect(test).toBeDisabled();
+    expect(fetch).toBeDisabled();
+    await act(async () => save.reject(new Error("sensitive-detail")));
+    expect(screen.getByRole("alert")).toHaveTextContent("settings.models.key.failed");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("sensitive-detail");
+    expect(input).toHaveValue("new-key");
+    expect(test).toBeDisabled();
+    expect(fetch).toBeDisabled();
+    fireEvent.change(input, { target: { value: "replacement" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    button.focus();
+    fireEvent.click(button);
+    expect(onSetApiKey).toHaveBeenLastCalledWith("p1", "replacement");
+    await act(async () => retry.resolve());
+    expect(test).toHaveFocus();
+    expect(test).toBeEnabled();
+    expect(fetch).toBeEnabled();
+  });
+
+  it("保存完成不会从用户的新输入位置抢走焦点", async () => {
+    const save = deferred<void>();
+    renderPanel({ onSetApiKey: () => save.promise, onTestConnection: vi.fn() });
+    fireEvent.change(screen.getByLabelText("settings.models.apiKey"), { target: { value: "changed" } });
+    const button = screen.getByRole("button", { name: "settings.models.save" });
+    button.focus();
+    fireEvent.click(button);
+    const name = screen.getByLabelText("settings.models.name");
+    name.focus();
+    await act(async () => save.resolve());
+    expect(name).toHaveFocus();
+  });
+
+  it("清空密钥也需保存，恢复原值解除限制，迟到的保存失败不影响另一供应商", async () => {
+    const pending = deferred<void>();
+    const settings = { ...baseSettings, profiles: [
+      baseSettings.profiles[0]!, { ...baseSettings.profiles[0]!, id: "p2", name: "Provider B", apiKey: "b-key" },
+    ] };
+    renderPanel({ settings, onSetApiKey: () => pending.promise, onTestConnection: vi.fn(), onFetchModels: vi.fn() });
+    const input = screen.getByLabelText("settings.models.apiKey");
+    const test = screen.getByRole("button", { name: "settings.models.test" });
+    fireEvent.change(input, { target: { value: "" } });
+    expect(test).toBeDisabled();
+    fireEvent.change(input, { target: { value: settings.profiles[0]!.apiKey } });
+    expect(test).toBeEnabled();
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "settings.models.save" }));
+    fireEvent.click(screen.getByRole("button", { name: /Provider B/ }));
+    await act(async () => pending.reject(new Error("late")));
+    expect(screen.getByLabelText("settings.models.apiKey")).toHaveValue("b-key");
+    expect(screen.getByRole("button", { name: "settings.models.test" })).toBeEnabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("拉取模型失败显示通用本地化提示，不暴露宿主错误且允许重试", async () => {
     const onFetchModels = vi.fn()
       .mockRejectedValueOnce(new Error("secret=current-complete-key upstream details"))
@@ -458,8 +552,11 @@ describe("ModelsPanel G-03a", () => {
     fireEvent.change(screen.getByLabelText("settings.models.apiKey"), { target: { value: "replacement-key" } });
     expect(screen.queryByText("settings.models.test.success")).toBeNull();
 
+    expect(screen.getByRole("button", { name: "settings.models.test" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("settings.models.apiKey"), { target: { value: settings.profiles[0]!.apiKey } });
     onTestConnection.mockImplementationOnce(() => pending.promise);
     fireEvent.click(screen.getByRole("button", { name: "settings.models.test" }));
+    expect(onTestConnection).toHaveBeenCalledTimes(2);
     const changedSettings: HarnessSettings = {
       ...settings,
       profiles: [{ ...settings.profiles[0]!, baseURL: "https://changed-again.invalid/v1" }],

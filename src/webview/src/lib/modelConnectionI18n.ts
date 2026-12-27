@@ -1,4 +1,7 @@
 export const modelConnectionZh = {
+  "settings.models.key.unsaved": "请先保存密钥，再测试连接或拉取模型。",
+  "settings.models.key.failed": "未能保存密钥。请重试。",
+  "settings.models.key.saving": "保存中…",
   "settings.models.test": "测试连接",
   "settings.models.test.notice": "将发送一次测试请求，可能产生费用。",
   "settings.models.test.model": "测试模型",
@@ -52,6 +55,9 @@ export const modelConnectionZh = {
 } as const;
 
 export const modelConnectionEn = {
+  "settings.models.key.unsaved": "Save the key before testing the connection or fetching models.",
+  "settings.models.key.failed": "Could not save the key. Try again.",
+  "settings.models.key.saving": "Saving…",
   "settings.models.test": "Test connection",
   "settings.models.test.notice": "Sends one test request. Charges may apply.",
   "settings.models.test.model": "Test model",

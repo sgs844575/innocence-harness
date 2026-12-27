@@ -105,7 +105,7 @@ function mergeReviewFiles(
 export function App(): React.JSX.Element {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [resolvedTheme, setResolvedTheme] = useState<"dark" | "light">("dark");
-  const { settings, patch } = useSettings();
+  const { settings, patch, saveApiKey } = useSettings();
   const sessions = useSessions();
   const sidebar = useSidebarState();
   // 外壳视图随 uiState 持久化——重启后回到上次关闭时所在视图。
@@ -1109,16 +1109,7 @@ export function App(): React.JSX.Element {
               permissionWorkspace={titleProjectRoot}
               onClearBrowserData={hasBridge() ? api.browserClearData : undefined}
               onSetTheme={setThemeMode}
-              onSetApiKey={
-                hasBridge()
-                  ? (profileId, apiKey) => {
-                      void api
-                        .setProviderApiKey(profileId, apiKey)
-                        .then(() => patch({}))
-                        .catch(() => showError(t("chat.error.sendFailed")));
-                    }
-                  : undefined
-              }
+              onSetApiKey={hasBridge() ? saveApiKey : undefined}
               onFetchModels={
                 hasBridge()
                   ? async (profile) => {
