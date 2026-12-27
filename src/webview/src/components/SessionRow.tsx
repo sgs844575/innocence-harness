@@ -1,4 +1,4 @@
-import { Archive, ArrowUpToLine, LoaderCircle, Pin, X } from "lucide-react";
+import { Archive, ArrowUpToLine, GitFork, LoaderCircle, Pin, X } from "lucide-react";
 import type { Session } from "../../../shared/ipc";
 import { relativeTime } from "../lib/time";
 import { rowSlot } from "../state/sidebarGroups";
@@ -68,6 +68,7 @@ export function SessionRow({
         type="button"
         onClick={() => onSelect(session.id)}
         aria-current={active ? "page" : undefined}
+        aria-description={session.forkedFrom ? t("chat.fork.childTime") : undefined}
         className={`flex h-full min-w-0 flex-1 items-center gap-2 py-1 pr-(--layout-row-padding-end) pl-(--layout-row-padding-inline) text-left ${
           active
             ? "font-(--font-weight-medium) text-(--color-foreground-strong)"
@@ -78,6 +79,7 @@ export function SessionRow({
           data-testid="session-row-slot"
           className="grid size-(--icon-size-sm) shrink-0 place-items-center text-(--color-text-secondary)"
         >
+          {slot === "empty" && session.forkedFrom && <GitFork size={14} strokeWidth={1.5} aria-hidden />}
           {slot === "running" && (
             <LoaderCircle
               size={16}

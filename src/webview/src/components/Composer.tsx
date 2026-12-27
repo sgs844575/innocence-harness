@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Plus, Square, ArrowUp, AtSign, Paperclip, Slash } from "lucide-react";
 import type { AttachmentPart, ChatContextUsageSnapshot, HarnessSettings, PermissionMode, SessionCostEstimate } from "../../../shared/ipc";
 import { ModelPicker } from "./composer/ModelPicker";
@@ -10,9 +10,11 @@ import { ComputerButton } from "./composer/ComputerButton";
 import { ComposerSuggest } from "./composer/ComposerSuggest";
 import { AttachmentArea } from "./composer/AttachmentArea";
 import { useAttachments } from "./composer/useAttachments";
+import { useComposerDraft } from "./composer/useComposerDraft";
 import { useSuggestState } from "./composer/useSuggestState";
 import { DropdownMenu, DropdownMenuItem } from "./ui/DropdownMenu";
 import { useAgentModes } from "../state/useAgentModes";
+import type { ComposerDrafts } from "../state/composerDrafts";
 import { SessionCostStatus } from "./chat/SessionCostCard";
 
 /** 外部注入的草稿（落地页快捷动作填入）：nonce 变化时整体替换并聚焦。 */
@@ -32,6 +34,9 @@ interface Props {
   workspaceRoot?: string;
   header?: ReactNode;
   draft?: ComposerDraft;
+  /** 主会话切换时由父级传入稳定的内存草稿仓库；落地页与辅助输入不传。 */
+  sessionId?: string;
+  composerDrafts?: ComposerDrafts;
   onManageModels?: () => void;
   /** undefined = 不渲染容量指示；null = 渲染 0% 灰环。 */
   contextUsage?: ChatContextUsageSnapshot | null;
@@ -58,18 +63,26 @@ const CARD = [
 
 export function Composer({
   t, mode, streaming, settings, onPatchSettings, onSend, onStop, workspaceRoot = "",
-  header, draft, onManageModels, contextUsage, cost, onShowCostSummary, visionSupported,
+  header, draft, sessionId, composerDrafts, onManageModels, contextUsage, cost, onShowCostSummary, visionSupported,
 }: Props): React.JSX.Element {
-  const [value, setValue] = useState("");
-  const [caret, setCaret] = useState(0);
   const ref = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const agentModes = useAgentModes();
-  const attachmentState = useAttachments({ t, visionSupported, textareaRef: ref });
+  const savedDraft = sessionId && composerDrafts ? composerDrafts.read(sessionId) : null;
+  const draftState = useComposerDraft({ sessionId, composerDrafts, initialDraft: savedDraft });
+  const attachmentState = useAttachments({
+    t, visionSupported, textareaRef: ref,
+    initialAttachments: savedDraft?.attachments,
+    draftOwner: draftState.owner,
+    onAttachmentsChange: draftState.setAttachments,
+  });
   const {
     attachments, attachError, dragOver, setDragOver, visionBlocked, hasScannedPdf,
     sendBlocked, importFiles, removeAttachment, clearAttachments, restoreAttachments,
   } = attachmentState;
+  const {
+    value, caret, setValue, setCaret, currentEditVersion, restoreDraft, mountedRef,
+  } = draftState;
 
   useEffect(() => {
     if (ref.current) autosize(ref.current);
@@ -86,16 +99,31 @@ export function Composer({
     const text = value.trim();
     if (!text && attachments.length === 0) return;
     if (sendBlocked) return;
-    const sending = { text, attachments };
+    const sendingAttachments = [...attachments];
     setValue("");
     setCaret(0);
     clearAttachments();
+    const afterClear = currentEditVersion();
+    const sending = { text, attachments: sendingAttachments };
+    const owner = draftState.owner();
+    const restoreFailed = owner?.beginSend();
+    const textarea = ref.current;
     void Promise.resolve(onSend(text, attachments.map((draft) => draft.part)))
-      .then(() => requestAnimationFrame(() => ref.current?.focus()))
+      .then(() => {
+        if (mountedRef.current) requestAnimationFrame(() => {
+          if (mountedRef.current) ref.current?.focus();
+        });
+      })
       .catch(() => {
-        setValue(sending.text);
-        setCaret(sending.text.length);
-        restoreAttachments(sending.attachments);
+        if (!mountedRef.current) {
+          // 源会话已编辑过更新的本地草稿时，迟到的失败不得覆盖它。
+          restoreFailed?.(sending);
+          return;
+        }
+        if (restoreDraft(sending, afterClear)) {
+          restoreAttachments(sending.attachments);
+          if (!sessionId) textarea?.focus();
+        }
       });
   };
 

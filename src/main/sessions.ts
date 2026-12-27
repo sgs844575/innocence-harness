@@ -276,6 +276,11 @@ export async function forkSession(
 ): Promise<Session | undefined> {
   const parent = sessions.get(parentId);
   if (!parent) return undefined;
+  // 显式切口必须是非空消息 id；缺省整个 options 仍表示整段分叉。
+  if (options !== undefined && Object.hasOwn(options, "upToMessageId")) {
+    const upToMessageId = options.upToMessageId;
+    if (typeof upToMessageId !== "string" || upToMessageId.trim() === "") return undefined;
+  }
   if (!parent.messagesLoaded) hydrate(parent);
   const prefix = forkMessagePrefix(parent.messages, options?.upToMessageId);
   if (prefix === undefined) return undefined;

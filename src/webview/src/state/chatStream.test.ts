@@ -16,6 +16,18 @@ function permissionEvent(requestId: string): ChatPermissionEvent {
 }
 
 describe("reduceChatStream", () => {
+  it("切回仍有助手占位的会话保持运行保护，结束后才允许分叉", () => {
+    const restored = reduceChatStream(initialChatStreamState, {
+      type: "load",
+      messages: [
+        { id: "u1", role: "user", parts: [], createdAt: 1 },
+        { id: "a1", role: "assistant", streaming: true, parts: [], createdAt: 2 },
+      ],
+    });
+    expect(restored.streaming).toBe(true);
+    expect(reduceChatStream(restored, { type: "done", messageId: "a1" }).streaming).toBe(false);
+    expect(reduceChatStream(restored, { type: "load", messages: [] }).streaming).toBe(false);
+  });
   it("delta 到达时创建助手消息并追加文本", () => {
     let state = reduceChatStream(initialChatStreamState, { type: "delta", messageId: "m1", delta: "你好", at: 1 });
     state = reduceChatStream(state, { type: "delta", messageId: "m1", delta: "，世界", at: 2 });

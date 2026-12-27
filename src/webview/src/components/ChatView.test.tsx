@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, HarnessSettings } from "../../../shared/ipc";
 import { ChatView } from "./ChatView";
-import { zhCN } from "../lib/i18n";
+import { createT, zhCN } from "../lib/i18n";
 
 // jsdom 无布局：贴底滚动（scrollTo/scrollIntoView）打桩为 no-op。
 beforeAll(() => {
@@ -62,6 +62,67 @@ function renderChat(messages: ChatMessage[], extra: Partial<Parameters<typeof Ch
 }
 
 describe("ChatView", () => {
+  it.each([
+    ["zh-CN", "这个会话还没有消息。", "当前没有可分叉的消息。", "尚无新增调用"],
+    ["en-US", "This chat has no messages yet.", "There is no history to fork yet.", "No new calls"],
+  ])("%s 空分叉解释没有历史与新增调用，不提供分叉入口", (locale, title, hint, costText) => {
+    renderChat([], {
+      t: createT(locale), sessionId: "child", isFork: true, onForkMessage: vi.fn(),
+      cost: { turns: [], pricedTurns: 0, totalTurns: 0 },
+    });
+    const timeline = screen.getByTestId("chat-timeline");
+    expect(timeline).toHaveTextContent(title);
+    expect(timeline).toHaveTextContent(hint);
+    expect(timeline).toHaveTextContent(costText);
+    expect(within(timeline).queryByRole("button", { name: createT(locale)("chat.fork.menu") })).toBeNull();
+    expect(screen.queryByTestId("chat-cost-coverage")).toBeNull();
+  });
+
+  it("加载会话历史时不提前展示空会话提示", () => {
+    renderChat([], { sessionId: "child", isFork: true, historyLoading: true });
+    expect(screen.queryByText("这个会话还没有消息。")).toBeNull();
+  });
+
+  it("空的普通会话只显示操作说明，回复开始后不再出现", () => {
+    const empty = renderChat([], { sessionId: "source" });
+    expect(screen.getByTestId("chat-timeline")).toHaveTextContent("这个会话还没有消息。");
+    expect(screen.queryByText("尚无新增调用")).toBeNull();
+    empty.unmount();
+    renderChat([], { sessionId: "source", streaming: true });
+    expect(screen.queryByText("这个会话还没有消息。")).toBeNull();
+  });
+
+  it("只在用户消息上提供分叉入口，保留复制和末条编辑", async () => {
+    const onForkMessage = vi.fn();
+    renderChat([
+      message({ id: "first", role: "user" }), message({ id: "answer", role: "assistant" }),
+      message({ id: "last", role: "user" }),
+    ], { onForkMessage });
+    const actions = screen.getAllByRole("button", { name: "更多消息操作" });
+    expect(actions).toHaveLength(2);
+    expect(screen.getByRole("button", { name: zhCN["chat.edit"] })).toBeInTheDocument();
+    fireEvent.click(actions[0]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /从这里分叉/ }));
+    expect(onForkMessage).toHaveBeenCalledExactlyOnceWith("first");
+  });
+
+  it("创建进度仅随来源会话显示，切换后仍禁止重复分叉", async () => {
+    const props = { onForkMessage: vi.fn(), forkPending: true, forkInProgress: true };
+    const messages = [message({ id: "source", role: "user" })];
+    const view = renderChat(messages, props);
+    const progress = screen.getByRole("status");
+    expect(progress).toHaveTextContent("正在创建分叉…");
+    expect(progress.parentElement).toHaveClass("max-w-(--layout-timeline-max)", "px-(--layout-chat-padding)");
+    expect(screen.getByRole("status")).toHaveTextContent("保留这条消息及之前的记录");
+    view.unmount();
+    renderChat(messages, { ...props, forkInProgress: false });
+    expect(screen.queryByText("保留这条消息及之前的记录")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "更多消息操作" }));
+    const busy = await screen.findByRole("menuitem");
+    expect(busy).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(busy);
+    expect(props.onForkMessage).not.toHaveBeenCalled();
+  });
   it("渲染用户气泡、助手正文与工具时间线", () => {
     const messages: ChatMessage[] = [
       message({ id: "u1", role: "user" }),
@@ -91,6 +152,14 @@ describe("ChatView", () => {
     expect(screen.queryByText("Git 工具")).toBeNull();
     expect(screen.getByText("2 个文件变更")).toBeTruthy();
     expect(screen.getByText("+7")).toBeTruthy();
+  });
+
+  it("分叉切口前复制的助手消息不提供中断续跑", () => {
+    renderChat([
+      message({ id: "old", role: "assistant" }),
+      message({ id: "cut", role: "user" }),
+    ], { sessionId: "fork", isFork: true });
+    expect(screen.queryByRole("button", { name: "继续" })).toBeNull();
   });
 
   it("末轮中断（无 completion）显示「继续」pill 并发送续跑提示词", () => {

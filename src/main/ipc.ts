@@ -48,6 +48,7 @@ import {
   getSkillCatalog,
   activeModelVision,
   stopChatTurn,
+  isSessionRunning,
   cancelSubagentRun,
   updateProviderApiKey,
   disposeSession,
@@ -279,6 +280,8 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     IPC.sessionFork,
     async (_e, id: string, options?: { upToMessageId?: string; worktree?: boolean }) => {
+      // 入口可能先于运行状态打开；创建前复核，运行中拒绝分叉。
+      if (isSessionRunning(id)) throw new Error("session is streaming");
       // M1 会话 fork：无效切口/父会话缺失返回 null，由渲染层提示。
       const session = await sessions.forkSession(id, options);
       if (session) {

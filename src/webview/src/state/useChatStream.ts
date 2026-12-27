@@ -1,5 +1,5 @@
 // 会话聊天流：按激活会话装载消息 + 订阅流式事件进 reducer。
-import { useCallback, useEffect, useReducer, useRef } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type {
   AttachmentPart,
   ChatMessage,
@@ -19,6 +19,7 @@ import {
 } from "./permissionRequestLifecycle";
 
 export interface ChatStreamController extends ChatStreamState {
+  historyLoading: boolean;
   send: (text: string, attachments?: AttachmentPart[]) => Promise<void>;
   /** 编辑重发（替换语义）：乐观截断被编辑消息起的历史并重发新文本；
    *  失败时回读存储恢复截断前的真态。 */
@@ -55,7 +56,11 @@ export function useChatStream({
 }): ChatStreamController {
   const localLifecycle = usePermissionRequestLifecycle();
   const owner = permissionLifecycle ?? localLifecycle;
-  const [state, dispatch] = useReducer(reduceChatStream, initialChatStreamState);
+  const [stream, dispatch] = useReducer(reduceChatStream, initialChatStreamState);
+  // 恢复的消息编号可能跨会话重复。目标历史返回前不能用来源消息执行编辑或分叉。
+  const [historyId, setHistoryId] = useState<string | null>(null);
+  const historyLoading = activeId !== null && historyId !== activeId;
+  const state = historyLoading ? initialChatStreamState : stream;
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
   const stateRef = useRef(state);
@@ -80,17 +85,20 @@ export function useChatStream({
   // 权限补卡失败时保留当前同会话队列，避免瞬时 IPC 失败误清有效请求。
   useEffect(() => {
     if (!hasBridge()) return;
-    if (activeId === null) {
-      dispatch({ type: "reset" });
-      return;
-    }
+    setHistoryId(null);
+    dispatch({ type: "reset" });
+    if (activeId === null) return;
     let cancelled = false;
     void api
       .listMessages(activeId)
       .then((messages: ChatMessage[]) => {
-        if (!cancelled) dispatch({ type: "load", messages });
+        if (cancelled) return;
+        dispatch({ type: "load-history", messages });
+        setHistoryId(activeId);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setHistoryId(activeId);
+      });
     void api
       .listPendingQuestions(activeId)
       .then((events) => {
@@ -185,7 +193,7 @@ export function useChatStream({
       } catch (error) {
         // 拒绝（附件门控等）：撤回乐观气泡、透出主进程的可行动文案，并向
         // 调用方重抛——输入卡据此恢复文本与附件草稿（规格 §7 不丢用户选择）。
-        dispatch({ type: "send-failed", messageId: id });
+        if (activeIdRef.current === sessionId) dispatch({ type: "send-failed", messageId: id });
         onError("sendMessage", error instanceof Error ? error.message : undefined);
         throw error;
       }
@@ -236,10 +244,9 @@ export function useChatStream({
         // 截断已被主进程拒绝（运行中/任务绑定/未知消息）：提示并回读存储，
         // 恢复截断前的真态，避免乐观 UI 与存储分叉。
         onError("resendFailed");
-        const active = activeIdRef.current;
-        if (active !== null) {
-          const messages: ChatMessage[] = await api.listMessages(active).catch(() => []);
-          dispatch({ type: "load", messages });
+        if (activeIdRef.current === sessionId) {
+          const messages = await api.listMessages(sessionId).catch(() => []);
+          if (activeIdRef.current === sessionId) dispatch({ type: "load", messages });
         }
       }
     },
@@ -280,6 +287,7 @@ export function useChatStream({
 
   return {
     ...state,
+    historyLoading,
     send,
     resend,
     stop,

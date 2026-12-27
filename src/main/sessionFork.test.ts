@@ -2,26 +2,43 @@
 // message, transcript seeding through the EXISTING hydration path, index
 // lineage — all against a temp dir, no electron.
 import fsp from "node:fs/promises";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   appendMessage,
   createSession,
   forkSession,
   initSessionStore,
   listMessages,
+  listSessions,
 } from "./sessions";
+import { summarizeSessionUsage } from "./sessionUsage";
+import { decodeTranscript, estimateSessionCost, persistTurn, type ProviderProfile } from "@innocenceharness/harness-electron";
 import { sessionFileInTree, sessionsRoot } from "./sessionFiles";
 import type { ChatMessage, Session } from "../shared/ipc";
 import { messageText } from "../shared/ipc";
+
+const profileWithRates: ProviderProfile[] = [{
+  id: "p",
+  name: "Profile",
+  kind: "openai",
+  apiKey: "",
+  baseURL: "",
+  enabled: true,
+  models: [{ id: "m", source: "manual", priceInput: 4, priceCachedInput: 1, priceOutput: 10 }],
+}];
 
 let dir: string;
 
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "ic-session-fork-"));
   initSessionStore(dir);
+});
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
 });
 
 /** 分叉会话在 sessions 日期树里的主转录路径。 */
@@ -44,6 +61,38 @@ function seededParent(): string {
   appendMessage(parent.id, user("u2", "第二问"));
   appendMessage(parent.id, assistant("a2", "第二答"));
   return parent.id;
+}
+
+/** 通过真实转录持久化入口写入已完成轮次，供重启与计费联调。 */
+async function hydratePersistedTurns(sessionId: string): Promise<void> {
+  initSessionStore(dir);
+  listMessages(sessionId);
+}
+
+async function persistCompletedTurn(
+  sessionId: string,
+  messages: readonly ChatMessage[],
+  usage: { inputTokens: number; outputTokens: number; totalTokens: number },
+): Promise<void> {
+  await persistTurn(
+    { fileFor: (id) => sessionFileInTree(sessionsRoot(dir), id, listSessions().find((session) => session.id === id)!.createdAt), log: () => {} },
+    {
+      sessionId,
+      turnId: `turn-${messages[0]!.id}`,
+      routeId: "main",
+      messages: messages.map((message) => ({
+        role: message.role,
+        parts: message.parts.map((part) => part.type === "text" || part.type === "thinking"
+          ? part
+          : part.type === "toolCall"
+            ? { type: "toolCall" as const, id: part.id, toolName: part.toolName, args: part.args }
+            : part.type === "attachment"
+              ? { type: "attachment" as const, name: part.name, source: part.source, representations: part.representations }
+              : { type: "toolResult" as const, toolCallId: part.toolCallId, content: part.content, isError: part.isError }),
+      })),
+      completion: { providerId: "p", modelId: "m", finishReason: "stop", aborted: false, usage },
+    },
+  );
 }
 
 describe("session fork store (M1)", () => {
@@ -159,6 +208,18 @@ describe("session fork store (M1)", () => {
     ]);
   });
 
+  it("keeps a direct fork parent separate from an indirect ancestor", async () => {
+    const parentId = seededParent();
+    const first = await forkSession(parentId, { upToMessageId: "u2" });
+    appendMessage(first!.id, user("u3", "分叉后新问"));
+    appendMessage(first!.id, assistant("a3", "分叉后新答"));
+    const second = await forkSession(first!.id, { upToMessageId: "u3" });
+
+    expect(second!.forkedFrom).toEqual({ sessionId: first!.id, messageId: "u3" });
+    expect(second!.forkedFrom).not.toEqual({ sessionId: parentId, messageId: "u3" });
+    expect(listSessions().find((session) => session.id === parentId)?.forkedFrom).toBeUndefined();
+  });
+
   it("keeps tool parts through a fork", async () => {
     const parent = createSession({ title: "工具" });
     appendMessage(parent.id, user("u1", "查一下"));
@@ -176,6 +237,144 @@ describe("session fork store (M1)", () => {
     const messages = listMessages(fork!.id);
     expect(messages).toHaveLength(2);
     expect(messages[1]?.parts.map((p) => p.type)).toEqual(["toolCall", "toolResult", "text"]);
+  });
+});
+
+describe("session fork message boundaries", () => {
+  it("includes the last user message and leaves the source history unchanged", async () => {
+    const parentId = seededParent();
+    appendMessage(parentId, user("u3", "末问"));
+    appendMessage(parentId, assistant("a3", "末答"));
+    const before = listMessages(parentId).map((message) => ({ ...message }));
+
+    const fork = await forkSession(parentId, { upToMessageId: "u3" });
+
+    expect(fork).toBeDefined();
+    expect(listMessages(fork!.id).map((message) => messageText(message.parts))).toEqual([
+      "第一问",
+      "第一答",
+      "第二问",
+      "第二答",
+      "末问",
+    ]);
+    expect(listMessages(parentId)).toEqual(before);
+  });
+
+  it.each([null, 7, {}, "", "   "])("does not copy whole history for malformed cut %j", async (upToMessageId) => {
+    const parentId = seededParent();
+
+    const fork = await forkSession(parentId, { upToMessageId } as never);
+
+    expect(fork).toBeUndefined();
+    expect(listSessions().map((session) => session.id)).toEqual([parentId]);
+    expect(listMessages(parentId).map((message) => messageText(message.parts))).toEqual([
+      "第一问",
+      "第一答",
+      "第二问",
+      "第二答",
+    ]);
+  });
+
+  it("does not copy whole history for an explicit undefined cut", async () => {
+    const parentId = seededParent();
+
+    const fork = await forkSession(parentId, { upToMessageId: undefined });
+
+    expect(fork).toBeUndefined();
+    expect(listSessions().map((session) => session.id)).toEqual([parentId]);
+  });
+});
+
+describe("session fork restart and workspace", () => {
+  it("keeps the cut, source title, workspace, and direct lineage after restart", async () => {
+    const workspaceRoot = path.join(dir, "workspace");
+    await fsp.mkdir(workspaceRoot, { recursive: true });
+    await fsp.writeFile(path.join(workspaceRoot, "marker.txt"), "keep\n", "utf8");
+    const parent = createSession({ title: "原标题", workspaceRoot });
+    appendMessage(parent.id, user("u1", "首问"));
+    appendMessage(parent.id, assistant("a1", "首答"));
+    appendMessage(parent.id, user("u2", "末问"));
+    appendMessage(parent.id, assistant("a2", "末答"));
+    await persistCompletedTurn(parent.id, [user("u1", "首问"), assistant("a1", "首答")], { inputTokens: 200, outputTokens: 100, totalTokens: 300 });
+    await persistCompletedTurn(parent.id, [user("u2", "末问"), assistant("a2", "末答")], { inputTokens: 300, outputTokens: 100, totalTokens: 400 });
+    await hydratePersistedTurns(parent.id);
+    const persistedUser = listMessages(parent.id)[2]!;
+    const fork = await forkSession(parent.id, { upToMessageId: persistedUser.id });
+    expect(fork).toBeDefined();
+
+    initSessionStore(dir);
+    const restoredFork = listSessions().find((session) => session.id === fork!.id);
+    const restoredParent = listSessions().find((session) => session.id === parent.id);
+
+    expect(restoredFork).toMatchObject({
+      title: "原标题 · 分叉",
+      workspaceRoot,
+      forkedFrom: { sessionId: parent.id, messageId: persistedUser.id },
+    });
+    expect(listMessages(fork!.id).map((message) => messageText(message.parts))).toEqual(["首问", "首答", "末问"]);
+    expect(listMessages(parent.id).map((message) => messageText(message.parts))).toEqual(["首问", "首答", "末问", "末答"]);
+    expect(restoredParent?.title).toBe("原标题");
+    expect(await fsp.readFile(path.join(workspaceRoot, "marker.txt"), "utf8")).toBe("keep\n");
+    expect(readdirSync(workspaceRoot)).toEqual(["marker.txt"]);
+  });
+
+  it("does not create a worktree or any project directory when isolation is not selected", async () => {
+    const projectRoot = path.join(dir, "project");
+    const workspaceRoot = path.join(projectRoot, "workspace");
+    await fsp.mkdir(workspaceRoot, { recursive: true });
+    const parent = createSession({ title: "文本", workspaceRoot });
+    appendMessage(parent.id, user("u1", "问"));
+    appendMessage(parent.id, assistant("a1", "答"));
+
+    const fork = await forkSession(parent.id, { upToMessageId: "u1", worktree: false });
+
+    expect(fork).toBeDefined();
+    expect(fork!.workspaceRoot).toBe(workspaceRoot);
+    expect(readdirSync(projectRoot)).toEqual(["workspace"]);
+    expect(readdirSync(workspaceRoot)).toEqual([]);
+    expect(readdirSync(dir).sort()).toEqual(["project", "sessions", "sessions.json", "sidebar.json"]);
+  });
+});
+
+describe("session fork billing", () => {
+  it("copies completed history without copying its billable completion records before or after restart", async () => {
+    const parent = createSession({ title: "计费" });
+    appendMessage(parent.id, user("u1", "首问"));
+    appendMessage(parent.id, assistant("a1", "首答"));
+    appendMessage(parent.id, user("u2", "末问"));
+    appendMessage(parent.id, assistant("a2", "末答"));
+    await persistCompletedTurn(parent.id, [user("u1", "首问"), assistant("a1", "首答")], { inputTokens: 200, outputTokens: 100, totalTokens: 300 });
+    await persistCompletedTurn(parent.id, [user("u2", "末问"), assistant("a2", "末答")], { inputTokens: 300, outputTokens: 100, totalTokens: 400 });
+    await hydratePersistedTurns(parent.id);
+    expect(summarizeSessionUsage(listMessages(parent.id))?.totalTokens).toBe(700);
+    const persistedUser = listMessages(parent.id)[2]!;
+
+    const fork = await forkSession(parent.id, { upToMessageId: persistedUser.id });
+    expect(fork).toBeDefined();
+    const copied = listMessages(fork!.id);
+
+    expect(copied.map((message) => messageText(message.parts))).toEqual(["首问", "首答", "末问"]);
+    const parentMessages = listMessages(parent.id);
+    expect(summarizeSessionUsage(parentMessages)?.totalTokens).toBe(700);
+    expect(parentMessages.map((message) => message.completion)).toEqual([
+      undefined,
+      { providerId: "p", modelId: "m", finishReason: "stop", aborted: false, usage: { inputTokens: 200, outputTokens: 100, totalTokens: 300 } },
+      undefined,
+      { providerId: "p", modelId: "m", finishReason: "stop", aborted: false, usage: { inputTokens: 300, outputTokens: 100, totalTokens: 400 } },
+    ]);
+    expect(copied.map((message) => message.completion)).toEqual([undefined, undefined, undefined]);
+    expect(estimateSessionCost(copied, profileWithRates)).toEqual({ turns: [], pricedTurns: 0, totalTurns: 0 });
+    expect(summarizeSessionUsage(copied)).toBeUndefined();
+    expect(decodeTranscript(readFileSync(forkFile(fork!), "utf8")).history.map((message) => message.completion))
+      .toEqual([undefined, undefined, undefined]);
+
+    initSessionStore(dir);
+    const restored = listMessages(fork!.id);
+    expect(restored.map((message) => messageText(message.parts))).toEqual(["首问", "首答", "末问"]);
+    expect(restored.map((message) => message.completion)).toEqual([undefined, undefined, undefined]);
+    expect(estimateSessionCost(restored, profileWithRates)).toEqual({ turns: [], pricedTurns: 0, totalTurns: 0 });
+    expect(summarizeSessionUsage(restored)).toBeUndefined();
+    expect(summarizeSessionUsage(listMessages(parent.id))?.totalTokens).toBe(700);
   });
 });
 

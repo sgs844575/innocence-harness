@@ -109,6 +109,53 @@ afterEach(() => {
   localOwners.splice(0).forEach((owner) => owner.dispose());
 });
 
+describe("useChatStream 分叉切口", () => {
+  it("来源发送迟到失败不能解除目标会话的运行保护", async () => {
+    const sending = deferred<void>();
+    bridge.sendMessage.mockReturnValueOnce(sending.promise);
+    bridge.listMessages.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { id: "busy", role: "assistant", parts: [], createdAt: 2, streaming: true },
+    ]);
+    const { result, rerender } = mount("source");
+    await waitFor(() => expect(result.current.historyLoading).toBe(false));
+    let pending: Promise<void>;
+    await act(async () => { pending = result.current.send("source draft"); });
+    rerender({ id: "child" });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+    await act(async () => {
+      sending.reject(new Error("late"));
+      await expect(pending).rejects.toThrow("late");
+    });
+    expect(result.current.streaming).toBe(true);
+    expect(result.current.messages[0]?.id).toBe("busy");
+  });
+
+  it("切回会话时，先到的审批不能被较慢的历史查询清掉", async () => {
+    const loaded = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(loaded.promise);
+    bridge.chatPendingPermissions.mockResolvedValueOnce([permission("waiting")]);
+    const { result } = mount();
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => loaded.resolve([]));
+    expect(result.current.permission?.requestId).toBe("waiting");
+  });
+
+  it("目标历史未返回时隐藏来源消息，即使两边的恢复编号相同", async () => {
+    const source: ChatMessage = { id: "msg_restored_0", role: "user", parts: [{ type: "text", text: "source" }], createdAt: 1 };
+    const target: ChatMessage = { ...source, parts: [{ type: "text", text: "target" }] };
+    const loaded = deferred<ChatMessage[]>();
+    bridge.listMessages.mockResolvedValueOnce([source]).mockReturnValueOnce(loaded.promise);
+    const { result, rerender } = mount("source");
+    await waitFor(() => expect(result.current.messages).toEqual([source]));
+    rerender({ id: "target" });
+    expect(result.current.messages).toEqual([]);
+    expect(result.current.historyLoading).toBe(true);
+    await act(async () => loaded.resolve([target]));
+    expect(result.current.historyLoading).toBe(false);
+    expect(result.current.messages).toEqual([target]);
+  });
+});
+
 describe("useChatStream 权限请求", () => {
   it("切会话回来只恢复仍有效的同一请求，并保留它的附注和拒绝编辑状态", async () => {
     const first = permission("r1");

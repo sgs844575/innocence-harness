@@ -58,7 +58,7 @@ export const initialChatStreamState: ChatStreamState = streamState({
 });
 
 export type ChatStreamAction =
-  | { type: "load"; messages: ChatMessage[] }
+  | { type: "load" | "load-history"; messages: ChatMessage[] }
   | { type: "reset" }
   | { type: "send-local"; message: ChatMessage }
   /** 发送被主进程拒绝（附件门控等）：撤回乐观用户气泡，输入卡恢复草稿。 */
@@ -153,8 +153,15 @@ function reducePermission(state: ChatStreamState, action: ChatStreamAction): Cha
 
 export function reduceChatStream(state: ChatStreamState, action: ChatStreamAction): ChatStreamState {
   switch (action.type) {
+    case "load-history":
     case "load":
-      return streamState({ ...state, messages: action.messages, streaming: false, ...emptyPermissions(), question: null });
+      return streamState({
+        ...state,
+        messages: action.messages,
+        streaming: action.messages.some((message) => message.role === "assistant" && message.streaming === true),
+        // 切换时已先 reset，较早到达的目标会话审批和询问要保留。
+        ...(action.type === "load" ? { ...emptyPermissions(), question: null } : {}),
+      });
     case "reset":
       return initialChatStreamState;
     case "send-local":

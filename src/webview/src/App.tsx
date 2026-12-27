@@ -24,6 +24,9 @@ import { useChatStream } from "./state/useChatStream";
 import { usePermissionRequestLifecycle } from "./state/permissionRequestLifecycle";
 import { useSettings } from "./state/useSettings";
 import { useAppSessionCost } from "./state/useAppSessionCost";
+import { createComposerDrafts } from "./state/composerDrafts";
+import { useSessionFork } from "./state/useSessionFork";
+import { ForkNotice } from "./components/chat/ForkNotice";
 import { useTerminalFont } from "./state/useTerminalFont";
 import { useSidebarState } from "./state/useSidebarState";
 import { useArchivedSessionGuard } from "./state/useArchivedSessionGuard";
@@ -118,6 +121,9 @@ export function App(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null);
   const errorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [draft, setDraft] = useState<ComposerDraft | undefined>(undefined);
+  const [composerDrafts] = useState(createComposerDrafts);
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
   // 首次启动引导：设置装载后检测到 onboarded === false 自动弹出一次（之后可从常规设置重开）。
   const [showOnboarding, setShowOnboarding] = useState(false);
   // 数据存储根（常规设置页展示用）；桥缺失时保持 null（对应卡片隐藏）。
@@ -164,6 +170,23 @@ export function App(): React.JSX.Element {
     settingsViewOpen: view === "settings",
     patch,
   });
+
+  // 列表尚未装载或广播短暂落后时，活动会话及待创建的新会话不能被清理。
+  const previousSessionIdsRef = useRef<readonly string[] | null>(null);
+  useEffect(() => {
+    const ids = sessions.sessions.map((session) => session.id);
+    const previous = previousSessionIdsRef.current;
+    if (previous === null) {
+      // 初始空数组只是装载占位；权威列表首次到达后再建立基线。
+      if (ids.length === 0) return;
+    } else if (ids.length === previous.length && ids.every((id, index) => id === previous[index])) {
+      return;
+    }
+    previousSessionIdsRef.current = ids;
+    const liveIds = new Set(ids);
+    if (sessionsRef.current.activeId !== null) liveIds.add(sessionsRef.current.activeId);
+    composerDrafts.prune(liveIds);
+  }, [sessions.sessions]);
 
   // 右侧 dock：多标签（子代理 + 辅助对话实例 + 审查 + 文件预览）+ 可拖宽度 + 运行实况；
   // 新运行自动打开一次并直达子代理标签（可发现性）；时间线工具行点入定位。
@@ -779,6 +802,14 @@ export function App(): React.JSX.Element {
     setView("chat");
   }, [sessions, sidebar]);
 
+  const fork = useSessionFork({
+    activeId: sessions.activeId,
+    isChatView: view === "chat",
+    messages: chat.messages,
+    streaming: chat.streaming,
+    selectSession,
+  });
+
   const titleMenuItems: TitleBarMenuItem[] | undefined = useMemo(() => {
     if (landing || !activeSession) return undefined;
     const pinned = sidebar.pinned[activeSession.id] === true;
@@ -1172,6 +1203,7 @@ export function App(): React.JSX.Element {
           <ChatView
             t={t}
             messages={chat.messages}
+            historyLoading={chat.historyLoading}
             streaming={chat.streaming}
             permission={chat.permission}
             pendingPermissions={chat.pendingPermissions}
@@ -1201,6 +1233,11 @@ export function App(): React.JSX.Element {
             cost={sessionCost.cost}
             onEditCost={hasBridge() && typeof window.innocencecode?.getSessionCost === "function" ? sessionCost.editCost : undefined}
             isFork={activeSession?.forkedFrom !== undefined}
+            sessionId={sessions.activeId ?? undefined}
+            composerDrafts={composerDrafts}
+            onForkMessage={fork.request}
+            forkPending={fork.pending}
+            forkInProgress={fork.inProgress}
             contextUsage={chat.contextUsage}
             terminalPanel={
               <TerminalPanel
@@ -1217,6 +1254,7 @@ export function App(): React.JSX.Element {
       }}
       overlay={
         <>
+          <ForkNotice t={t} notice={fork.notice} />
           <SearchDialog
             t={t}
             open={searchOpen}

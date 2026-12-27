@@ -99,6 +99,21 @@ describe("ChatView G-03a conversation cost", () => {
     expect(screen.queryByTestId("chat-cost-status")).toBeNull();
   });
 
+  it("分叉只展示新调用的实际费用和编辑入口，复制的历史不重复计费", () => {
+    const current = turn("new", { modelId: "m", providerId: "p", editable: true });
+    const onEditCost = vi.fn();
+    renderChat(
+      { turns: [current], pricedTurns: 1, totalTurns: 1, amount: current.amount },
+      [assistant("inherited", { completion: undefined }), assistant("new")],
+      { isFork: true, onEditCost },
+    );
+    expect(screen.queryByTestId("turn-cost-inherited")).toBeNull();
+    expect(screen.getByTestId("turn-cost-amount-new")).toHaveTextContent("0.00225");
+    expect(screen.getByTestId("chat-cost-coverage")).toHaveTextContent("1/1");
+    fireEvent.click(within(screen.getByTestId("turn-cost-new")).getByRole("button"));
+    expect(onEditCost).toHaveBeenCalledExactlyOnceWith(current);
+  });
+
   it("普通会话首轮进行中不显示费用卡或紧凑状态", () => {
     const view = renderChat({ turns: [], pricedTurns: 0, totalTurns: 0 }, [assistant("streaming-a1", { streaming: true, completion: undefined })], { streaming: true });
     expect(view.container).not.toHaveTextContent(modelCostZh["cost.noNewCalls"]);

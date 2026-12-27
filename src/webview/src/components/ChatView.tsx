@@ -11,6 +11,8 @@ import { CapsuleRow, type CapsuleRowProps } from "./capsule/CapsuleRow";
 import { ChatDashes } from "./chat/ChatDashes";
 import { WaitingRow } from "./chat/WaitingRow";
 import { SessionCostCard } from "./chat/SessionCostCard";
+import { EmptyChat, ForkProgress } from "./chat/ForkNotice";
+import type { ComposerDrafts } from "../state/composerDrafts";
 import { streamDisplayFromSettings } from "./chat/toolGrouping";
 import { activeModelVision } from "../lib/modelVision";
 import type { ToolRowModel } from "./chat/toolRows";
@@ -24,6 +26,12 @@ const columnClass = "mx-auto w-full max-w-4xl xl:max-w-5xl 2xl:max-w-6xl";
 interface Props {
   t: (key: string) => string;
   messages: ChatMessage[];
+  historyLoading?: boolean;
+  sessionId?: string;
+  composerDrafts?: ComposerDrafts;
+  onForkMessage?: (messageId: string) => void;
+  forkPending?: boolean;
+  forkInProgress?: boolean;
   streaming: boolean;
   permission?: ChatPermissionEvent | null;
   /** 待处理队列是事实来源；缺省时兼容只传 permission 的旧调用方。 */
@@ -73,6 +81,12 @@ interface Props {
 export function ChatView({
   t,
   messages,
+  historyLoading,
+  sessionId,
+  composerDrafts,
+  onForkMessage,
+  forkPending,
+  forkInProgress,
   streaming,
   permission,
   pendingPermissions,
@@ -158,23 +172,10 @@ export function ChatView({
     return () => observer.disconnect();
   }, []);
 
-  // 中断检测：末轮助手消息无完成元数据且不在流式 → 该消息挂「继续」图标钮。
-  const showContinue = useMemo(() => {
-    if (streaming || hasPermission || question || messages.length === 0) return false;
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const message = messages[i]!;
-      if (message.role !== "assistant") continue;
-      return message.streaming !== true && message.completion == null;
-    }
-    return false;
-  }, [messages, streaming, hasPermission, question]);
-
-  const lastAssistantId = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      if (messages[i]!.role === "assistant") return messages[i]!.id;
-    }
-    return null;
-  }, [messages]);
+  // 只有最后一条消息本身是中断回复才可续跑。分叉切口之前的历史没有完成元数据。
+  const last = messages.at(-1);
+  const showContinue = !streaming && !hasPermission && !question && last?.role === "assistant"
+    && last.streaming !== true && last.completion == null;
   const latestUserId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       if (messages[i]!.role === "user") return messages[i]!.id;
@@ -204,18 +205,13 @@ export function ChatView({
   };
   // 消息流显示开关（思考/todo/工具分组）。
   const streamDisplay = streamDisplayFromSettings(settings);
-  // 主会话只按 messageId 关联费用；子代理时间线不会收到这份估算。
-  const costByMessageId = new Map(cost?.turns.map((turn) => [turn.messageId, turn]) ?? []);
-  const costByMessage = new Map<string, { cost?: TurnCostEstimate; unavailableReason?: "usage" }>();
-  if (cost !== undefined && !isFork) {
+  // 新调用一律按宿主回执展示；只有普通会话需要为缺失完成记录的旧回复补充说明。
+  const costByMessage = new Map<string, { cost: TurnCostEstimate; unavailableReason?: "usage" }>(
+    cost?.turns.map((turn) => [turn.messageId, { cost: turn }]),
+  );
+  if (cost && !isFork) {
     for (const message of messages) {
-      if (message.role !== "assistant" || message.streaming === true) continue;
-      const estimated = costByMessageId.get(message.id);
-      if (estimated) {
-        costByMessage.set(message.id, { cost: estimated });
-        continue;
-      }
-      if (message.completion !== undefined) continue;
+      if (message.role !== "assistant" || message.streaming || message.completion || costByMessage.has(message.id)) continue;
       // 中间纯工具块不属于独立计费轮；无 completion 的旧终答才标明用量不可用。
       const hasText = message.parts.some((part) => part.type === "text" && part.text.trim() !== "");
       if (!hasText) continue;
@@ -228,6 +224,7 @@ export function ChatView({
   const costCardRef = useRef<HTMLElement>(null);
   const firstResponsePending = cost !== undefined && cost.totalTurns === 0 && !isFork
     && messages.some((message) => message.role === "assistant" && message.streaming === true);
+  const showEmpty = Boolean(sessionId || isFork) && !historyLoading && !streaming && messages.length === 0 && !hasPermission && !question;
   const showSessionCost = cost !== undefined && messages.length > 0 && !firstResponsePending
     && (cost.totalTurns > 0 || isFork);
 
@@ -245,20 +242,24 @@ export function ChatView({
           className="scrollbar-thin h-full min-w-0 overflow-y-auto"
           style={{ paddingLeft: 24, paddingRight: 24 }}
         >
-          <div data-testid="chat-timeline" className={`${columnClass} pb-8`}>
+          <div data-testid="chat-timeline" className={`${columnClass} ${showEmpty ? "h-full" : "pb-8"}`}>
+            {showEmpty && <EmptyChat t={t} noNewCalls={isFork && cost?.totalTurns === 0} />}
             {/* 首内容顶部留白 24px；右上浮动胶囊已退场，不再为它预留避让空间。 */}
-            <div className="space-y-5 pt-6">
+            <div className={showEmpty ? "hidden" : "space-y-5 pt-6"}>
               {showSessionCost && <SessionCostCard ref={costCardRef} t={t} cost={cost} isFork={isFork} onManageModels={onManageModels} />}
               {messages.map((message) => (
                 <MessageItem
-                  key={message.id}
+                  key={JSON.stringify([sessionId, message.id])}
                   t={t}
                   message={message}
+                  onForkMessage={message.role === "user" ? onForkMessage : undefined}
+                  forkRunning={streaming}
+                  forkPending={forkPending}
                   canEdit={!streaming && message.id === latestUserId}
                   onEditSend={
                     message.role === "user" ? (text) => handleEditResend(message.id, text) : undefined
                   }
-                  continuable={showContinue && message.id === lastAssistantId}
+                  continuable={showContinue && message === last}
                   onContinue={() => handleSend(t("chat.continue.prompt"))}
                   code={codeAppearance}
                   stream={streamDisplay}
@@ -328,6 +329,11 @@ export function ChatView({
         </div>
       )}
 
+      {forkInProgress && (
+        <div className="mx-auto w-full max-w-(--layout-timeline-max) shrink-0 px-(--layout-chat-padding)">
+          <ForkProgress t={t} />
+        </div>
+      )}
       <div className="shrink-0 pb-[clamp(10px,1.5vw,16px)]" style={{ paddingLeft: 24, paddingRight: 24 }}>
         <div className={columnClass}>
           <CapsuleRow
@@ -341,6 +347,9 @@ export function ChatView({
             onCancelRun={onCancelRun}
           />
           <Composer
+            key={sessionId}
+            sessionId={sessionId}
+            composerDrafts={composerDrafts}
             t={t}
             mode="existing"
             streaming={streaming}

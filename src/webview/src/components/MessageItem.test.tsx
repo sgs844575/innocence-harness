@@ -82,6 +82,68 @@ describe("MessageItem", () => {
     expect(screen.queryByRole("button", { name: "chat.edit" })).toBeNull();
   });
 
+  it.each([
+    { name: "historical user message", item: message({ id: "u1", role: "user" }) },
+    { name: "latest editable user message", item: message({ id: "u2", role: "user" }), canEdit: true },
+  ])("provides the fork menu beside copy and edit for a $name", ({ item, canEdit }) => {
+    const onForkMessage = vi.fn();
+    render(<MessageItem t={t} message={item} canEdit={canEdit} onEditSend={vi.fn()} onForkMessage={onForkMessage} />);
+    const copy = screen.getByRole("button", { name: "chat.copy" });
+    const trigger = screen.getByRole("button", { name: "chat.fork.menu" });
+    expect(trigger.parentElement).toBe(copy.parentElement);
+    expect(trigger).toHaveClass("size-7", "rounded-md");
+    expect(trigger.querySelector(".lucide-ellipsis")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "chat.edit" }) !== null).toBe(canEdit === true);
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem"));
+    expect(onForkMessage).toHaveBeenCalledExactlyOnceWith(item.id);
+  });
+
+  it("does not render a fork trigger without a callback or for an assistant message", () => {
+    const view = render(<MessageItem t={t} message={message({ id: "u1", role: "user" })} />);
+    expect(screen.queryByRole("button", { name: "chat.fork.menu" })).toBeNull();
+    view.rerender(<MessageItem t={t} message={message({ id: "a1", role: "assistant", streaming: false })} onForkMessage={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: "chat.fork.menu" })).toBeNull();
+  });
+
+  it("closes the fork menu when the bubble enters edit mode", () => {
+    const onForkMessage = vi.fn();
+    render(<MessageItem t={t} message={message({ id: "u1", role: "user" })} canEdit onEditSend={vi.fn()} onForkMessage={onForkMessage} />);
+    fireEvent.click(screen.getByRole("button", { name: "chat.fork.menu" }));
+    expect(screen.getByRole("menu")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "chat.edit" }));
+    expect(screen.getByRole("textbox", { name: "chat.edit" })).toBeTruthy();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "chat.edit" }));
+    expect(onForkMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps copy and edit working while a fork is pending", () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const onForkMessage = vi.fn();
+    const onEditSend = vi.fn();
+    render(
+      <MessageItem
+        t={t}
+        message={message({ id: "u1", role: "user" })}
+        canEdit
+        onEditSend={onEditSend}
+        onForkMessage={onForkMessage}
+        forkPending
+        forkRunning
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "chat.copy" }));
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("hello");
+    fireEvent.click(screen.getByRole("button", { name: "chat.edit" }));
+    const area = screen.getByRole("textbox", { name: "chat.edit" });
+    fireEvent.change(area, { target: { value: "next direction" } });
+    fireEvent.keyDown(area, { key: "Enter" });
+    expect(onEditSend).toHaveBeenCalledExactlyOnceWith("next direction");
+    expect(onForkMessage).not.toHaveBeenCalled();
+  });
+
   it("中断的助手消息带「继续」图标钮并回调", () => {
     const onContinue = vi.fn();
     render(

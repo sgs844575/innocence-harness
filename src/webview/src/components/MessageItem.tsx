@@ -5,6 +5,7 @@ import { ArrowUp, Check, Copy, Pencil, RotateCcw, X } from "lucide-react";
 import type { ChatMessage, TurnCostEstimate } from "../../../shared/ipc";
 import { attachmentPartsOf, messageText } from "../../../shared/ipc";
 import { MarkdownView, type CodeAppearance } from "./chat/MarkdownView";
+import { MessageForkMenu } from "./chat/MessageForkMenu";
 import { TurnSummary } from "./chat/TurnSummary";
 import { TurnCostRow } from "./chat/TurnCostRow";
 import { ThinkingRow } from "./chat/ThinkingRow";
@@ -21,6 +22,10 @@ interface Props {
   /** 最近一条用户消息（且不在流式）= 可编辑重发。 */
   canEdit?: boolean;
   onEditSend?: (text: string) => void;
+  /** 宿主提供分叉能力时才显示入口；只回传切口消息 ID。 */
+  onForkMessage?: (messageId: string) => void;
+  forkPending?: boolean;
+  forkRunning?: boolean;
   /** 中断的末条助手消息 = 显示「继续」图标钮。 */
   continuable?: boolean;
   onContinue?: () => void;
@@ -43,9 +48,19 @@ interface Props {
   unavailableReason?: "usage" | "config";
 }
 
-export function MessageItem({ t, message, canEdit, onEditSend, continuable, onContinue, code, onOpenSubagent, onOpenFile, stream, cost, onEditCost, unavailableReason }: Props): React.JSX.Element {
+export function MessageItem({ t, message, canEdit, onEditSend, onForkMessage, forkPending, forkRunning, continuable, onContinue, code, onOpenSubagent, onOpenFile, stream, cost, onEditCost, unavailableReason }: Props): React.JSX.Element {
   if (message.role === "user") {
-    return <UserBubble t={t} message={message} canEdit={canEdit === true} onEditSend={onEditSend} />;
+    return (
+      <UserBubble
+        t={t}
+        message={message}
+        canEdit={canEdit === true}
+        onEditSend={onEditSend}
+        onForkMessage={onForkMessage}
+        forkPending={forkPending}
+        forkRunning={forkRunning}
+      />
+    );
   }
 
   const streaming = message.streaming === true;
@@ -128,11 +143,17 @@ function UserBubble({
   message,
   canEdit,
   onEditSend,
+  onForkMessage,
+  forkPending,
+  forkRunning,
 }: {
   t: (key: string) => string;
   message: ChatMessage;
   canEdit: boolean;
   onEditSend?: (text: string) => void;
+  onForkMessage?: (messageId: string) => void;
+  forkPending?: boolean;
+  forkRunning?: boolean;
 }): React.JSX.Element {
   const text = messageText(message.parts);
   // 附件 part 独立于文本渲染（气泡内附件条：图像直显 + 文件 chip）；
@@ -219,6 +240,9 @@ function UserBubble({
       {!editing && (
         <div className="mt-1 flex items-center gap-1 opacity-0 transition-opacity group-hover/user-row:opacity-100 focus-within:opacity-100">
           <CopyButton t={t} text={text} />
+          {onForkMessage && (
+            <MessageForkMenu t={t} onFork={() => onForkMessage(message.id)} forkPending={forkPending} forkRunning={forkRunning} />
+          )}
           {canEdit && (
             <button
               type="button"

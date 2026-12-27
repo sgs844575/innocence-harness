@@ -106,7 +106,7 @@ const api: InnocenceCodeApi = {
     ipcRenderer.invoke(IPC.sessionCreate, options),
   deleteSession: (id) => ipcRenderer.invoke(IPC.sessionDelete, id),
   renameSession: (id, title) => ipcRenderer.invoke(IPC.sessionRename, id, title),
-  forkSession: (id, options?: { upToMessageId?: string }) =>
+  forkSession: (id, options?: { upToMessageId?: string; worktree?: boolean }) =>
     ipcRenderer.invoke(IPC.sessionFork, id, options),
   startBackgroundJob: (prompt: string, options?: { workspaceRoot?: string }) =>
     ipcRenderer.invoke(IPC.backgroundStart, prompt, options),

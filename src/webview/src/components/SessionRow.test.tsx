@@ -51,6 +51,20 @@ describe("SessionRow", () => {
     expect(screen.getByTestId("session-row-slot").children).toHaveLength(0);
   });
 
+  it("分叉会话在空闲槽显示来源标记，保留存储标题与相对时间", () => {
+    const child = { ...session, forkedFrom: { sessionId: "parent" } };
+    const { container } = renderRow({ session: child });
+    expect(screen.getByTestId("session-row-slot").querySelector("svg")).toHaveAttribute("width", "14");
+    expect(screen.getByRole("button", { name: session.title })).toHaveAttribute("aria-description", "chat.fork.childTime");
+    expect(container.querySelector("time")).toHaveTextContent("time.minutes");
+  });
+
+  it.each(["running", "pinned", "unread"])("分叉标记让位于 %s", (state) => {
+    renderRow({ session: { ...session, forkedFrom: { sessionId: "parent" } }, [state]: true });
+    expect(screen.getByTestId("session-row-slot").children).toHaveLength(1);
+    expect(screen.getByTestId("session-row-slot").querySelector("svg[width='14']")).toBeNull();
+  });
+
   it("未读状态槽显示蓝色圆点", () => {
     const { container } = renderRow({ unread: true });
     expect(container.querySelector("li")?.getAttribute("data-slot-state")).toBe("unread");
