@@ -1,7 +1,7 @@
 // 自动化页：加载已存任务，按行展示启停或删除的持久化结果。
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowLeft, CircleAlert, Trash2, Workflow } from "lucide-react";
-import type { AutomationCandidate, AutomationDefinition } from "../../../shared/automationIpc";
+import type { AutomationDefinition } from "../../../shared/automationIpc";
 import { api } from "../lib/ipc";
 import { Switch } from "./ui/Switch";
 
@@ -46,14 +46,7 @@ function AutomationRow({ item, t, onSaved, onDeleted }: {
         else setFeedback("deleteFailed");
         return;
       }
-      const saved = await api.updateAutomation({
-        id: item.id,
-        // 持久化的宽松形态（trigger 省略 everyMs/idleForMs）回传时按原样透传。
-        candidate: item.candidate as AutomationCandidate,
-        name: item.name,
-        targetSessionId: item.targetSessionId,
-        enabled: !item.enabled,
-      });
+      const saved = await api.updateAutomation({ op: "setEnabled", id: item.id, enabled: !item.enabled });
       onSaved(saved);
       setFeedback(null);
     } catch {

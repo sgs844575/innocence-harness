@@ -35,6 +35,13 @@ function service(definitions: AutomationDefinition[]): AutomationService {
       definitions[index] = next;
       return next;
     }),
+    setEnabled: vi.fn(async (id, enabled) => {
+      const index = definitions.findIndex((item) => item.id === id);
+      if (index < 0) throw new Error("automation not found");
+      const next = { ...definitions[index]!, enabled };
+      definitions[index] = next;
+      return next;
+    }),
     deleteDefinition: vi.fn((id) => {
       const index = definitions.findIndex((item) => item.id === id);
       if (index < 0) return false;
@@ -78,6 +85,33 @@ describe("automation lifecycle", () => {
     expect(controlledService.list).toHaveBeenCalledTimes(2);
     expect(controlledService.updateDefinition).toHaveBeenCalledWith("automation-1", candidate, "Updated", "session-1", false);
     await lifecycle.dispose();
+  });
+
+  it("仅在开关写入成功后同步调度，旧表达式任务不注册定时器", async () => {
+    vi.useFakeTimers();
+    const controlledService = service([
+      definition(),
+      definition({ id: "legacy", candidate: { ...candidate, trigger: { kind: "schedule", expression: "daily" } } }),
+    ]);
+    const lifecycle = createAutomationLifecycle({ controlledService, isIdle: () => false });
+    try {
+      lifecycle.start();
+      expect(vi.getTimerCount()).toBe(1);
+      vi.mocked(controlledService.setEnabled).mockRejectedValueOnce(new Error("write failed"));
+      await expect(lifecycle.setEnabled("automation-1", false)).rejects.toThrow("write failed");
+      expect(vi.getTimerCount()).toBe(1);
+      await lifecycle.setEnabled("automation-1", false);
+      expect(vi.getTimerCount()).toBe(0);
+      await lifecycle.setEnabled("legacy", false);
+      await lifecycle.setEnabled("legacy", true);
+      expect(vi.getTimerCount()).toBe(0);
+      await lifecycle.setEnabled("automation-1", true);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(controlledService.updateDefinition).not.toHaveBeenCalled();
+    } finally {
+      await lifecycle.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it("removes a definition from durable state and aborts its active automatic dispatch", async () => {

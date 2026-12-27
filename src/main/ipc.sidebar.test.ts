@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   generateAutomationCandidate: vi.fn(),
   confirmAutomation: vi.fn(),
   updateAutomation: vi.fn(),
+  setAutomationEnabled: vi.fn(),
   deleteAutomation: vi.fn(),
   listAutomations: vi.fn(),
   triggerAutomation: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock("./sessions", () => ({
 }));
 vi.mock("./harnessGlue", () => ({
   testProviderConnection: vi.fn(),
+  setAutomationEnabled: mocks.setAutomationEnabled,
   getCommittedHarnessSettings: vi.fn(), getHarnessSettings: vi.fn(), getPluginInventory: vi.fn(), generateAutomationCandidate: mocks.generateAutomationCandidate, confirmAutomation: mocks.confirmAutomation, updateAutomation: mocks.updateAutomation, deleteAutomation: mocks.deleteAutomation, listAutomations: mocks.listAutomations, triggerAutomation: mocks.triggerAutomation, listProviderModelsById: vi.fn(), pickWorkspace: vi.fn(), respondPermission: mocks.respondPermission, sendChatTurn: vi.fn(), setHarnessSettings: vi.fn(), stopChatTurn: vi.fn(), updateProviderApiKey: vi.fn(), disposeSession: vi.fn(),
 }));
 vi.mock("./sessionEvents", () => ({ broadcastSessions: vi.fn(), broadcastSidebar: mocks.broadcastSidebar }));
@@ -125,6 +127,16 @@ describe("sidebar mutation IPC durability", () => {
       expect(mocks.handles.has(channel)).toBe(true);
     }
   });
+  it("启停指令仅转发任务编号和目标状态，不触发完整定义更新", async () => {
+    mocks.setAutomationEnabled.mockResolvedValue({ id: "one", enabled: false });
+    const result = await mocks.handles.get(IPC.automationUpdate)?.({}, {
+      op: "setEnabled", id: "one", enabled: false, name: "stale", candidate: {}, targetSessionId: "stale",
+    });
+    expect(result).toEqual({ id: "one", enabled: false });
+    expect(mocks.setAutomationEnabled).toHaveBeenCalledWith("one", false);
+    expect(mocks.updateAutomation).not.toHaveBeenCalled();
+  });
+
   it("routes automation candidate, confirmation, list, and trigger through typed handlers", async () => {
     mocks.generateAutomationCandidate.mockResolvedValue({ candidate: true });
     mocks.confirmAutomation.mockResolvedValue({ id: "automation-1" });

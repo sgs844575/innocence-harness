@@ -74,6 +74,19 @@ describe("automation store", () => {
     expect(createAutomationStore(file).list()).toEqual([legacy]);
   });
 
+  it.each([
+    { actions: [] },
+    { trigger: { kind: "schedule", expression: "hourly", everyMs: 0 } },
+    { trigger: { kind: "idle", expression: "5m", idleForMs: null } },
+    { trigger: { kind: "schedule", expression: "hourly", idleForMs: 600 } },
+  ])("非法任务不降级为历史格式，保留整份原文 %o", (patch) => {
+    const bad = { ...definition, id: "broken", candidate: { ...definition.candidate, ...patch } };
+    const data = JSON.stringify({ version: 1, definitions: [definition, bad] });
+    writeFileSync(file, data, "utf8");
+    expect(() => createAutomationStore(file)).toThrow("Could not read automations");
+    expect(readFileSync(file, "utf8")).toBe(data);
+  });
+
   it("无法保存时不改变启用状态，不新增任务或残留临时文件", () => {
     const store = createAutomationStore(file);
     store.save(definition);

@@ -1,10 +1,8 @@
-import {
-  AutomationCandidateSchema,
-  type AutomationCandidate,
-  type AutomationCandidateService,
-} from "@innocenceharness/harness-ai-runtime";
+import type { AutomationCandidate, AutomationCandidateService } from "@innocenceharness/harness-ai-runtime";
 import type { ProviderModel } from "@innocenceharness/harness-providers";
+import { isTimed, parseStoredCandidate, requireCurrentCandidate, type StoredAutomationCandidate } from "./candidate";
 
+export { parseStoredCandidate, type StoredAutomationCandidate } from "./candidate";
 export { createAutomationDispatcher } from "./dispatcher";
 export type {
   AutomationDispatcher,
@@ -34,7 +32,7 @@ export interface DispatchOutcome {
 export interface AutomationDefinition {
   id: string;
   name: string;
-  candidate: AutomationCandidate;
+  candidate: StoredAutomationCandidate;
   /** Host session identity supplied when the definition is confirmed. */
   targetSessionId?: string;
   /** Optional loop payload; absent means plain schedule/idle semantics. */
@@ -52,7 +50,7 @@ export interface AutomationStore {
 
 export interface AutomationDispatchRequest {
   automationId: string;
-  candidate: AutomationCandidate;
+  candidate: StoredAutomationCandidate;
   trigger: "manual" | "schedule" | "idle";
   sessionId: string;
   taskId?: string;
@@ -86,6 +84,7 @@ export interface AutomationService {
     targetSessionId: string | undefined,
     enabled: boolean,
   ): Promise<AutomationDefinition>;
+  setEnabled(id: string, enabled: boolean): Promise<AutomationDefinition>;
   deleteDefinition(id: string): boolean;
   list(): AutomationDefinition[];
   trigger(id: string, input: {
@@ -95,30 +94,6 @@ export interface AutomationService {
     routeId: string;
     signal?: AbortSignal;
   }): Promise<DispatchOutcome | void>;
-}
-
-/** 持久化层与服务层共用同一兼容规则，包括只有触发表达式的旧记录。 */
-export function parseStoredCandidate(raw: unknown): AutomationCandidate | undefined {
-  try {
-    return AutomationCandidateSchema.parse(raw);
-  } catch {
-    if (!raw || typeof raw !== "object") return undefined;
-    const candidate = raw as Record<string, unknown>;
-    const trigger = candidate.trigger;
-    const actions = candidate.actions;
-    const constraints = candidate.constraints;
-    const reviewSummary = candidate.reviewSummary;
-    if (!trigger || typeof trigger !== "object" || !Array.isArray(actions) || !Array.isArray(constraints) || typeof reviewSummary !== "string" || !reviewSummary.trim()) return undefined;
-    const triggerRecord = trigger as Record<string, unknown>;
-    if (!["schedule", "idle", "manual"].includes(String(triggerRecord.kind)) || typeof triggerRecord.expression !== "string" || !triggerRecord.expression.trim()) return undefined;
-    if (!actions.every((action) => {
-      if (!action || typeof action !== "object") return false;
-      const item = action as Record<string, unknown>;
-      return ["run-command", "notify", "review"].includes(String(item.kind)) && typeof item.command === "string" && Boolean(item.command.trim());
-    })) return undefined;
-    if (!constraints.every((constraint) => typeof constraint === "string" && Boolean(constraint.trim()))) return undefined;
-    return raw as AutomationCandidate;
-  }
 }
 
 function requiredText(raw: unknown, error: string): string {
@@ -139,6 +114,14 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
   const nextId = options.id ?? (() => `automation_${Date.now().toString(36)}`);
   const running = new Set<string>();
 
+  function currentForUpdate(rawId: string, enabled: boolean): AutomationDefinition {
+    const id = requiredText(rawId, "automation id is required");
+    if (typeof enabled !== "boolean") throw new Error("automation enabled flag is required");
+    const current = options.store.list().find((definition) => definition.id === id);
+    if (!current) throw new Error("automation not found");
+    return current;
+  }
+
   return {
     async generateCandidate(prompt) {
       const normalized = requiredText(prompt, "automation prompt is required");
@@ -149,18 +132,13 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
         model: candidateModel,
         messages: [{ role: "user", parts: [{ type: "text", text: normalized }] }],
       });
-      return AutomationCandidateSchema.parse(result.candidate);
+      return requireCurrentCandidate(result.candidate);
     },
 
     async confirmCandidate(rawCandidate, rawName, rawTargetSessionId) {
       const name = requiredText(rawName, "automation name is required");
       const targetSessionId = optionalTargetSessionId(rawTargetSessionId);
-      let candidate: AutomationCandidate;
-      try {
-        candidate = AutomationCandidateSchema.parse(rawCandidate);
-      } catch {
-        throw new Error("invalid automation candidate");
-      }
+      const candidate = requireCurrentCandidate(rawCandidate);
       if (candidate.trigger.kind !== "manual" && !targetSessionId) {
         throw new Error("automation target session is required");
       }
@@ -179,18 +157,10 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
     },
 
     async updateDefinition(rawId, rawCandidate, rawName, rawTargetSessionId, enabled) {
-      const id = requiredText(rawId, "automation id is required");
-      if (typeof enabled !== "boolean") throw new Error("automation enabled flag is required");
-      const current = options.store.list().find((definition) => definition.id === id);
-      if (!current) throw new Error("automation not found");
+      const current = currentForUpdate(rawId, enabled);
       const name = requiredText(rawName, "automation name is required");
       const targetSessionId = optionalTargetSessionId(rawTargetSessionId);
-      let candidate: AutomationCandidate;
-      try {
-        candidate = AutomationCandidateSchema.parse(rawCandidate);
-      } catch {
-        throw new Error("invalid automation candidate");
-      }
+      const candidate = requireCurrentCandidate(rawCandidate);
       if (candidate.trigger.kind !== "manual" && !targetSessionId) {
         throw new Error("automation target session is required");
       }
@@ -204,6 +174,17 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
         createdAt: current.createdAt,
         updatedAt: now(),
       };
+      options.store.save(definition);
+      return definition;
+    },
+
+    async setEnabled(rawId, enabled) {
+      const current = currentForUpdate(rawId, enabled);
+      const candidate = parseStoredCandidate(current.candidate);
+      if (!candidate) throw new Error("invalid automation candidate");
+      if (enabled && isTimed(candidate)) requiredText(current.targetSessionId, "automation target session is required");
+      // 只改开关与更新时间，保留原定义中的扩展字段和旧表达式。
+      const definition = { ...current, enabled, updatedAt: now() };
       options.store.save(definition);
       return definition;
     },
@@ -231,6 +212,7 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
       const candidate = parseStoredCandidate(definition.candidate);
       if (!candidate) throw new Error("invalid automation candidate");
       if (!definition.enabled) throw new Error("automation is disabled");
+      if (input.trigger !== "manual" && !isTimed(candidate)) throw new Error("invalid automation trigger");
       if (running.has(id)) throw new Error("automation already running");
       running.add(id);
       const controller = new AbortController();

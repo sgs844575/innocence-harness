@@ -1,4 +1,5 @@
 import type { AutomationDefinition, AutomationLoopPayload, DispatchOutcome } from "./index";
+import { isTimed, parseStoredCandidate, type TimedAutomationCandidate } from "./candidate";
 
 export interface AutomaticAutomationTriggerInput {
   trigger: "schedule" | "idle";
@@ -26,11 +27,7 @@ export interface AutomationDispatcher {
 
 type AutomaticDefinition = AutomationDefinition & {
   targetSessionId: string;
-  candidate: AutomationDefinition["candidate"] & {
-    trigger:
-      | { kind: "schedule"; expression: string; everyMs: number }
-      | { kind: "idle"; expression: string; idleForMs: number };
-  };
+  candidate: TimedAutomationCandidate;
 };
 
 interface ActiveDispatch {
@@ -47,9 +44,11 @@ interface Registration {
 }
 
 function isPositiveInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value > 0;
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
+// 单次等待超过有符号 32 位上限会被运行时改成 1 毫秒。
+const MAX_TIMER_MS = 2 ** 31 - 1;
 const DEFAULT_MIN_LOOP_INTERVAL_MS = 60_000;
 const DEFAULT_MAX_LOOP_INTERVAL_MS = 1_800_000;
 const PRODUCTIVE_INTERVAL_FACTOR = 0.8;
@@ -80,15 +79,9 @@ function configuredIntervalMs(definition: AutomaticDefinition): number {
 
 function automaticDefinition(definition: AutomationDefinition): AutomaticDefinition | undefined {
   if (!definition.enabled || typeof definition.targetSessionId !== "string" || !definition.targetSessionId.trim()) return undefined;
-  const trigger = definition.candidate?.trigger;
-  if (!trigger || typeof trigger !== "object") return undefined;
-  if (trigger.kind === "schedule" && isPositiveInteger((trigger as { everyMs?: unknown }).everyMs)) {
-    return definition as AutomaticDefinition;
-  }
-  if (trigger.kind === "idle" && isPositiveInteger((trigger as { idleForMs?: unknown }).idleForMs)) {
-    return definition as AutomaticDefinition;
-  }
-  return undefined;
+  const candidate = parseStoredCandidate(definition.candidate);
+  if (!candidate || !isTimed(candidate)) return undefined;
+  return { ...definition, candidate, targetSessionId: definition.targetSessionId };
 }
 
 function loopFingerprintPart(definition: AutomationDefinition): string {
@@ -121,19 +114,26 @@ export function createAutomationDispatcher(options: AutomationDispatcherOptions)
     }
   };
 
-  const schedule = (registration: Registration): void => {
+  const schedule = (registration: Registration, remainingMs?: number): void => {
     if (disposed || active.has(registration.definition.id)) return;
     clearRegistrationTimer(registration);
     const trigger = registration.definition.candidate.trigger;
-    const delayMs = registration.intervalMs ?? configuredIntervalMs(registration.definition);
-    registration.timer = setTimer(() => {
+    const delayMs = remainingMs ?? registration.intervalMs ?? configuredIntervalMs(registration.definition);
+    const chunk = Math.min(delayMs, MAX_TIMER_MS);
+    const timer = setTimer(() => {
+      if (disposed || registration.timer !== timer || registrations.get(registration.definition.id) !== registration) return;
       registration.timer = undefined;
+      if (delayMs > chunk) {
+        schedule(registration, delayMs - chunk);
+        return;
+      }
       if (trigger.kind === "idle" && !options.isIdle(trigger.idleForMs)) {
         schedule(registration);
         return;
       }
       void dispatch(registration);
-    }, delayMs);
+    }, chunk);
+    registration.timer = timer;
   };
 
   /** Adjusts the dynamic pacing interval from one dispatch outcome; no-op without loop pacing. */

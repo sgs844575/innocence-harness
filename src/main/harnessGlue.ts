@@ -196,7 +196,8 @@ function automationFile(): string {
 }
 
 let automationService: AutomationService | undefined;
-let automationLifecycle: AutomationLifecycle | undefined;
+// undefined 表示尚未启动，null 表示已进入退出流程，迟到的命令不得重建定时器。
+let automationLifecycle: AutomationLifecycle | undefined | null;
 let automationStartupPending = false;
 
 /** Loop 载荷解析：服务未建/查无定义/载荷无效都返回 undefined，回合回退非 loop 路径。 */
@@ -228,16 +229,13 @@ function getAutomationService(): AutomationService {
       onNotifyError: (error) => logger.warn("automation notify failed", error),
       loop: {
         definitionFor: automationLoopTargetOf,
-        // 全完成停用走 lifecycle.update（而非直接 updateDefinition），
-        // 让步频 dispatcher 立即同步、移除注册并停掉定时器。宿主已停机
+        // 全完成时仅更新启用状态，同步移除调度注册并停掉定时器。宿主已停机
         // （lifecycle 已释放）时跳过：重建 lifecycle 会复活定时器；定义
         // 保持 enabled，重启后下一轮 [loop-complete] 会再次触发停用。
         disable: async (id) => {
           const lifecycle = automationLifecycle;
           if (!lifecycle) return;
-          const definition = (automationService ?? getAutomationService()).list().find((item) => item.id === id);
-          if (!definition) throw new Error("automation not found");
-          await lifecycle.update(id, definition.candidate, definition.name, definition.targetSessionId, false);
+          await lifecycle.setEnabled(id, false);
         },
         onDisableError: (error) => logger.warn("automation loop disable failed", error),
       },
@@ -247,6 +245,7 @@ function getAutomationService(): AutomationService {
 }
 
 function getAutomationLifecycle(): AutomationLifecycle {
+  if (automationLifecycle === null) throw new Error("automation lifecycle disposed");
   if (automationLifecycle) return automationLifecycle;
   automationLifecycle = createAutomationLifecycle({
     controlledService: getAutomationService(),
@@ -316,6 +315,7 @@ export function getBackgroundJobs(): BackgroundJobsFacade {
 
 /** Restores valid confirmed automatic definitions after host session initialization. */
 export function startAutomationLifecycle(): void {
+  if (automationLifecycle === null) return;
   automationStartupPending = true;
   getAutomationLifecycle().start();
   automationStartupPending = false;
@@ -325,7 +325,7 @@ export function startAutomationLifecycle(): void {
 export async function disposeAutomationLifecycle(): Promise<void> {
   automationStartupPending = false;
   const lifecycle = automationLifecycle;
-  automationLifecycle = undefined;
+  automationLifecycle = null;
   await lifecycle?.dispose();
 }
 
@@ -357,6 +357,15 @@ export function updateAutomation(
 ) {
   if (targetSessionId && !sessions.getSession(targetSessionId)) throw new Error("automation session not found");
   return getAutomationLifecycle().update(id, candidate, name, targetSessionId, enabled);
+}
+
+export async function setAutomationEnabled(id: string, enabled: boolean) {
+  // 目标会话已删除时仍可停用。重新启用以宿主保存的目标为准。
+  if (enabled === true && typeof id === "string") {
+    const target = getAutomationService().list().find((entry) => entry.id === id.trim())?.targetSessionId;
+    if (target && !sessions.getSession(target)) throw new Error("automation session not found");
+  }
+  return getAutomationLifecycle().setEnabled(id, enabled);
 }
 
 export function deleteAutomation(id: string): boolean {

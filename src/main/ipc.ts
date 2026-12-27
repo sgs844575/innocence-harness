@@ -19,6 +19,7 @@ import { importAttachmentFromBytes, importAttachmentFromPath, validateAttachment
 import { discoverMcpFile, importMcpServers, parseMcpImport } from "./mcpImport";
 import { authorizeWorkspaceRoot } from "./mcpAuthorization";
 import { TaskIpcChannels } from "../shared/taskIpc";
+import type { AutomationUpdateRequest } from "../shared/automationIpc";
 import { broadcastTheme, getTheme, setTheme } from "./theme";
 import * as sessions from "./sessions";
 import { estimateSessionCost } from "@innocenceharness/harness-electron";
@@ -31,6 +32,7 @@ import {
   generateCommitMessage,
   confirmAutomation,
   updateAutomation,
+  setAutomationEnabled,
   deleteAutomation,
   listAutomations,
   triggerAutomation,
@@ -534,13 +536,11 @@ export function registerIpcHandlers(): void {
   );
   ipcMain.handle(IPC.automationCandidate, (_e, prompt: string) => generateAutomationCandidate(prompt));
   ipcMain.handle(IPC.automationConfirm, (_e, request) => confirmAutomation(request.candidate, request.name, request.targetSessionId));
-  ipcMain.handle(IPC.automationUpdate, (_e, request) => updateAutomation(
-    request.id,
-    request.candidate,
-    request.name,
-    request.targetSessionId,
-    request.enabled,
-  ));
+  ipcMain.handle(IPC.automationUpdate, (_e, request: AutomationUpdateRequest) => {
+    if (request.op === "setEnabled") return setAutomationEnabled(request.id, request.enabled);
+    if (request.op !== undefined) throw new Error("invalid automation operation");
+    return updateAutomation(request.id, request.candidate, request.name, request.targetSessionId, request.enabled);
+  });
   ipcMain.handle(IPC.automationDelete, (_e, id: string) => deleteAutomation(id));
   ipcMain.handle(IPC.automationList, () => listAutomations());
   ipcMain.handle(IPC.automationTrigger, (_e, request) => triggerAutomation(request));

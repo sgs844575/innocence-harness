@@ -81,7 +81,7 @@ describe("AutomationView", () => {
     expect(bridge.deleteAutomation).not.toHaveBeenCalled();
     expect(bridge.updateAutomation).toHaveBeenCalledTimes(1);
     expect(bridge.updateAutomation).toHaveBeenCalledWith({
-      id: daily.id, name: daily.name, candidate: daily.candidate, targetSessionId: daily.targetSessionId, enabled: false,
+      op: "setEnabled", id: daily.id, enabled: false,
     });
     await act(async () => reject(privateError));
     expect(row.getByRole("alert")).toHaveTextContent("Could not change the automation status. Try again.");

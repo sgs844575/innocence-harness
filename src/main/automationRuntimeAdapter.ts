@@ -30,7 +30,7 @@ export interface AutomationNotifySink {
 export interface AutomationLoopDispatchOptions {
   /** 解析定义的 loop 载荷与展示名；查不到或载荷无效时回退既有非 loop 回合。 */
   definitionFor(automationId: string): { name: string; loopFile: string } | undefined;
-  /** 检测到终止标记后停用定义（接宿主 lifecycle.update，同步停掉步频定时器）。 */
+  /** 检测到终止标记后停用定义，并同步停掉步频定时器。 */
   disable(automationId: string): Promise<void>;
   /** 停用失败的可观测面；停用失败不影响本回合的产出信号。 */
   onDisableError?(error: unknown): void;

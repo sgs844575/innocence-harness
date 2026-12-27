@@ -38,6 +38,48 @@ const loopDefinition = (overrides: Partial<AutomationDefinition> = {}): Automati
 describe("automation dispatcher", () => {
   afterEach(() => vi.useRealTimers());
 
+  it.each(["schedule", "idle", "loop"])("超长等待按可取消的片段计时，最后一段结束才执行 %s", async (kind) => {
+    const month = 30 * 24 * 60 * 60 * 1_000;
+    const maximum = 2 ** 31 - 1;
+    const base = scheduleDefinition();
+    const definition = kind === "loop"
+      ? loopDefinition({ loop: { loopFile: "checks.md", pacing: { minMs: month, maxMs: month } } })
+      : scheduleDefinition({ candidate: { ...base.candidate, trigger: kind === "idle"
+        ? { kind: "idle", expression: "Idle for 30 days", idleForMs: month }
+        : { kind: "schedule", expression: "Every 30 days", everyMs: month } } });
+    const setTimer = vi.fn((run: () => void, delay: number) => ({ run, delay }));
+    const clearTimer = vi.fn();
+    const trigger = vi.fn(async () => ({ productive: false }));
+    const isIdle = vi.fn(() => true);
+    const dispatcher = createAutomationDispatcher({ list: () => [definition], trigger, isIdle, setTimer, clearTimer });
+    const timer = () => setTimer.mock.results.at(-1)!.value;
+    try {
+      dispatcher.start();
+      if (kind === "loop") {
+        timer().run();
+        await Promise.resolve();
+        trigger.mockClear();
+      }
+      expect(timer().delay).toBe(maximum);
+      timer().run();
+      expect(trigger).not.toHaveBeenCalled();
+      expect(isIdle).not.toHaveBeenCalled();
+      expect(timer().delay).toBe(month - maximum);
+      timer().run();
+      expect(trigger).toHaveBeenCalledOnce();
+      if (kind === "idle") expect(isIdle).toHaveBeenCalledWith(month);
+      await Promise.resolve();
+      const pending = timer();
+      dispatcher.remove(definition.id);
+      expect(clearTimer).toHaveBeenCalledWith(pending);
+      const count = setTimer.mock.calls.length;
+      pending.run();
+      expect(setTimer).toHaveBeenCalledTimes(count);
+    } finally {
+      await dispatcher.dispose();
+    }
+  });
+
   it("restores confirmed schedules on startup and dispatches through the controlled service", async () => {
     vi.useFakeTimers();
     const trigger = vi.fn(async () => {});

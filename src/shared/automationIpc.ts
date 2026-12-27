@@ -52,13 +52,9 @@ export interface AutomationTriggerRequest {
   routeId: string;
 }
 
-export interface AutomationUpdateRequest {
-  id: string;
-  candidate: AutomationCandidate;
-  name: string;
-  targetSessionId?: string;
-  enabled: boolean;
-}
+export type AutomationUpdateRequest =
+  | { op: "setEnabled"; id: string; enabled: boolean }
+  | (AutomationConfirmRequest & { op?: undefined; id: string; enabled: boolean });
 
 export interface AutomationApi {
   generateAutomationCandidate(prompt: string): Promise<AutomationCandidate>;

@@ -18,6 +18,7 @@ export interface AutomationLifecycle {
   start(): void;
   confirm(candidate: AutomationCandidate, name: string, targetSessionId?: string): Promise<AutomationDefinition>;
   update(id: string, candidate: AutomationCandidate, name: string, targetSessionId: string | undefined, enabled: boolean): Promise<AutomationDefinition>;
+  setEnabled(id: string, enabled: boolean): Promise<AutomationDefinition>;
   delete(id: string): boolean;
   dispose(): Promise<void>;
 }
@@ -46,6 +47,12 @@ export function createAutomationLifecycle(options: AutomationLifecycleOptions): 
 
     async update(id, candidate, name, targetSessionId, enabled) {
       const definition = await options.controlledService.updateDefinition(id, candidate, name, targetSessionId, enabled);
+      sync();
+      return definition;
+    },
+
+    async setEnabled(id, enabled) {
+      const definition = await options.controlledService.setEnabled(id, enabled);
       sync();
       return definition;
     },
