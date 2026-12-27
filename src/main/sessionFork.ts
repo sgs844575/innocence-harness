@@ -4,9 +4,7 @@
 // seeding paths replay it — no new persistence protocol. Worktree-isolation
 // semantics for forks belong to the S2 agent-operable worktree face and are
 // deliberately absent here. Stays electron-free like its sibling modules.
-import fs from "node:fs";
 import path from "node:path";
-import { encodeTurnV2 } from "@innocenceharness/harness-electron";
 import type { Message, MessagePart as CanonicalPart } from "@innocenceharness/harness-session";
 import type { SessionRecord } from "./sessionIndexStore";
 import type { ChatMessage, MessagePart, Session } from "../shared/ipc";
@@ -54,6 +52,11 @@ export async function createForkWorktree(
   }
 }
 
+/** 仅回收这次分叉刚创建的工作树。若已有用户改动，保留工作树。 */
+export async function discardForkWorktree(parentRoot: string, worktreeRoot: string): Promise<void> {
+  await runGit(parentRoot, ["worktree", "remove", "--", worktreeRoot]);
+}
+
 /**
  * Prefix of the hydrated history a fork seeds from. undefined = invalid cut
  * (unknown id, or the id is not a user message — assistant replies are not
@@ -97,27 +100,8 @@ function toCanonicalPart(part: MessagePart): CanonicalPart {
   };
 }
 
-function toCanonicalMessage(message: ChatMessage): Message {
+export function forkSeedMessage(message: ChatMessage): Message {
   return { role: message.role, parts: message.parts.map(toCanonicalPart) };
-}
-
-/**
- * Seeds the fork's transcript (facade-resolved date-tree file) with the
- * prefix as one turn-v2 row. Empty prefixes write no file — the fork is then
- * indistinguishable from a fresh session (no file = never chatted). The
- * self-describing session-meta header is appended by the facade right after
- * this call. Completions are intentionally dropped: they are per-turn run
- * metadata, not conversational content.
- */
-export function writeForkTranscript(file: string | null, prefix: readonly ChatMessage[]): void {
-  if (prefix.length === 0 || !file) return;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const row = encodeTurnV2(
-    `fork_${Date.now().toString(36)}`,
-    new Date().toISOString(),
-    prefix.map(toCanonicalMessage),
-  );
-  fs.writeFileSync(file, row, "utf8");
 }
 
 /** The fork's store record; the facade registers/orders/persists it. */

@@ -103,7 +103,7 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
   } catch {
     return; // No transcript yet (created but never chatted in).
   }
-  const decoded = decodeTranscript(raw);
+  const decoded = decodeTranscript(raw, { includeUsageOnlyReplies: true });
   // 计量快照与消息历史相互独立：转录里有 context-usage 行就回填（last-wins，
   // 深拷贝切断与解码产物的别名），即使历史为空/中断也供查询面回放。
   if (decoded.contextUsage) {
@@ -152,19 +152,22 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
     return;
   }
   const messages: ChatMessage[] = [];
-  for (const m of history) {
+  let turnStart = 0;
+  let nextId = 0;
+  for (const [index, m] of history.entries()) {
+    // 分叉复制的历史不带完成记录。先记下当前轮的输出起点，跳过未知块也不会丢掉边界。
+    if (decoded.mainTurnStarts.has(index)) turnStart = messages.length;
     const role = (m as { role?: unknown }).role;
     if (role !== "user" && role !== "assistant") continue;
-    // Keep every valid part (text/thinking/toolCall/toolResult) so restored
-    // transcripts match the live structured stream; rows with no valid parts
-    // at all (empty text + empty tool) produce no message.
+    // 只保留有效内容。没有生成内容但有用量的助手轮仍按原完成记录计费。
     let mapped = (
       Array.isArray((m as { parts?: unknown }).parts)
         ? ((m as { parts?: unknown[] }).parts ?? []).map(toMessagePart)
         : []
     ).filter((x): x is MessagePart => x !== null);
-    if (mapped.length === 0) continue;
+    if (mapped.length === 0 && !(role === "assistant" && m.completion?.usage)) continue;
     if (role === "user") mapped = stripUserInjections(mapped);
+    const prev = messages.length > turnStart ? messages.at(-1) : undefined;
     // Tool results are persisted as their own textless user turn (the loop
     // loop.ts pushes { role: "user", parts: resultParts }), while the live
     // stream appends them to the assistant message — the shape pairTools
@@ -174,40 +177,29 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
     // results — they stay standalone bubbles so the strip renders on them.
     if (
       role === "user" &&
+      prev?.role === "assistant" &&
       !mapped.some((p) => p.type === "text" || p.type === "attachment")
     ) {
-      const prev = messages[messages.length - 1];
-      if (prev?.role === "assistant") {
-        prev.parts.push(...mapped);
-        continue;
-      }
+      prev.parts.push(...mapped);
+      continue;
+    }
+    // 沿用工具结果合并后、助手块归并前的编号，保持后续消息 ID 稳定。
+    const id = `msg_restored_${nextId++}`;
+    if (role === "assistant" && prev?.role === "assistant" && !prev.completion) {
+      prev.parts.push(...mapped);
+      if (m.completion) prev.completion = m.completion;
+      continue;
     }
     messages.push({
-      id: `msg_restored_${messages.length}`,
+      id,
       role,
       parts: mapped,
       createdAt: at,
       ...(role === "assistant" && m.completion ? { completion: m.completion } : {}),
     });
   }
-  // 一轮 = 一条助手消息（对齐 live 形状）：transcript 里每个工具轮是独立的
-  // assistant 消息（中间夹 user 工具结果轮，上一步已并入），这里把同一轮内的
-  // assistant 消息归并成一条——否则重载后一轮对话会被拆成多个气泡。
-  // 轮边界以 completion 为准：它只挂在每轮最后一个 assistant 块上；下一轮
-  // （重试/续跑轮之间没有用户消息分隔）必须另起气泡，否则两轮合一，
-  // 重开应用后看起来"少了一段回复"。
-  const coalesced: ChatMessage[] = [];
-  for (const m of messages) {
-    const prev = coalesced[coalesced.length - 1];
-    if (m.role === "assistant" && prev?.role === "assistant" && prev.completion === undefined) {
-      prev.parts.push(...m.parts);
-      if (m.completion) prev.completion = m.completion;
-    } else {
-      coalesced.push(m);
-    }
-  }
-  record.messages = coalesced;
-  record.messageCount = coalesced.length;
+  record.messages = messages;
+  record.messageCount = messages.length;
   let indexDirty = record.messageCount !== indexedMessageCount;
   // 索引丢失后由扫描重建的老会话（默认标题）：按首条用户消息重题，与
   // appendSessionMessage 的实时改题同规则——标题不因索引丢失而退化为占位。

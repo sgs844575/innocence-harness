@@ -279,11 +279,13 @@ export function createSidebarIndexStore(
   let document = loadSidebarIndex(file, sessionList, ops);
   const validIds = () => new Set(sessionList.map(({ id }) => id));
 
-  const commit = (change: (staged: SidebarIndexDocument) => void): void => {
+  const commit = (change: (staged: SidebarIndexDocument) => void, source: "user" | "sessions" = "user"): void => {
     const staged = cloneDocument(document);
     change(staged);
     refreshProjection(staged, sessionList);
-    if (!persistSidebarIndex(file, staged, ops)) throw new SidebarPersistenceError();
+    // 转录已提交时，侧栏只是会话投影。写失败仍发布内存投影，下次同步重试。
+    // 置顶、归档等用户操作的唯一事实源在这里，仍需先落盘再发布。
+    if (!persistSidebarIndex(file, staged, ops) && source === "user") throw new SidebarPersistenceError();
     document = staged;
   };
 
@@ -318,7 +320,7 @@ export function createSidebarIndexStore(
           for (const [projectId, ids] of Object.entries(staged.manualProjectOrders)) {
             staged.manualProjectOrders[projectId] = ids.filter((id) => valid.has(id));
           }
-        });
+        }, "sessions");
       } catch (error) {
         sessionList = previousList;
         throw error;

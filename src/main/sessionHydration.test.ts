@@ -1,7 +1,7 @@
 // 会话水合（重开应用恢复历史）的两个回放契约：
 //   1. 组合用户轮里的 <system-reminder> 注入段必须剥掉——它们属于请求组装，
 //      不是用户输入，回放进气泡等于把提示词暴露给用户。
-//   2. 助手气泡以轮（completion）为界归并：同一轮内的工具轮并入一条，
+//   2. 助手气泡以轮为界归并：同一轮内的工具轮并入一条，
 //      跨轮（重试/续跑，中间没有用户消息）必须另起气泡——否则两轮合一，
 //      用户重开应用后看起来"少了一段回复"。
 import fs from "node:fs";
@@ -143,6 +143,43 @@ describe("hydrateSessionMessages", () => {
     expect(textsOf(assistants[1]!)).toBe("重试中途|重试终答");
     expect(assistants[1]!.parts.some((p) => p.type === "toolResult")).toBe(true);
     expect(assistants[1]!.completion?.finishReason).toBe("stop");
+  });
+
+  it("分叉历史缺少完成记录时仍按轮分开连续回复，保留轮内工具和增量内容", () => {
+    const file = writeTranscript([
+      {
+        type: "turn-v2", turnId: "t1",
+        messages: [
+          { role: "user", parts: [{ type: "text", text: "问" }] },
+          { role: "assistant", parts: [{ type: "text", text: "第一答" }] },
+        ],
+      },
+      {
+        type: "turn-v2", turnId: "t2",
+        messages: [
+          { role: "assistant", parts: [{ type: "unknown" }] },
+          { role: "assistant", parts: [{ type: "toolCall", id: "c1", toolName: "Read", args: {} }] },
+        ],
+      },
+      {
+        type: "turn-delta", turnId: "t2", routeId: "main", seq: 0,
+        appended: [
+          { role: "user", parts: [{ type: "toolResult", toolCallId: "c1", content: "ok", isError: false }] },
+          { role: "assistant", parts: [{ type: "text", text: "重试终答" }] },
+        ],
+      },
+      {
+        type: "turn-delta", turnId: "t3", routeId: "main", seq: 0,
+        appended: [{ role: "assistant", parts: [{ type: "text", text: "续答" }] }],
+      },
+    ]);
+    const rec = record();
+    hydrateSessionMessages(rec, { transcriptFile: file, persistIndex });
+
+    expect(rec.messages.map(textsOf)).toEqual(["问", "第一答", "重试终答", "续答"]);
+    expect(rec.messages[2]!.parts.map((p) => p.type)).toEqual(["toolCall", "toolResult", "text"]);
+    expect(rec.messages[3]!.id).toBe("msg_restored_4");
+    expect(rec.messages.every((message) => message.completion === undefined)).toBe(true);
   });
 
   it("merges intra-turn assistant blocks into one bubble", () => {

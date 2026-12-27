@@ -59,6 +59,17 @@ describe("session-meta self-describing header", () => {
     expect(decoded.meta).toBeUndefined();
     expect(decoded.history.map(text)).toEqual(["问", "答"]);
   });
+
+  it("跳过非对象行，保留损坏行两侧的元数据和历史", () => {
+    const raw =
+      encodeSessionMeta({ id: "s", title: "标题", createdAt: 1 }, "t0") +
+      'null\n42\n"broken"\n[]\nfalse\n' +
+      encodeTurnV2("t1", "t1", pair("问", "答"));
+    const decoded = decodeTranscript(raw);
+    expect(decoded.meta?.title).toBe("标题");
+    expect(decoded.history.map(text)).toEqual(["问", "答"]);
+    expect(decoded.validRecords).toBe(2);
+  });
 });
 
 describe("legacy transcript decoding", () => {
@@ -122,6 +133,19 @@ describe("turn-v2 append-only protocol", () => {
 });
 
 describe("completion metadata transcript compatibility", () => {
+  it("仅在请求回放时保留没有输出内容的计费轮次，路由消息不变", () => {
+    const completion = { finishReason: "stop" as const, aborted: false, usage: { inputTokens: 50, outputTokens: 0 } };
+    const raw = encodeTurnV2("t1", "t1", [{ role: "user", parts: [{ type: "text", text: "首问" }] }], completion)
+      + encodeTurnV2("t2", "t2", [], completion)
+      + encodeTurnV2("t3", "t3", [], { finishReason: "aborted", aborted: true });
+    const plain = decodeTranscript(raw);
+    const replay = decodeTranscript(raw, { includeUsageOnlyReplies: true });
+    expect(plain.history.map(text)).toEqual(["首问"]);
+    expect(replay.routes).toEqual(plain.routes);
+    expect(replay.history.map((m) => m.completion)).toEqual([undefined, completion, completion]);
+    expect(replay.mainTurnStarts).toEqual(new Set([0, 2]));
+  });
+
   it("keeps legacy rows readable and persists only the sanitized optional completion", () => {
     const legacy = encodeTurnV2("legacy", "t1", pair("旧问", "旧答"));
     const completion = {
@@ -382,6 +406,25 @@ describe("turn-delta incremental rows", () => {
     usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
   };
   const at = "2026-09-23T00:00:00.000Z";
+
+  it("按折叠后的主路由历史记录非空轮次起点，跳过子路由和被清空的轮次", () => {
+    const reply = (text: string): Message => ({ role: "assistant", parts: [{ type: "text", text }] });
+    const raw =
+      JSON.stringify({ type: "turn", user: "旧问", history: pair("旧问", "旧答") }) + "\n" +
+      encodeTurnV2("t1", at, pair("问", "临时回复")) +
+      v3({ turnId: "t2", routeId: "main", messages: pair("问2", "答2") }) +
+      encodeTurnV2("t1", at, [{ role: "user", parts: [{ type: "text", text: "问" }] }]) +
+      encodeTurnDelta({ at, seq: 0, turnId: "t1", routeId: "main", appended: [reply("答")] }) +
+      encodeTurnDelta({ at, seq: 1, turnId: "t1", routeId: "main", appended: [reply("补充")] }) +
+      encodeTurnDelta({ at, seq: 0, turnId: "t3", routeId: "main", appended: [reply("重试")] }) +
+      v3({ turnId: "t4", routeId: "child" }) +
+      encodeTurnV2("t5", at, pair("消失", "消失")) +
+      encodeTurnV2("t5", at, []);
+
+    const decoded = decodeTranscript(raw);
+    expect(decoded.history.map(text)).toEqual(["旧问", "旧答", "问", "答", "补充", "问2", "答2", "重试"]);
+    expect(decoded.mainTurnStarts).toEqual(new Set([2, 5, 7]));
+  });
 
   it("folds prompt snapshot + reset snapshot + deltas + closing delta into one turn", () => {
     const raw =

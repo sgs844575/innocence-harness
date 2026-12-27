@@ -33,15 +33,17 @@ import {
   type ScannedSessionFile,
 } from "./sessionFiles";
 import { hydrateSessionMessages } from "./sessionHydration";
+import { readSessionMetaForRebuild } from "./sessionMetaRecovery";
 import { removeSessionScratchDir } from "./sessionScratch";
 import { appendSessionMessage, updateSessionMessage } from "./sessionMessages";
-import { rewriteSessionTranscript, truncateSessionMessages, type SessionRewind } from "./sessionRewind";
+import { planSessionRewind, type SessionRewind } from "./sessionRewind";
+import { metaOf, replaceSessionTranscript, type SessionHeader } from "./sessionTranscriptSnapshot";
 import {
   createForkWorktree,
+  discardForkWorktree,
   forkMessagePrefix,
   forkSessionRecord,
   forkWorktreeSessionRecord,
-  writeForkTranscript,
   type SessionForkOptions,
 } from "./sessionFork";
 import { createSidebarIndexStore, type SidebarIndexStore, type SidebarState } from "./sidebarIndexStore";
@@ -63,7 +65,7 @@ let sidebarStore: SidebarIndexStore | null = null;
 /** id → 主转录绝对路径（扫描/创建时登记；运行时落盘与读取都走这里）。 */
 const fileMap = new Map<string, string>();
 /** id → 已落盘的最后一条 session-meta 行（变化才追加，避免索引级写放大）。 */
-const metaOnDisk = new Map<string, Omit<SessionMetaRecord, "type" | "at">>();
+const metaOnDisk = new Map<string, SessionHeader>();
 
 function currentSidebarSessions(): Session[] {
   return order.map((id) => sessions.get(id)).filter((record): record is SessionRecord => record !== undefined).map(publicSessionView);
@@ -80,19 +82,7 @@ function persistIndex(): void {
   );
 }
 
-/** 记录的元数据投影（session-meta 行载荷；字段序固定，等值比较用）。 */
-function metaOf(record: SessionRecord): Omit<SessionMetaRecord, "type" | "at"> {
-  return {
-    id: record.id,
-    title: record.title,
-    createdAt: record.createdAt,
-    ...(record.workspaceRoot ? { workspaceRoot: record.workspaceRoot } : {}),
-    ...(record.aux === true ? { aux: true } : {}),
-    ...(record.forkedFrom ? { forkedFrom: { ...record.forkedFrom } } : {}),
-  };
-}
-
-function sameMeta(a: Omit<SessionMetaRecord, "type" | "at">, b: Omit<SessionMetaRecord, "type" | "at">): boolean {
+function sameMeta(a: SessionHeader, b: SessionHeader): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
@@ -127,7 +117,7 @@ function sessionRecordFromScan(
   scanned: ScannedSessionFile,
   base: string,
 ): { record: SessionRecord; meta?: SessionMetaRecord } {
-  const meta = readSessionMetaPrefix(scanned.file);
+  const meta = readSessionMetaForRebuild(scanned.file, id);
   const createdAt = meta?.createdAt ?? Math.round(scanned.mtimeMs);
   const record: SessionRecord = {
     id,
@@ -170,7 +160,7 @@ export function initSessionStore(userDataDir: string): void {
       record.file = path.relative(sessionsRoot(storeDir), file);
       fileMap.set(e.id, file);
       const meta = readSessionMetaPrefix(file);
-      if (meta) metaOnDisk.set(e.id, meta);
+      if (meta && sameMeta(metaOf(meta), metaOf(record))) metaOnDisk.set(e.id, metaOf(record));
     }
     sessions.set(e.id, record);
     order.push(e.id);
@@ -183,7 +173,7 @@ export function initSessionStore(userDataDir: string): void {
     sessions.set(id, record);
     order.push(id);
     fileMap.set(id, entry.file);
-    if (meta) metaOnDisk.set(id, meta);
+    if (meta) metaOnDisk.set(id, metaOf(record));
     rebuilt += 1;
   }
   if (rebuilt > 0 || migrate.moved.length > 0) persistIndex();
@@ -290,9 +280,6 @@ export async function forkSession(
     worktreeRoot = await createForkWorktree(parent.workspaceRoot ?? "", id);
     if (!worktreeRoot) return undefined;
   }
-  const file = storeDir ? sessionFileInTree(sessionsRoot(storeDir), id, Date.now()) : null;
-  if (file) fileMap.set(id, file);
-  writeForkTranscript(file, prefix);
   const record = worktreeRoot
     ? forkWorktreeSessionRecord(parent, prefix, {
         id,
@@ -305,10 +292,21 @@ export async function forkSession(
         now: Date.now(),
         upToMessageId: options?.upToMessageId,
       });
-  if (file && storeDir) record.file = path.relative(sessionsRoot(storeDir), file);
+  if (storeDir) {
+    const file = sessionFileInTree(sessionsRoot(storeDir), id, record.createdAt);
+    const meta = metaOf(record);
+    try {
+      replaceSessionTranscript(file, meta, prefix, "fork");
+    } catch (error) {
+      if (worktreeRoot) await discardForkWorktree(parent.workspaceRoot!, worktreeRoot);
+      throw error;
+    }
+    record.file = path.relative(sessionsRoot(storeDir), file);
+    fileMap.set(id, file);
+    metaOnDisk.set(id, meta);
+  }
   sessions.set(id, record);
   order.unshift(id);
-  syncSessionMeta(record); // 分叉种子文件补自描述头
   persistIndex();
   syncSidebar();
   return publicSessionView(record);
@@ -398,13 +396,20 @@ export function truncateMessagesFrom(id: string, fromMessageId: string): Session
   const record = sessions.get(id);
   if (!record) return undefined;
   if (!record.messagesLoaded) hydrate(record);
-  const rewind = truncateSessionMessages(record, fromMessageId);
+  const rewind = planSessionRewind(record.messages, fromMessageId);
   if (!rewind) return undefined;
+  if (storeDir) {
+    const file = fileMap.get(id);
+    if (!file) throw new Error("Missing session transcript path");
+    const meta = metaOf(record);
+    replaceSessionTranscript(file, meta, rewind.keptMessages, "rewind");
+    metaOnDisk.set(id, meta);
+  }
+  record.messages.length = rewind.keptMessages.length;
+  record.messageCount = record.messages.length;
+  record.updatedAt = Date.now();
   persistIndex();
   syncSidebar();
-  rewriteSessionTranscript(fileMap.get(id) ?? null, rewind.keptMessages);
-  metaOnDisk.delete(id); // 重写丢了 meta 行，强制补写
-  syncSessionMeta(record);
   return rewind;
 }
 

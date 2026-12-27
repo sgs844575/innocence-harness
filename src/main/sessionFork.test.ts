@@ -2,10 +2,10 @@
 // message, transcript seeding through the EXISTING hydration path, index
 // lineage — all against a temp dir, no electron.
 import fsp from "node:fs/promises";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   appendMessage,
   createSession,
@@ -13,6 +13,7 @@ import {
   initSessionStore,
   listMessages,
   listSessions,
+  truncateMessagesFrom,
 } from "./sessions";
 import { summarizeSessionUsage } from "./sessionUsage";
 import { decodeTranscript, estimateSessionCost, persistTurn, type ProviderProfile } from "@innocenceharness/harness-electron";
@@ -337,6 +338,56 @@ describe("session fork restart and workspace", () => {
 });
 
 describe("session fork billing", () => {
+  it("重发保留只有用量的回复，模型上下文不补空消息", () => {
+    const session = createSession();
+    const completion: ChatMessage["completion"] = {
+      providerId: "p", modelId: "m", finishReason: "content-filter", aborted: false,
+      usage: { inputTokens: 60, outputTokens: 0 },
+    };
+    appendMessage(session.id, user("first", "首问"));
+    appendMessage(session.id, { ...assistant("empty", ""), parts: [], completion });
+    appendMessage(session.id, { ...assistant("retry", ""), parts: [], completion });
+    appendMessage(session.id, user("next", "改写"));
+    truncateMessagesFrom(session.id, "next");
+    const raw = readFileSync(forkFile(session), "utf8");
+    expect(decodeTranscript(raw).history.map((m) => m.role)).toEqual(["user"]);
+    initSessionStore(dir);
+    const restored = listMessages(session.id);
+    expect(restored.map((m) => m.completion)).toEqual([undefined, completion, completion]);
+    expect(estimateSessionCost(restored, profileWithRates)).toMatchObject({ pricedTurns: 2, amount: 0.00048 });
+  });
+
+  it("连续回复在重发后分别计费，分叉及再次重发仍保留各条回复且不重复计费", async () => {
+    const { id } = createSession();
+    const completion: ChatMessage["completion"] = {
+      providerId: "p", modelId: "m", finishReason: "stop", aborted: false,
+      usage: { inputTokens: 500, cachedInputTokens: 250, outputTokens: 100 },
+    };
+    appendMessage(id, user("u1", "首问"));
+    appendMessage(id, { ...assistant("a1", "首答"), completion });
+    appendMessage(id, { ...assistant("a2", "续答"), completion: { ...completion, responseId: "second" } });
+    appendMessage(id, user("edit", "改写"));
+    expect(truncateMessagesFrom(id, "edit")?.keptUserTurns).toBe(1);
+    initSessionStore(dir);
+    const source = listMessages(id);
+    expect(source.map((m) => messageText(m.parts))).toEqual(["首问", "首答", "续答"]);
+    expect(source.map((m) => m.completion)).toEqual([undefined, completion, { ...completion, responseId: "second" }]);
+    expect(estimateSessionCost(source, profileWithRates)).toMatchObject({ pricedTurns: 2, totalTurns: 2, amount: 0.0045 });
+
+    const fork = (await forkSession(id))!;
+    const copied = listMessages(fork.id);
+    expect(copied.map((m) => messageText(m.parts))).toEqual(["首问", "首答", "续答"]);
+    expect(copied.every((m) => !m.completion)).toBe(true);
+    appendMessage(fork.id, user("new", "新的问题"));
+    appendMessage(fork.id, { ...assistant("new-answer", "新答"), completion });
+    appendMessage(fork.id, user("edit-again", "再次改写"));
+    truncateMessagesFrom(fork.id, "edit-again");
+    initSessionStore(dir);
+    const restored = listMessages(fork.id);
+    expect(restored.map((m) => messageText(m.parts))).toEqual(["首问", "首答", "续答", "新的问题", "新答"]);
+    expect(estimateSessionCost(restored, profileWithRates)).toMatchObject({ pricedTurns: 1, totalTurns: 1, amount: 0.00225 });
+  });
+
   it("copies completed history without copying its billable completion records before or after restart", async () => {
     const parent = createSession({ title: "计费" });
     appendMessage(parent.id, user("u1", "首问"));
@@ -410,6 +461,24 @@ describe("worktree fork mode (A:95)", () => {
     expect(stat.isFile()).toBe(true);
     // 会话内历史照常回放。
     expect(listMessages(fork!.id).map((m) => messageText(m.parts))).toEqual(["问"]);
+  });
+
+  it("创建工作树后转录写入失败时回收新工作树，原目录不变", async () => {
+    const repo = await gitRepo();
+    try {
+      const parent = createSession({ workspaceRoot: repo });
+      const flush = vi.spyOn(fs, "fsyncSync").mockImplementationOnce(() => { throw new Error("disk full"); });
+      try {
+        await expect(forkSession(parent.id, { worktree: true })).rejects.toThrow("disk full");
+      } finally {
+        flush.mockRestore();
+      }
+      expect(readdirSync(path.join(repo, ".innocence", "worktrees"))).toEqual([]);
+      expect(readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("committed\n");
+      expect(listSessions().map((s) => s.id)).toEqual([parent.id]);
+    } finally {
+      await fsp.rm(repo, { recursive: true, force: true });
+    }
   });
 
   it("a non-git parent workspace yields undefined (no silent text fallback)", async () => {

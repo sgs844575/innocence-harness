@@ -250,6 +250,8 @@ function isTurnDeltaShape(record: Record<string, unknown>): boolean {
 export interface DecodedTranscript {
   /** Main-route conversation history (v2 rows, v3 "main" rows, legacy snapshots). */
   history: DecodedMessage[];
+  /** 折叠后每个非空主路由轮次在 history 中的起点。旧快照无显式轮次标识。 */
+  mainTurnStarts: ReadonlySet<number>;
   /** Route map: v2 rows map to "main"; v3 rows carry explicit route identity. */
   routes: ReadonlyMap<string, TranscriptRoute>;
   /** Last `session-meta` row of the file (self-describing header), if any. */
@@ -343,8 +345,9 @@ function validContextUsageSnapshot(raw: unknown): ContextUsageSnapshot | null {
  * the turn they precede; `session-meta` header rows are collected the same
  * way (the file describes its own session — the index is a rebuildable cache).
  */
-export function decodeTranscript(raw: string): DecodedTranscript {
+export function decodeTranscript(raw: string, options: { includeUsageOnlyReplies?: boolean } = {}): DecodedTranscript {
   const history: DecodedMessage[] = [];
+  const mainTurnStarts = new Set<number>();
   const routes = new Map<string, RouteEntry>();
   const slots = new Map<string, TurnSlot>();
   const seenRawLines = new Set<string>();
@@ -368,6 +371,7 @@ export function decodeTranscript(raw: string): DecodedTranscript {
     } catch {
       continue;
     }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
     if (typeof parsed.at === "string") lastAt = parsed.at;
 
     const metaRecord = validMetaRecord(parsed);
@@ -495,10 +499,17 @@ export function decodeTranscript(raw: string): DecodedTranscript {
     const messages = attachCompletion(slot.messages, slot.completion);
     route.messages.push(...messages);
     if (slot.routeId === MAIN_ROUTE) {
+      const start = history.length;
       history.push(...messages);
+      // 有用量却没有生成内容的轮次仍需计费。仅在回放请求中还原空回复，
+      // 不向路由消息或运行时的模型历史注入占位内容。
+      if (options.includeUsageOnlyReplies && slot.completion?.usage && !messages.some((m) => m.role === "assistant")) {
+        history.push({ role: "assistant", parts: [], completion: slot.completion });
+      }
+      if (history.length > start) mainTurnStarts.add(start);
     }
   }
-  return { history, routes, ...(meta ? { meta } : {}), ...(contextUsage ? { contextUsage } : {}), lastAt, validRecords };
+  return { history, mainTurnStarts, routes, ...(meta ? { meta } : {}), ...(contextUsage ? { contextUsage } : {}), lastAt, validRecords };
 }
 
 /** Slot key separator: NUL never occurs inside route/turn ids. */
