@@ -1,10 +1,10 @@
 // 编辑重发的存储截断：消息表 splice、转录按保留消息整档重写（turn-v2 行/
 // 用户轮分组）、重启 hydration 只回放保留轮——被替换的轮次不得复活。全部
 // 针对临时目录，不启动 electron。
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { encodeTurnV2 } from "@innocenceharness/harness-electron";
 import { appendMessage, createSession, initSessionStore, listMessages, truncateMessagesFrom } from "./sessions";
 import { sessionFileInTree, sessionsRoot } from "./sessionFiles";
@@ -16,6 +16,8 @@ beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "ic-rewind-"));
   initSessionStore(dir);
 });
+
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 function transcriptFile(session: Session): string {
   return sessionFileInTree(sessionsRoot(dir), session.id, session.createdAt);
@@ -50,6 +52,43 @@ function writeTurnRows(session: Session, turns: Array<Array<{ role: "user" | "as
 }
 
 describe("edit-resend store rewind", () => {
+  const image = { key: `sha256:${"a".repeat(64)}`, mediaType: "image/png", byteLength: 3 };
+  const attachment: ChatMessage = {
+    id: "image",
+    role: "user",
+    parts: [{ type: "attachment", name: "sample.png", source: image, representations: [{ kind: "image", content: image }] }],
+    createdAt: 3,
+  };
+
+  it("重发下一问时，纯附件首轮仍计入运行时保留轮数", () => {
+    const s = createSession();
+    appendMessage(s.id, attachment);
+    appendMessage(s.id, assistant("a1", "图片描述", 4));
+    appendMessage(s.id, user("edit", "第二问", 5));
+
+    expect(truncateMessagesFrom(s.id, "edit")?.keptUserTurns).toBe(1);
+  });
+
+  it("文字轮后紧接纯附件轮，重发再重启仍保留各轮用量与附件", () => {
+    const s = createSession();
+    const first = assistant("a1", "第一答");
+    const second = assistant("a2", "图片描述", 4);
+    first.completion!.usage = { inputTokens: 10, outputTokens: 20 };
+    second.completion!.usage = { inputTokens: 30, outputTokens: 40 };
+    for (const message of [user("u1", "第一问"), first, attachment, second, user("edit", "第三问", 5)]) {
+      appendMessage(s.id, message);
+    }
+
+    truncateMessagesFrom(s.id, "edit");
+    initSessionStore(dir);
+    const restored = listMessages(s.id);
+    expect(restored[2]?.parts).toEqual(attachment.parts);
+    expect(restored.filter((m) => m.role === "assistant").map((m) => m.completion?.usage)).toEqual([
+      { inputTokens: 10, outputTokens: 20 },
+      { inputTokens: 30, outputTokens: 40 },
+    ]);
+  });
+
   it("截断被编辑消息起的存储消息，返回保留消息与用户轮数", () => {
     const s = createSession();
     appendMessage(s.id, user("u1", "第一问"));

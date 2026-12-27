@@ -1,7 +1,7 @@
 // 编辑重发的存储半边（electron-free，可直接 vitest）：按消息 id 截断会话
 // 记录的消息表，并把主转录文件按保留消息整档重写成 turn-v2 行——存储是唯一
 // 事实源，重启后的 hydration 与运行时历史播种都从这份重写文件读，被替换的
-// 轮次不会再复活。轮边界与 hydration 同构：带文本的 user 消息开轮。
+// 轮次不会再复活。轮边界与运行时一致：非空文本或附件都能开轮。
 import fs from "node:fs";
 import path from "node:path";
 import { encodeTurnV2 } from "@innocenceharness/harness-electron";
@@ -11,13 +11,14 @@ import type { ChatMessage } from "../shared/ipc";
 export interface SessionRewind {
   /** 截断点之前保留的消息（供调用方重写转录与计算内存回退锚点）。 */
   keptMessages: ChatMessage[];
-  /** 保留消息里的用户轮数（带文本 user 消息计数，与运行时回退同构）。 */
+  /** 运行时回退到的用户轮数。 */
   keptUserTurns: number;
 }
 
-/** 带文本的 user 消息 = 一轮的开始（工具结果 user 轮无文本，不开轮）。 */
+/** 与 rewindHistory 和转录解码一致，纯工具结果不开轮。 */
 function startsUserTurn(message: ChatMessage): boolean {
-  return message.role === "user" && message.parts.some((p) => p.type === "text" && p.text.length > 0);
+  return message.role === "user" &&
+    message.parts.some((p) => p.type === "attachment" || (p.type === "text" && p.text.length > 0));
 }
 
 /** Splices `fromMessageId` (inclusive) and everything after it off the record. */
