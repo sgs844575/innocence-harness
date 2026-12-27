@@ -75,13 +75,15 @@ describe("runCommand", () => {
   }, 15000);
 
   it("truncates oversized output", async () => {
-    const isWin = process.platform === "win32";
+    // 一次准备相同规模的输出，避免数千次逐行命令挤占测试及清理时间。
+    const line = "0123456789012345678901234567890123456789";
+    await fs.writeFile(path.join(root, "large-output.txt"), (line + "\n").repeat(5000), "utf8");
     const r = await runCommand({
-      command: isWin ? "for /L %i in (1,1,5000) do @echo 0123456789012345678901234567890123456789"
-        : "for i in $(seq 1 5000); do echo 0123456789012345678901234567890123456789; done",
+      command: process.platform === "win32" ? "type large-output.txt" : "cat large-output.txt",
       cwd: root,
       maxOutputChars: 2000,
     });
+    expect(r.stdout.startsWith(line)).toBe(true);
     expect(r.stdout.length).toBeLessThanOrEqual(2100);
     expect(r.stdout).toContain("已截断");
   });

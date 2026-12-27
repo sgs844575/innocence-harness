@@ -21,7 +21,8 @@ const temporaryRoots: string[] = [];
 
 afterEach(async () => {
   await Promise.all(
-    temporaryRoots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })),
+    // 临时二进制文件可能仍被系统短暂占用，只对用例结束后的清理重试。
+    temporaryRoots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true, maxRetries: 4 })),
   );
 });
 
