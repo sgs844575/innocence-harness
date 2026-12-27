@@ -11,6 +11,7 @@ import { CapsuleRow, type CapsuleRowProps } from "./capsule/CapsuleRow";
 import { ChatDashes } from "./chat/ChatDashes";
 import { WaitingRow } from "./chat/WaitingRow";
 import { SessionCostCard } from "./chat/SessionCostCard";
+import { projectChatCost } from "./chat/costPresentation";
 import { EmptyChat, ForkProgress } from "./chat/ForkNotice";
 import type { ComposerDrafts } from "../state/composerDrafts";
 import { streamDisplayFromSettings } from "./chat/toolGrouping";
@@ -205,28 +206,12 @@ export function ChatView({
   };
   // 消息流显示开关（思考/todo/工具分组）。
   const streamDisplay = streamDisplayFromSettings(settings);
-  // 新调用一律按宿主回执展示；只有普通会话需要为缺失完成记录的旧回复补充说明。
-  const costByMessage = new Map<string, { cost: TurnCostEstimate; unavailableReason?: "usage" }>(
-    cost?.turns.map((turn) => [turn.messageId, { cost: turn }]),
+  const { byMessage: costByMessage, summary: sessionCost } = useMemo(
+    () => projectChatCost(messages, cost, isFork),
+    [messages, cost, isFork],
   );
-  if (cost && !isFork) {
-    for (const message of messages) {
-      if (message.role !== "assistant" || message.streaming || message.completion || costByMessage.has(message.id)) continue;
-      // 中间纯工具块不属于独立计费轮；无 completion 的旧终答才标明用量不可用。
-      const hasText = message.parts.some((part) => part.type === "text" && part.text.trim() !== "");
-      if (!hasText) continue;
-      costByMessage.set(message.id, {
-        cost: { messageId: message.id, status: "unavailable", editable: false },
-        unavailableReason: "usage",
-      });
-    }
-  }
   const costCardRef = useRef<HTMLElement>(null);
-  const firstResponsePending = cost !== undefined && cost.totalTurns === 0 && !isFork
-    && messages.some((message) => message.role === "assistant" && message.streaming === true);
   const showEmpty = Boolean(sessionId || isFork) && !historyLoading && !streaming && messages.length === 0 && !hasPermission && !question;
-  const showSessionCost = cost !== undefined && messages.length > 0 && !firstResponsePending
-    && (cost.totalTurns > 0 || isFork);
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
@@ -246,7 +231,7 @@ export function ChatView({
             {showEmpty && <EmptyChat t={t} noNewCalls={isFork && cost?.totalTurns === 0} />}
             {/* 首内容顶部留白 24px；右上浮动胶囊已退场，不再为它预留避让空间。 */}
             <div className={showEmpty ? "hidden" : "space-y-5 pt-6"}>
-              {showSessionCost && <SessionCostCard ref={costCardRef} t={t} cost={cost} isFork={isFork} onManageModels={onManageModels} />}
+              {sessionCost && <SessionCostCard ref={costCardRef} t={t} cost={sessionCost} isFork={isFork} onManageModels={onManageModels} />}
               {messages.map((message) => (
                 <MessageItem
                   key={JSON.stringify([sessionId, message.id])}
@@ -360,7 +345,7 @@ export function ChatView({
             workspaceRoot={workspaceRoot}
             onManageModels={onManageModels}
             contextUsage={contextUsage}
-            cost={showSessionCost ? cost : undefined}
+            cost={sessionCost}
             onShowCostSummary={() => costCardRef.current?.focus()}
             visionSupported={activeModelVision(settings)}
           />

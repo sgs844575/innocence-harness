@@ -156,7 +156,40 @@ describe("ChatView G-03a conversation cost", () => {
       [assistant("legacy-a1", { completion: undefined })],
     );
     expect(screen.getByTestId("turn-cost-legacy-a1")).toHaveTextContent(modelCostZh["cost.usageUnavailable"]);
+    expect(screen.queryByTestId("chat-cost-summary")).toBeNull();
     expect(screen.queryByTestId("chat-cost-status")).toBeNull();
+  });
+
+  it("普通会话混合新旧终答时，卡片和窄窗都计入缺用量的旧轮，只合计已计价金额", () => {
+    const cost = { turns: [turn("paid")], pricedTurns: 1, totalTurns: 1, amount: 0.00225 };
+    renderChat(cost, [assistant("legacy", { completion: undefined }), assistant("paid")]);
+    expect(screen.getByTestId("turn-cost-legacy")).toHaveTextContent(modelCostZh["cost.usageUnavailable"]);
+    expect(screen.getByTestId("chat-cost-coverage")).toHaveTextContent("已计价 1/2 轮");
+    expect(screen.getByTestId("chat-cost-total")).toHaveTextContent("0.00225");
+    expect(screen.getByTestId("chat-cost-status-coverage")).toHaveTextContent("1/2");
+    expect(screen.getByTestId("chat-cost-status")).toHaveAccessibleName("会话估算 0.00225 · 1/2");
+    expect(cost.totalTurns).toBe(1);
+  });
+
+  it("工具前的说明、进行中的回复或宿主已有的费用行不会增加分母", () => {
+    const intermediate = assistant("tools", {
+      completion: undefined,
+      parts: [
+        { type: "text", text: "Checking files" },
+        { type: "toolCall", id: "read", toolName: "Read", args: {} },
+        { type: "toolResult", toolCallId: "read", content: "ok", isError: false },
+      ],
+    });
+    renderChat({ turns: [turn("paid")], pricedTurns: 1, totalTurns: 1, amount: 0.00225 }, [
+      intermediate,
+      assistant("paid", { completion: undefined }),
+      assistant("pending", { completion: undefined, streaming: true }),
+    ]);
+    expect(screen.queryByTestId("turn-cost-tools")).toBeNull();
+    expect(screen.queryByTestId("turn-cost-pending")).toBeNull();
+    expect(screen.getByTestId("turn-cost-paid")).toHaveTextContent("0.00225");
+    expect(screen.getByTestId("chat-cost-coverage")).toHaveTextContent("1/1");
+    expect(screen.getByTestId("chat-cost-status-coverage")).toHaveTextContent("1/1");
   });
 
   it("分叉复制的无 completion 历史不新增本轮费用", () => {

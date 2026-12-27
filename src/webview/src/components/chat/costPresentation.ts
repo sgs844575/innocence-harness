@@ -1,6 +1,38 @@
-import type { SessionCostEstimate, TurnCostEstimate } from "../../../../shared/ipc";
+import type { ChatMessage, SessionCostEstimate, TurnCostEstimate } from "../../../../shared/ipc";
 
 type Translate = (key: string) => string;
+
+/** 旧记录可能把工具说明、调用和终答合在一起，只有最后一次工具之后的正文才是终答。 */
+function hasFinalText(message: ChatMessage): boolean {
+  for (let i = message.parts.length - 1; i >= 0; i--) {
+    const part = message.parts[i]!;
+    if (part.type === "toolCall" || part.type === "toolResult") return false;
+    if (part.type === "text" && part.text.trim()) return true;
+  }
+  return false;
+}
+
+/** 时间线和两处摘要共用覆盖口径。补充行只影响覆盖分母，金额和计价依据仍取自宿主。 */
+export function projectChatCost(messages: readonly ChatMessage[], cost: SessionCostEstimate | undefined, isFork: boolean) {
+  const byMessage = new Map<string, { cost: TurnCostEstimate; unavailableReason?: "usage" }>(
+    cost?.turns.map((turn) => [turn.messageId, { cost: turn }]),
+  );
+  let summary = messages.length && cost && (cost.totalTurns > 0 || isFork) ? cost : undefined;
+  if (cost && !isFork) {
+    const known = byMessage.size;
+    for (const message of messages) {
+      if (message.role !== "assistant" || message.streaming || message.completion || byMessage.has(message.id)) continue;
+      if (!hasFinalText(message)) continue;
+      byMessage.set(message.id, {
+        cost: { messageId: message.id, status: "unavailable", editable: false },
+        unavailableReason: "usage",
+      });
+    }
+    const extra = byMessage.size - known;
+    if (summary && extra) summary = { ...summary, totalTurns: summary.totalTurns + extra };
+  }
+  return { byMessage, summary };
+}
 
 /** 十二位有效数字同时保留常规小数与极小金额，避免显示成 0。 */
 export function formatCostAmount(amount: number): string {
