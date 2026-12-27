@@ -119,6 +119,16 @@ describe("GeneralPanel 开关", () => {
 });
 
 describe("GeneralPanel 文本保存行", () => {
+  it.each([
+    ["zh-CN", "留空时，模型请求和命令工具仍可能使用环境变量中的代理。修改后需重启应用。"],
+    ["en-US", "When blank, model requests and command tools may still use proxy environment variables. Restart the app for changes to take effect."],
+  ])("代理留空时说明环境变量的影响（%s）", (locale, hint) => {
+    renderPanel({ t: createT(locale) });
+    const description = screen.getByText(hint);
+    expect(description.parentElement?.parentElement).toHaveClass("max-[700px]:flex-col", "max-[700px]:items-stretch");
+    expect(screen.getByLabelText(createT(locale)("settings.general.httpProxy")).parentElement).toHaveClass("max-[700px]:w-full");
+  });
+
   it("未改动时保存禁用，改动后保存去首尾空白", () => {
     const onPatchSettings = vi.fn();
     renderPanel({ onPatchSettings });

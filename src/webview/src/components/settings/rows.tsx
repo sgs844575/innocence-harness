@@ -4,9 +4,9 @@ import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 
 /** 卡片行：标题 + 描述（左）与控件（右），行间发丝分隔。 */
-export function SettingsRow({ title, desc, children }: { title: string; desc?: string; children: ReactNode }): React.JSX.Element {
+export function SettingsRow({ title, desc, children, stackOnNarrow }: { title: string; desc?: string; children: ReactNode; stackOnNarrow?: boolean }): React.JSX.Element {
   return (
-    <div className="flex items-center gap-4 px-4 py-3.5">
+    <div className={`flex items-center gap-4 px-4 py-3.5 ${stackOnNarrow ? "max-[700px]:flex-col max-[700px]:items-stretch max-[700px]:gap-2" : ""}`}>
       <div className="min-w-0 flex-1">
         <div className="text-(--color-foreground-strong)">{title}</div>
         {desc && <div className="mt-0.5 text-(--color-muted)">{desc}</div>}
@@ -23,6 +23,7 @@ export function TextSaveRow({
   value,
   placeholder,
   saveLabel,
+  stackOnNarrow,
   onCommit,
 }: {
   title: string;
@@ -31,6 +32,7 @@ export function TextSaveRow({
   value: string;
   placeholder?: string;
   saveLabel: string;
+  stackOnNarrow?: boolean;
   onCommit: (next: string) => void;
 }): React.JSX.Element {
   const [draft, setDraft] = useState(value);
@@ -40,8 +42,8 @@ export function TextSaveRow({
     if (dirty) onCommit(draft.trim());
   };
   return (
-    <SettingsRow title={title} desc={desc}>
-      <div className="flex w-72 items-center gap-2">
+    <SettingsRow title={title} desc={desc} stackOnNarrow={stackOnNarrow}>
+      <div className={`flex w-72 items-center gap-2 ${stackOnNarrow ? "max-[700px]:w-full" : ""}`}>
         <input
           value={draft}
           onChange={(event) => setDraft(event.target.value)}

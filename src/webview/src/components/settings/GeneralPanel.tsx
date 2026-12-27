@@ -105,6 +105,7 @@ export function GeneralPanel({
       {/* 网络（代理/证书，重启生效） */}
       <div className={card}>
         <TextSaveRow
+          stackOnNarrow
           title={t("settings.general.httpProxy")}
           desc={t("settings.general.httpProxy.desc")}
           value={settings.httpProxy ?? ""}
