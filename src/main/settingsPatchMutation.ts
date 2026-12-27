@@ -6,7 +6,7 @@ export function applySettingsPatch(
   current: HarnessSettings,
   patch: HarnessSettingsPatch,
 ): HarnessSettings {
-  const { providerProfiles, pluginToggleChanges, ...fields } = patch;
+  const { providerProfiles, pluginToggleChanges, modelRates, ...fields } = patch;
   const mergedFields = pluginToggleChanges
     ? { ...fields, pluginToggles: { ...(current.pluginToggles ?? {}), ...pluginToggleChanges } }
     : fields;
@@ -37,6 +37,30 @@ export function applySettingsPatch(
       const orderedIds = new Set(ordered.map((profile) => profile.id));
       profiles = [...ordered, ...profiles.filter((profile) => !orderedIds.has(profile.id))];
     }
+  }
+
+  if (modelRates !== undefined) {
+    const { profileId, modelId, prices } = modelRates;
+    const matches = profiles.filter((profile) => profile.id === profileId);
+    const targets = matches[0]?.models.filter((model) => model.id === modelId);
+    if (matches.length !== 1 || targets?.length !== 1) throw new Error("Model is no longer available");
+    const keys = ["priceInput", "priceCachedInput", "priceOutput"] as const;
+    if (!prices || typeof prices !== "object" || Array.isArray(prices) ||
+        Object.keys(prices).some((key) => !keys.some((name) => name === key))) {
+      throw new Error("Invalid model rates");
+    }
+    const updated = { ...targets[0], dirty: true };
+    for (const key of keys) {
+      const value = prices[key];
+      if (value === undefined) delete updated[key];
+      else if (!Number.isFinite(value) || value < 0) throw new Error("Invalid model rate");
+      else updated[key] = value;
+    }
+    const profile = matches[0];
+    profiles[profiles.indexOf(profile)] = {
+      ...profile,
+      models: profile.models.map((model) => model === targets[0] ? updated : model),
+    };
   }
 
   return mergeSettings({ ...current, ...mergedFields, profiles });

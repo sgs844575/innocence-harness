@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Plus, Square, ArrowUp, AtSign, Paperclip, Slash } from "lucide-react";
-import type { AttachmentPart, ChatContextUsageSnapshot, HarnessSettings, PermissionMode } from "../../../shared/ipc";
+import type { AttachmentPart, ChatContextUsageSnapshot, HarnessSettings, PermissionMode, SessionCostEstimate } from "../../../shared/ipc";
 import { ModelPicker } from "./composer/ModelPicker";
 import { PermissionModePicker } from "./composer/PermissionModePicker";
 import { AgentModePicker } from "./composer/AgentModePicker";
@@ -13,6 +13,7 @@ import { useAttachments } from "./composer/useAttachments";
 import { useSuggestState } from "./composer/useSuggestState";
 import { DropdownMenu, DropdownMenuItem } from "./ui/DropdownMenu";
 import { useAgentModes } from "../state/useAgentModes";
+import { SessionCostStatus } from "./chat/SessionCostCard";
 
 /** 外部注入的草稿（落地页快捷动作填入）：nonce 变化时整体替换并聚焦。 */
 export interface ComposerDraft {
@@ -34,6 +35,9 @@ interface Props {
   onManageModels?: () => void;
   /** undefined = 不渲染容量指示；null = 渲染 0% 灰环。 */
   contextUsage?: ChatContextUsageSnapshot | null;
+  /** 仅主会话传入；窄窗在输入卡状态行显示费用摘要。 */
+  cost?: SessionCostEstimate;
+  onShowCostSummary?: () => void;
   visionSupported?: boolean;
 }
 
@@ -54,7 +58,7 @@ const CARD = [
 
 export function Composer({
   t, mode, streaming, settings, onPatchSettings, onSend, onStop, workspaceRoot = "",
-  header, draft, onManageModels, contextUsage, visionSupported,
+  header, draft, onManageModels, contextUsage, cost, onShowCostSummary, visionSupported,
 }: Props): React.JSX.Element {
   const [value, setValue] = useState("");
   const [caret, setCaret] = useState(0);
@@ -229,6 +233,7 @@ export function Composer({
       {mode === "existing" && (
         <div data-testid="composer-status-row" className="mt-2 flex min-w-0 items-center gap-2 text-(length:--font-size-meta) leading-(--line-height-meta) text-(--color-faint)">
           <span className="min-w-0 flex-1 truncate font-mono" title={workspaceRoot || undefined}>{workspaceRoot || t("composer.keyboardHint")}</span>
+          {cost && <SessionCostStatus t={t} cost={cost} onShowSummary={onShowCostSummary} />}
           {contextUsage !== undefined && (
             <span className="flex shrink-0 items-center gap-1">
               <ContextMeter t={t} snapshot={contextUsage} />

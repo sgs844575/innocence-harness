@@ -51,6 +51,14 @@ export {
   type TraceToolInput,
 } from "@innocenceharness/harness-ai-runtime";
 export { modelFromPreset, resolvePresetMeta, type ModelInfo, type ModelSource, type PresetModelMeta } from "./modelPresets";
+export {
+  estimateSessionCost,
+  type ModelCostCompletion,
+  type ModelCostMessage,
+  type ModelPrices,
+  type SessionCostEstimate,
+  type TurnCostEstimate,
+} from "./modelCost";
 // S3 权限分类器宿主适配器（ask 边界评估轮：超时/签名缓存/fail-closed）。
 export {
   createPermissionClassifier,

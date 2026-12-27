@@ -27,6 +27,7 @@ vi.mock("./sessions", () => ({
   upsertSidebarGroup: vi.fn(), deleteSidebarGroup: vi.fn(), setSidebarGroupCollapsed: vi.fn(),
 }));
 vi.mock("./harnessGlue", () => ({
+  testProviderConnection: vi.fn(),
   getCommittedHarnessSettings: vi.fn(), getHarnessSettings: vi.fn(), getPluginInventory: vi.fn(), generateAutomationCandidate: mocks.generateAutomationCandidate, confirmAutomation: mocks.confirmAutomation, updateAutomation: mocks.updateAutomation, deleteAutomation: mocks.deleteAutomation, listAutomations: mocks.listAutomations, triggerAutomation: mocks.triggerAutomation, listProviderModelsById: vi.fn(), pickWorkspace: vi.fn(), respondPermission: mocks.respondPermission, sendChatTurn: vi.fn(), setHarnessSettings: vi.fn(), stopChatTurn: vi.fn(), updateProviderApiKey: vi.fn(), disposeSession: vi.fn(),
 }));
 vi.mock("./sessionEvents", () => ({ broadcastSessions: vi.fn(), broadcastSidebar: mocks.broadcastSidebar }));
@@ -46,6 +47,34 @@ describe("sidebar mutation IPC durability", () => {
     mocks.handles.clear();
     vi.clearAllMocks();
     registerIpcHandlers();
+  });
+
+  it("does not send the provider exception back when fetching models fails", async () => {
+    const { listProviderModelsById } = await import("./harnessGlue");
+    vi.mocked(listProviderModelsById).mockRejectedValueOnce(new Error("private provider details"));
+    await expect(mocks.handles.get(IPC.settingsModelsList)!({}, "p")).rejects.toThrow(/^Could not fetch models$/);
+  });
+
+  it("routes model probes by saved identity and prices turns with the committed profile", async () => {
+    const { testProviderConnection, getCommittedHarnessSettings } = await import("./harnessGlue");
+    const { listMessages } = await import("./sessions");
+    const probe = mocks.handles.get(IPC.settingsTestConnection)!;
+    const estimate = mocks.handles.get(IPC.sessionCost)!;
+    vi.mocked(testProviderConnection).mockResolvedValue({ ok: true, modelId: "b", latencyMs: 12 });
+    await expect(probe({}, "p", "b")).resolves.toEqual({ ok: true, modelId: "b", latencyMs: 12 });
+    expect(testProviderConnection).toHaveBeenCalledExactlyOnceWith("p", "b");
+    vi.mocked(getCommittedHarnessSettings).mockResolvedValue({ profiles: [{ id: "p", models: [
+      { id: "a", priceInput: 4, priceCachedInput: 1, priceOutput: 10 },
+      { id: "b", priceInput: 2, priceCachedInput: 0.5, priceOutput: 6 },
+    ] }] } as never);
+    vi.mocked(listMessages).mockReturnValue(["a", "b"].map((id) => ({
+      id, role: "assistant", createdAt: 1, parts: [],
+      completion: { providerId: "p", modelId: id, finishReason: "stop", aborted: false, usage: { inputTokens: 500, cachedInputTokens: 250, outputTokens: 100 } },
+    })));
+    const costs = await estimate({}, "chat") as { amount: number; pricedTurns: number; totalTurns: number };
+    expect(listMessages).toHaveBeenCalledWith("chat");
+    expect(costs).toMatchObject({ pricedTurns: 2, totalTurns: 2 });
+    expect(costs.amount).toBeCloseTo(0.003475, 12);
   });
 
   it("propagates a failed sidebar mutation without publishing sidebar state", () => {

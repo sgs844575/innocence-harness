@@ -29,6 +29,10 @@ export interface StreamOneHarnessStepRequest {
   messages: readonly Message[];
   tools: readonly ToolSpec[];
   signal?: AbortSignal;
+  /** 单次请求的重试上限；缺省保留运行时默认值。 */
+  maxRetries?: number;
+  /** 由调用方在内存中处理原始错误；提供后不记录原始异常，错误事件仅保留通用提示。 */
+  onError?: (error: unknown) => void;
   /** 附件解析器（宿主注入：CAS 读取 + 视觉能力门控）；缺省时附件以省略注记送达。 */
   resolveAttachment?: AttachmentResolver;
 }
@@ -55,6 +59,12 @@ export async function* streamOneHarnessStep(
     return;
   }
 
+  const { onError } = request;
+  const failure = (error: unknown): HarnessStepEvent => {
+    if (!onError) return { type: "error", error: toError(error) };
+    onError(error);
+    return { type: "error", error: { message: "Model request failed" } };
+  };
   // 兼容端点可能把工具调用以纯文本标记输出：经门处理后要么放行原文，
   // 要么在 finish 时还原成 toolCall 事件（见 text-tool-calls.ts）。
   const textGate = createTextToolCallGate(textToolCallTable(request.tools));
@@ -102,6 +112,9 @@ export async function* streamOneHarnessStep(
       ),
       abortSignal: request.signal,
       stopWhen: stepCountIs(1),
+      ...(request.maxRetries !== undefined ? { maxRetries: request.maxRetries } : {}),
+      // 已由下方流事件处理错误时，关闭默认的异常打印。
+      ...(onError ? { onError: () => {} } : {}),
     });
 
     let latestUsage: UsageMetadata | undefined;
@@ -121,6 +134,10 @@ export async function* streamOneHarnessStep(
         const held = textGate.flushAsText();
         if (held) yield { type: "text", text: held };
       }
+      if (event.type === "error") {
+        yield failure(event.error);
+        continue;
+      }
       const mapped = mapStreamEvent(event, request.model, latestUsage, responseId);
       if (!mapped) continue;
       if (mapped.type === "usage") latestUsage = mapped.usage;
@@ -133,7 +150,7 @@ export async function* streamOneHarnessStep(
     if (request.signal?.aborted) {
       yield { type: "abort" };
     } else {
-      yield { type: "error", error: toError(error) };
+      yield failure(error);
     }
   }
 }
@@ -190,8 +207,6 @@ function mapStreamEvent(
     }
     case "abort":
       return { type: "abort" };
-    case "error":
-      return { type: "error", error: toError(event.error) };
     default:
       return undefined;
   }

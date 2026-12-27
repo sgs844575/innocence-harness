@@ -28,12 +28,14 @@ import {
   type HarnessSettings as PkgSettings,
   type ModelInfo,
 } from "@innocenceharness/harness-electron";
-import { IPC, attachmentPartsOf, type AgentModeInfo, type AttachmentPart, type ChatQuestionEvent, type ChatQuestionResponse, type PluginInventory, type SkillInfo } from "../shared/ipc";
+import { IPC, attachmentPartsOf, type AgentModeInfo, type AttachmentPart, type ChatQuestionEvent, type ChatQuestionResponse, type ModelConnectionResult, type PluginInventory, type SkillInfo } from "../shared/ipc";
 import type { Message } from "@innocenceharness/harness-session";
 import { createAttachmentResolver } from "./attachments";
 import type { PluginBoot } from "./pluginBoot";
 import { createSessionComposition } from "./pluginBoot";
 import { matchModelCatalog, mergeModelMeta } from "./modelCatalog";
+import { classifyModelConnectionError, probeModelConnection } from "./modelConnection";
+import { connectionSettingsSnapshot, resolveConnectionTarget } from "./modelConnectionTarget";
 import { isWorktreeSession } from "./taskWorktreePredicate";
 import { buildProviderFromSettings } from "./pluginBoot/sessionComposition";
 import { sessionPrecheck } from "./sessionPrecheck";
@@ -859,6 +861,25 @@ export async function listProviderModelsById(profileId: string): Promise<string[
   const profile = settings.profiles.find((candidate) => candidate.id === profileId);
   if (!profile) throw new Error("profile not found");
   return listProviderModels(profile);
+}
+
+/** 只读探测已提交且已水合的配置；目标与会话选择隔离，异常只回安全分类。 */
+export async function testProviderConnection(
+  profileId: string,
+  modelId: string,
+): Promise<ModelConnectionResult> {
+  const snapshot = await settingsMutationGate.read(() => settings);
+  const target = resolveConnectionTarget(snapshot, profileId, modelId);
+  if (!target.ok) return { ok: false, code: target.code };
+  try {
+    const provider = await buildProviderFromSettings(await ensureBoot(), connectionSettingsSnapshot(snapshot, target));
+    if (!("model" in provider) || provider.model.providerId !== target.profile.id || provider.model.modelId !== target.modelId) {
+      return { ok: false, code: "unknown" };
+    }
+    return await probeModelConnection(provider.model);
+  } catch (error) {
+    return { ok: false, code: classifyModelConnectionError(error) };
+  }
 }
 
 /**

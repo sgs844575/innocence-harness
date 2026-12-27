@@ -47,6 +47,10 @@ export interface ModelInfo {
   contextWindow?: number;
   maxInput?: number;
   maxOutput?: number;
+  /** 每百万 token 的单价；0 是合法价格，缺失表示未配置。 */
+  priceInput?: number;
+  priceCachedInput?: number;
+  priceOutput?: number;
   vision?: boolean;
   /** 视频输入能力标记（展示用）。 */
   video?: boolean;

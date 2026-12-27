@@ -98,6 +98,58 @@ describe("AddModelDialog 高级配置", () => {
     expect(model.reasoningEfforts).toEqual(["high"]);
   });
 
+  it("手动添加模型可保存每百万 token 的可选单价，空白省略且显式 0 保留", async () => {
+    const onSave = vi.fn();
+    renderDialog({ onSave });
+    fireEvent.change(screen.getByPlaceholderText("settings.models.dialog.modelId"), { target: { value: "priced-model" } });
+    fireEvent.change(screen.getByLabelText("settings.models.rates.input"), { target: { value: "4" } });
+    fireEvent.change(screen.getByLabelText("settings.models.rates.cached"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("settings.models.rates.output"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "settings.models.save" }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0]![0]).toMatchObject({
+      id: "priced-model",
+      priceInput: 4,
+      priceCachedInput: 0,
+    });
+    expect(onSave.mock.calls[0]![0]).not.toHaveProperty("priceOutput");
+  });
+
+  it("非法单价阻止添加，修正后保存并标记为手改", async () => {
+    const onSave = vi.fn();
+    renderDialog({ onSave });
+    fireEvent.change(screen.getByPlaceholderText("settings.models.dialog.modelId"), { target: { value: "priced-model" } });
+    const output = screen.getByLabelText("settings.models.rates.output");
+    fireEvent.change(output, { target: { value: "-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "settings.models.save" }));
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("settings.models.rates.invalid");
+    expect(output).toHaveAttribute("aria-invalid", "true");
+
+    fireEvent.change(output, { target: { value: "10" } });
+    fireEvent.click(screen.getByRole("button", { name: "settings.models.save" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0]![0]).toMatchObject({ priceOutput: 10, dirty: true });
+  });
+
+  it("智能配置回填单价且不覆盖用户已修改的单价", async () => {
+    const onMatch = vi.fn(async () => ({ ...MATCHED, priceInput: 4, priceCachedInput: 1, priceOutput: 10 }));
+    const onSave = vi.fn();
+    renderDialog({ onMatch, onSave });
+    const input = screen.getByLabelText("settings.models.rates.input");
+    fireEvent.change(input, { target: { value: "2" } });
+    fireEvent.change(screen.getByPlaceholderText("settings.models.dialog.modelId"), { target: { value: "gpt-5.1-mini" } });
+    await waitFor(() => expect(screen.getByTestId("smart-match-hint")).toBeTruthy());
+
+    expect(input).toHaveValue("2");
+    expect(screen.getByLabelText("settings.models.rates.cached")).toHaveValue("1");
+    expect(screen.getByLabelText("settings.models.rates.output")).toHaveValue("10");
+    fireEvent.click(screen.getByRole("button", { name: "settings.models.save" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0]![0]).toMatchObject({ priceInput: 2, priceCachedInput: 1, priceOutput: 10, dirty: true });
+  });
+
   it("保存载荷携带勾选的能力与输入类型；重置表单清空", () => {
     const onSave = vi.fn();
     renderDialog({ onSave });

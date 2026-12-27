@@ -4,9 +4,11 @@
 // 对话中系统消息；推理等级从低到高动态列表；推理参数映射 JSON）。Esc/遮罩
 // 关闭；底部 重置表单/取消/保存。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Plus, X } from "lucide-react";
+import { ChevronRight, X } from "lucide-react";
 import type { ModelInfo } from "../../../../shared/ipc";
 import { Switch } from "../ui/Switch";
+import { initialRateValue, parseRates, type RateField, type RateValues } from "./modelRates";
+import { AddModelAdvancedFields, AddModelRatesFields } from "./AddModelFields";
 
 interface Props {
   t: (key: string) => string;
@@ -18,6 +20,11 @@ interface Props {
 
 const DEFAULT_CONTEXT = "1000000";
 const DEFAULT_OUTPUT = "128000";
+const EMPTY_RATES: RateValues = { priceInput: "", priceCachedInput: "", priceOutput: "" };
+
+const field =
+  "w-full rounded-md border border-(--color-border) bg-(--color-surface) px-2.5 py-1.5 outline-none text-(--color-foreground) placeholder:text-(--color-faint) focus:border-(--color-accent)";
+const label = "mb-1 block text-(--color-muted)";
 
 export function AddModelDialog({ t, onClose, onSave, onMatch }: Props): React.JSX.Element {
   const [id, setId] = useState("");
@@ -33,6 +40,8 @@ export function AddModelDialog({ t, onClose, onSave, onMatch }: Props): React.JS
   const [efforts, setEfforts] = useState<string[]>([]);
   const [effortDraft, setEffortDraft] = useState("");
   const [paramMapText, setParamMapText] = useState("");
+  const [rates, setRates] = useState<RateValues>(EMPTY_RATES);
+  const [invalidRate, setInvalidRate] = useState<RateField | null>(null);
   const [advanced, setAdvanced] = useState(true);
   const [matched, setMatched] = useState<string | null>(null);
 
@@ -74,6 +83,11 @@ export function AddModelDialog({ t, onClose, onSave, onMatch }: Props): React.JS
           setStructuredOutput(hit.structuredOutput === true);
           setWebSearch(hit.webSearch === true);
           setSystemMessage(hit.systemMessage === true);
+          setRates((current) => ({
+            priceInput: current.priceInput === "" ? initialRateValue(hit.priceInput) : current.priceInput,
+            priceCachedInput: current.priceCachedInput === "" ? initialRateValue(hit.priceCachedInput) : current.priceCachedInput,
+            priceOutput: current.priceOutput === "" ? initialRateValue(hit.priceOutput) : current.priceOutput,
+          }));
           setEfforts(hit.reasoningEfforts ?? []);
           setParamMapText(hit.reasoningParamMap ? JSON.stringify(hit.reasoningParamMap) : "");
         })
@@ -125,18 +139,27 @@ export function AddModelDialog({ t, onClose, onSave, onMatch }: Props): React.JS
     setEfforts([]);
     setEffortDraft("");
     setParamMapText("");
+    setRates(EMPTY_RATES);
+    setInvalidRate(null);
     setMatched(null);
   };
 
   const save = (): void => {
     const modelId = id.trim();
     if (!modelId || paramMapError) return;
+    const { prices, invalid } = parseRates(rates);
+    if (invalid) {
+      setInvalidRate(invalid);
+      document.getElementById(`add-rate-${invalid}`)?.focus();
+      return;
+    }
     const context = Number(contextWindow);
     const output = Number(maxOutput);
     onSave({
       id: modelId,
       name: modelId,
       source: "manual",
+      ...prices,
       ...(contextWindow.trim() !== "" && Number.isFinite(context) && context > 0 ? { contextWindow: context } : {}),
       ...(maxOutput.trim() !== "" && Number.isFinite(output) && output > 0 ? { maxOutput: output } : {}),
       ...(vision ? { vision: true } : {}),
@@ -150,27 +173,6 @@ export function AddModelDialog({ t, onClose, onSave, onMatch }: Props): React.JS
       dirty: true,
     });
   };
-
-  const field = "w-full rounded-md border border-(--color-border) bg-(--color-surface) px-2.5 py-1.5 outline-none text-(--color-foreground) placeholder:text-(--color-faint) focus:border-(--color-accent)";
-  const label = "mb-1 block text-(--color-muted)";
-  const chipBase =
-    "flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-(--color-border) px-2.5 text-(--color-foreground) hover:bg-(--color-hover)";
-
-  const renderChip = (
-    key: "image" | "video" | "pdf" | "structuredOutput" | "webSearch" | "systemMessage",
-    checked: boolean,
-    set: (next: boolean) => void,
-  ): React.JSX.Element => (
-    <label key={key} className={chipBase}>
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(event) => set(event.target.checked)}
-        aria-label={t(`settings.models.dialog.${key}`)}
-      />
-      {t(`settings.models.dialog.${key}`)}
-    </label>
-  );
 
   return (
     <div className="fixed inset-0 z-50 grid place-items-center" role="dialog" aria-label={t("settings.models.dialog.title")}>
@@ -232,6 +234,16 @@ export function AddModelDialog({ t, onClose, onSave, onMatch }: Props): React.JS
           />
         </label>
 
+        <AddModelRatesFields
+          t={t}
+          rates={rates}
+          invalidField={invalidRate}
+          onChange={(key, value) => {
+            setRates((current) => ({ ...current, [key]: value }));
+            if (invalidRate === key) setInvalidRate(null);
+          }}
+        />
+
         {/* 高级配置折叠区（手风琴惯用法：按钮 + .acc-panel） */}
         <button
           type="button"
@@ -244,93 +256,29 @@ export function AddModelDialog({ t, onClose, onSave, onMatch }: Props): React.JS
         </button>
         <div className="acc-panel mb-3" data-open={advanced}>
           <div className="acc-panel-inner">
-            <div className="space-y-3 rounded-md border border-(--color-hairline) bg-(--color-surface) p-2.5">
-              <div>
-                <span className={label}>{t("settings.models.dialog.inputTypes")}</span>
-                <div className="flex flex-wrap gap-2">
-                  <span className="flex h-7 items-center gap-1.5 rounded-md border border-(--color-border) px-2.5 text-(--color-faint)">
-                    <input type="checkbox" checked readOnly disabled aria-label={t("settings.models.dialog.text")} />
-                    {t("settings.models.dialog.text")}
-                  </span>
-                  {renderChip("image", vision, setVision)}
-                  {renderChip("video", video, setVideo)}
-                  {renderChip("pdf", pdf, setPdf)}
-                </div>
-              </div>
-
-              <div>
-                <span className={label}>{t("settings.models.dialog.capabilities")}</span>
-                <div className="flex flex-wrap gap-2">
-                  {renderChip("structuredOutput", structuredOutput, setStructuredOutput)}
-                  {renderChip("webSearch", webSearch, setWebSearch)}
-                  {renderChip("systemMessage", systemMessage, setSystemMessage)}
-                </div>
-              </div>
-
-              <div>
-                <span className={label}>{t("settings.models.dialog.reasoningLevels")}</span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {efforts.map((level) => (
-                    <span
-                      key={level}
-                      className="flex h-7 items-center gap-1 rounded-md border border-(--color-border) px-2 font-mono text-xs text-(--color-foreground)"
-                    >
-                      {level}
-                      <button
-                        type="button"
-                        aria-label={`${t("settings.models.dialog.removeLevel")} ${level}`}
-                        onClick={() => setEfforts(efforts.filter((item) => item !== level))}
-                        className="grid size-4 cursor-pointer place-items-center rounded text-(--color-faint) hover:bg-(--color-hover) hover:text-(--color-foreground)"
-                      >
-                        <X size={10} />
-                      </button>
-                    </span>
-                  ))}
-                  <input
-                    value={effortDraft}
-                    onChange={(event) => setEffortDraft(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        addEffort();
-                      }
-                    }}
-                    placeholder={t("settings.models.dialog.levelPlaceholder")}
-                    aria-label={t("settings.models.dialog.reasoningLevels")}
-                    className="h-7 w-24 rounded-md border border-(--color-border) bg-(--color-popup) px-2 font-mono text-xs outline-none text-(--color-foreground) placeholder:text-(--color-faint) focus:border-(--color-accent)"
-                  />
-                  <button
-                    type="button"
-                    onClick={addEffort}
-                    disabled={effortDraft.trim() === "" || efforts.includes(effortDraft.trim())}
-                    aria-label={t("settings.models.dialog.addLevel")}
-                    title={t("settings.models.dialog.addLevel")}
-                    className="grid h-7 w-7 cursor-pointer place-items-center rounded-md border border-(--color-border) text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground) disabled:cursor-not-allowed disabled:opacity-30"
-                  >
-                    <Plus size={12} />
-                  </button>
-                </div>
-                <span className="mt-1 block text-xs text-(--color-faint)">{t("settings.models.dialog.reasoningLevels.hint")}</span>
-              </div>
-
-              <div>
-                <span className={label}>{t("settings.models.dialog.paramMap")}</span>
-                <textarea
-                  value={paramMapText}
-                  onChange={(event) => setParamMapText(event.target.value)}
-                  placeholder={t("settings.models.dialog.paramMap.placeholder")}
-                  rows={2}
-                  aria-label={t("settings.models.dialog.paramMap")}
-                  spellCheck={false}
-                  className={`${field} resize-y font-mono text-xs ${paramMapError ? "border-(--color-tool-err)" : ""}`}
-                />
-                {paramMapError && (
-                  <span className="mt-1 block text-xs text-(--color-tool-err)" data-testid="param-map-error">
-                    {t("settings.models.dialog.paramMap.invalid")}
-                  </span>
-                )}
-              </div>
-            </div>
+            <AddModelAdvancedFields
+              t={t}
+              vision={vision}
+              video={video}
+              pdf={pdf}
+              structuredOutput={structuredOutput}
+              webSearch={webSearch}
+              systemMessage={systemMessage}
+              efforts={efforts}
+              effortDraft={effortDraft}
+              paramMapText={paramMapText}
+              paramMapError={paramMapError}
+              onVision={setVision}
+              onVideo={setVideo}
+              onPdf={setPdf}
+              onStructuredOutput={setStructuredOutput}
+              onWebSearch={setWebSearch}
+              onSystemMessage={setSystemMessage}
+              onEffortDraft={setEffortDraft}
+              onAddEffort={addEffort}
+              onRemoveEffort={(level) => setEfforts(efforts.filter((item) => item !== level))}
+              onParamMap={setParamMapText}
+            />
           </div>
         </div>
 
@@ -353,7 +301,7 @@ export function AddModelDialog({ t, onClose, onSave, onMatch }: Props): React.JS
           <button
             type="button"
             onClick={save}
-            disabled={id.trim() === "" || paramMapError}
+            disabled={id.trim() === "" || paramMapError || invalidRate !== null}
             className="h-8 cursor-pointer rounded-md bg-(--color-brand) px-3 text-(--color-inverse) transition-opacity hover:opacity-80 disabled:opacity-30"
           >
             {t("settings.models.save")}

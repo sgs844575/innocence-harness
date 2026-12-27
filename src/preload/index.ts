@@ -200,6 +200,8 @@ const api: InnocenceCodeApi = {
     ipcRenderer.invoke(IPC.skillsImport, discovered),
   importMcpServers: (root, text) => ipcRenderer.invoke(IPC.mcpImport, root, text),
   discoverMcpFile: (root) => ipcRenderer.invoke(IPC.mcpDiscover, root),
+  testProviderConnection: (profileId, modelId) => ipcRenderer.invoke(IPC.settingsTestConnection, profileId, modelId),
+  getSessionCost: (sessionId) => ipcRenderer.invoke(IPC.sessionCost, sessionId),
   listProviderModels: (profileId) => ipcRenderer.invoke(IPC.settingsModelsList, profileId),
   enrichModels: (providerName, ids) =>
     ipcRenderer.invoke(IPC.settingsEnrichModels, providerName, ids),

@@ -23,6 +23,7 @@ import { useSessions, projectName } from "./state/useSessions";
 import { useChatStream } from "./state/useChatStream";
 import { usePermissionRequestLifecycle } from "./state/permissionRequestLifecycle";
 import { useSettings } from "./state/useSettings";
+import { useAppSessionCost } from "./state/useAppSessionCost";
 import { useTerminalFont } from "./state/useTerminalFont";
 import { useSidebarState } from "./state/useSidebarState";
 import { useArchivedSessionGuard } from "./state/useArchivedSessionGuard";
@@ -40,6 +41,7 @@ import { DockTerminalView } from "./components/DockTerminalView";
 import { TerminalPanel } from "./components/TerminalPanel";
 import { BrowserView } from "./components/BrowserView";
 import { BrowserAccess } from "./components/settings/BrowserAccess";
+import { ModelRatesDialog } from "./components/settings/ModelRatesDialog";
 import { latestTodos, type ToolRowModel } from "./components/chat/toolRows";
 import { streamDisplayFromSettings } from "./components/chat/toolGrouping";
 import type { ComposerDraft } from "./components/Composer";
@@ -118,7 +120,7 @@ export function App(): React.JSX.Element {
   const [draft, setDraft] = useState<ComposerDraft | undefined>(undefined);
   // 首次启动引导：设置装载后检测到 onboarded === false 自动弹出一次（之后可从常规设置重开）。
   const [showOnboarding, setShowOnboarding] = useState(false);
-  // 数据存储根（常规设置页展示）；桥缺失时保持 null（对应卡片隐藏）。
+  // 数据存储根（常规设置页展示用）；桥缺失时保持 null（对应卡片隐藏）。
   const [dataRoot, setDataRoot] = useState<string | null>(null);
 
   const lang = settings?.locale || appInfo?.locale || "zh-CN";
@@ -153,6 +155,14 @@ export function App(): React.JSX.Element {
                 : "chat.error.sendFailed",
           ),
       ),
+  });
+
+  const sessionCost = useAppSessionCost({
+    sessionId: sessions.activeId,
+    messages: chat.messages,
+    settings,
+    settingsViewOpen: view === "settings",
+    patch,
   });
 
   // 右侧 dock：多标签（子代理 + 辅助对话实例 + 审查 + 文件预览）+ 可拖宽度 + 运行实况；
@@ -1098,6 +1108,16 @@ export function App(): React.JSX.Element {
                     }
                   : undefined
               }
+              onTestConnection={
+                hasBridge() && typeof window.innocencecode?.testProviderConnection === "function"
+                  ? (profileId, modelId) => api.testProviderConnection(profileId, modelId)
+                  : undefined
+              }
+              onSaveModelRates={
+                hasBridge() && typeof window.innocencecode?.getSessionCost === "function"
+                  ? sessionCost.saveModelRates
+                  : undefined
+              }
               onFeedback={
                 hasBridge() ? () => void api.openExternal(ISSUES_URL).catch(() => undefined) : undefined
               }
@@ -1178,6 +1198,9 @@ export function App(): React.JSX.Element {
             onManageModels={openModelSettings}
             onOpenSubagent={openSubagentRun}
             onOpenFile={openDockFile}
+            cost={sessionCost.cost}
+            onEditCost={hasBridge() && typeof window.innocencecode?.getSessionCost === "function" ? sessionCost.editCost : undefined}
+            isFork={activeSession?.forkedFrom !== undefined}
             contextUsage={chat.contextUsage}
             terminalPanel={
               <TerminalPanel
@@ -1218,6 +1241,15 @@ export function App(): React.JSX.Element {
             <GitGraphDialog t={t} root={graphRoot} onClose={() => setGraphRoot(null)} />
           )}
           {traceOpen && <CallTraceDialog t={t} messages={chat.messages} onClose={() => setTraceOpen(false)} />}
+          {sessionCost.ratesTarget?.sessionId === sessions.activeId && (
+            <ModelRatesDialog
+              key={sessionCost.ratesTarget.dialogKey}
+              t={t}
+              model={sessionCost.ratesTarget.model}
+              onSave={sessionCost.saveRates}
+              onClose={sessionCost.closeRates}
+            />
+          )}
           {showOnboarding && settings !== null && (
             <OnboardingDialog
               t={t}

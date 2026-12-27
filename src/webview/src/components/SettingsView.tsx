@@ -5,7 +5,7 @@ import type { McpSettingsApi } from "../../../shared/mcpSettingsIpc";
 // 模型服务（ModelsPanel 供应商管理）、关于（版本/平台）。主体宽度随窗口变化。
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
-import type { AppInfo, HarnessSettings, ModelInfo, ProviderProfile, ThemeMode } from "../../../shared/ipc";
+import type { AppInfo, HarnessSettings, ModelConnectionResult, ModelInfo, ModelPrices, ProviderProfile, ThemeMode } from "../../../shared/ipc";
 import logoUrl from "../../../../logo.svg";
 import { GeneralPanel } from "./settings/GeneralPanel";
 import { PermissionsPanel } from "./settings/PermissionsPanel";
@@ -78,6 +78,10 @@ interface Props {
   onSetApiKey?: (profileId: string, apiKey: string) => void;
   /** 从供应商拉取模型清单；缺省 = 隐藏拉取钮。 */
   onFetchModels?: (profile: ProviderProfile) => Promise<ModelInfo[]>;
+  /** 测试指定配置与模型，不改变当前会话选择。 */
+  onTestConnection?: (profileId: string, modelId: string) => Promise<ModelConnectionResult>;
+  /** 保存指定模型的每百万 token 单价。 */
+  onSaveModelRates?: (profileId: string, modelId: string, prices: ModelPrices) => Promise<void>;
   /** 智能配置：按模型名称匹配内置模型清单；缺省 = 关闭自动填充。 */
   onMatchModel?: (profile: ProviderProfile, modelId: string) => Promise<ModelInfo | null>;
   /** 关于页「反馈问题」入口（缺省隐藏该行）。 */
@@ -169,7 +173,7 @@ function CodePreviewCard({
   );
 }
 
-export function SettingsView({ t, settings, appInfo, section, onPatchSettings, onPatchPermissionSettings, onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi, hooksApi, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace, sessionId = "", permissionWorkspace = "", onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onMatchModel, onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme }: Props): React.JSX.Element {
+export function SettingsView({ t, settings, appInfo, section, onPatchSettings, onPatchPermissionSettings, onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi, hooksApi, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace, sessionId = "", permissionWorkspace = "", onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onMatchModel, onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme }: Props): React.JSX.Element {
   return (
     <div className="scrollbar-thin h-full overflow-y-auto p-6">
       {section === "skills" && <SkillsPanel t={t} api={skillsApi} onCreate={onCreateSkill} />}
@@ -310,6 +314,8 @@ export function SettingsView({ t, settings, appInfo, section, onPatchSettings, o
               onPatchSettings={onPatchSettings}
               onSetApiKey={onSetApiKey}
               onFetchModels={onFetchModels}
+              onTestConnection={onTestConnection}
+              onSaveModelRates={onSaveModelRates}
               onMatchModel={onMatchModel}
             />
           )}

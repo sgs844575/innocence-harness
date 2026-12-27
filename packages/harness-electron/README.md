@@ -20,6 +20,7 @@
 - **转录**：`encodeTurnV2/V3` + `decodeTranscript`（v2 行与 legacy 快照归入 main 路由；v3 行按 routeId 建路由图）、
   `canonicalizeHistory`（UI 形态 → 规范 harness 形态，未知合法 part 原样保留）。
 - **模型预设**：本地打包的模型目录数据 + 厂家无关五级回退解析（`resolvePresetMeta` / `modelFromPreset`）。
+- **费用估算**：`estimateSessionCost(messages, profiles)` 纯函数，按已结束助手轮记录的 `providerId` + `modelId` 查当前配置单价；不猜测缺失、歧义或已移除的身份，不回落到当前会话模型。单价单位为每百万 token，显式 0 合法，缺价轮次不进入合计；`inputTokens` 已含缓存读。分叉复制或进行中的无完成记录消息不重复计价。
 
 ## 公开 API（节选）
 
@@ -34,6 +35,7 @@
 | `MOCK_GREETING` / `MOCK_GREETING_EN` / `selectMockGreeting` | 示例模型问候语常量与界面/系统语言选择函数 |
 | `BUILTIN_FALLBACK_PROMPT` | 宿主侧基础系统提示词（组装前缀，模式片段叠加其上） |
 | `encodeTurnV2` / `encodeTurnV3` / `decodeTranscript` / `canonicalizeHistory` | 转录编解码 |
+| `estimateSessionCost` / `SessionCostEstimate` / `TurnCostEstimate` / `ModelPrices` | 按轮完成记录与当前配置估算费用；`priced` / `unpriced` / `unavailable`，合计仅含已计价轮次 |
 | `routeCacheKey` | `sessionId:routeId` 规范键 |
 
 ## 使用

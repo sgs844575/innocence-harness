@@ -2,10 +2,11 @@
 // 助手 = 无头部帧（思考行/工具时间线/正文段），中断帧带「继续」图标钮。
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Check, Copy, Pencil, RotateCcw, X } from "lucide-react";
-import type { ChatMessage } from "../../../shared/ipc";
+import type { ChatMessage, TurnCostEstimate } from "../../../shared/ipc";
 import { attachmentPartsOf, messageText } from "../../../shared/ipc";
 import { MarkdownView, type CodeAppearance } from "./chat/MarkdownView";
 import { TurnSummary } from "./chat/TurnSummary";
+import { TurnCostRow } from "./chat/TurnCostRow";
 import { ThinkingRow } from "./chat/ThinkingRow";
 import { ToolTimeline } from "./chat/ToolRow";
 import { segmentParts } from "./chat/segmentParts";
@@ -34,9 +35,15 @@ interface Props {
   onOpenSubagent?: (clue: TaskRowClue) => void;
   /** 文件工具行：文件簇点击在右侧 dock 打开文件标签。 */
   onOpenFile?: (row: ToolRowModel) => void;
+  /** 本轮费用估算；缺省不显示费用，且不由消息内容推断。 */
+  cost?: TurnCostEstimate;
+  /** 编辑本轮单价；只回传这一轮的原始估算。 */
+  onEditCost?: (turn: TurnCostEstimate) => void;
+  /** 宿主确认该已完成旧消息没有计量记录；不由 DTO 猜测。 */
+  unavailableReason?: "usage" | "config";
 }
 
-export function MessageItem({ t, message, canEdit, onEditSend, continuable, onContinue, code, onOpenSubagent, onOpenFile, stream }: Props): React.JSX.Element {
+export function MessageItem({ t, message, canEdit, onEditSend, continuable, onContinue, code, onOpenSubagent, onOpenFile, stream, cost, onEditCost, unavailableReason }: Props): React.JSX.Element {
   if (message.role === "user") {
     return <UserBubble t={t} message={message} canEdit={canEdit === true} onEditSend={onEditSend} />;
   }
@@ -80,6 +87,7 @@ export function MessageItem({ t, message, canEdit, onEditSend, continuable, onCo
         );
       })}
       </TurnSummary>
+      {cost?.messageId === message.id && <TurnCostRow t={t} cost={cost} onEditCost={onEditCost} unavailableReason={unavailableReason} />}
       {streaming && message.parts.length === 0 && (
         <div className="flex items-center gap-1.5 text-(--color-faint)">
           <LoaderCircleInline />

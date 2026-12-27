@@ -1,12 +1,19 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HarnessSettings } from "../../../shared/ipc";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HarnessSettings, ModelConnectionResult } from "../../../shared/ipc";
 import type { HarnessSettingsPatch } from "../../../shared/settingsPatch";
 import { createT } from "../lib/i18n";
 import { SettingsView } from "./SettingsView";
 
 const projectRules = vi.hoisted(() => vi.fn());
+const modelsPanel = vi.hoisted(() => vi.fn());
+vi.mock("./settings/ModelsPanel", () => ({
+  ModelsPanel: (props: Record<string, unknown>) => {
+    modelsPanel(props);
+    return <section data-testid="models-panel" />;
+  },
+}));
 vi.mock("./settings/PermissionsPanel", () => ({
   PermissionsPanel: (props: Record<string, unknown>) => {
     projectRules(props);
@@ -24,6 +31,10 @@ vi.mock("./settings/PermissionsPanel", () => ({
   },
 }));
 afterEach(cleanup);
+beforeEach(() => {
+  projectRules.mockClear();
+  modelsPanel.mockClear();
+});
 
 const t = (key: string) => key;
 
@@ -185,6 +196,63 @@ describe("SettingsView 外观分区", () => {
   it("浅色主题下浅色预览带「当前生效」徽章", () => {
     renderAppearance({ resolvedTheme: "light" });
     expect(screen.getByText("settings.appearance.preview.current")).toBeTruthy();
+  });
+});
+
+describe("SettingsView G-03a 模型分区", () => {
+  const modelSettings = {
+    ...settings,
+    profiles: [{
+      id: "p1", name: "Provider A", kind: "openai", apiKey: "key", baseURL: "https://example.invalid/v1", enabled: true,
+      models: [{ id: "model-a", name: "Model A", source: "manual" as const }],
+    }],
+    activeProfileId: "p1",
+    activeModel: "model-a",
+  } as HarnessSettings;
+
+  it("把可选连接测试与单价保存回调原样转交 ModelsPanel，拉取契约不变", async () => {
+    const onTestConnection = vi.fn(async (): Promise<ModelConnectionResult> => ({ ok: true, modelId: "model-a", latencyMs: 8 }));
+    const onSaveModelRates = vi.fn(async (_profileId: string, _modelId: string, _prices: { priceInput?: number }) => {});
+    const onFetchModels = vi.fn(async () => modelSettings.profiles[0]!.models);
+    render(
+      <SettingsView
+        t={t}
+        settings={modelSettings}
+        appInfo={null}
+        section="models"
+        onPatchSettings={() => {}}
+        onSetTheme={() => {}}
+        onTestConnection={onTestConnection}
+        onSaveModelRates={onSaveModelRates}
+        onFetchModels={onFetchModels}
+      />,
+    );
+
+    expect(screen.getByTestId("models-panel")).toBeInTheDocument();
+    expect(modelsPanel).toHaveBeenCalledWith(expect.objectContaining({
+      t,
+      settings: modelSettings,
+      onTestConnection,
+      onSaveModelRates,
+      onFetchModels,
+    }));
+  });
+
+  it("未提供新回调时保持模型面板可选能力缺省", () => {
+    render(
+      <SettingsView
+        t={t}
+        settings={modelSettings}
+        appInfo={null}
+        section="models"
+        onPatchSettings={() => {}}
+        onSetTheme={() => {}}
+      />,
+    );
+    expect(modelsPanel).toHaveBeenCalledWith(expect.objectContaining({
+      onTestConnection: undefined,
+      onSaveModelRates: undefined,
+    }));
   });
 });
 

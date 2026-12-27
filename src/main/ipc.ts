@@ -21,6 +21,7 @@ import { authorizeWorkspaceRoot } from "./mcpAuthorization";
 import { TaskIpcChannels } from "../shared/taskIpc";
 import { broadcastTheme, getTheme, setTheme } from "./theme";
 import * as sessions from "./sessions";
+import { estimateSessionCost } from "@innocenceharness/harness-electron";
 import {
   getAgentModes,
   getCommittedHarnessSettings,
@@ -34,6 +35,7 @@ import {
   listAutomations,
   triggerAutomation,
   listProviderModelsById,
+  testProviderConnection,
   enrichProviderModels,
   pickWorkspace,
   listPendingQuestionCards,
@@ -560,9 +562,21 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.mcpDiscover, async (_e, root: string) =>
     discoverMcpFile(await authorizeWorkspaceRoot(root, getHarnessSettings().workspaceRoot)),
   );
-  ipcMain.handle(IPC.settingsModelsList, (_e, profileId: string) =>
-    listProviderModelsById(profileId),
+  ipcMain.handle(IPC.settingsTestConnection, (_e, profileId: string, modelId: string) =>
+    testProviderConnection(profileId, modelId),
   );
+  ipcMain.handle(IPC.sessionCost, async (_e, sessionId: string) => {
+    const { profiles } = await getCommittedHarnessSettings();
+    return estimateSessionCost(sessions.listMessages(sessionId), profiles);
+  });
+  ipcMain.handle(IPC.settingsModelsList, async (_e, profileId: string) => {
+    try {
+      return await listProviderModelsById(profileId);
+    } catch {
+      // 提供方的异常可能带请求地址或凭据，界面使用本地化的拉取失败提示。
+      throw new Error("Could not fetch models");
+    }
+  });
   ipcMain.handle(IPC.settingsEnrichModels, (_e, providerName: string, ids: string[]) =>
     // 渲染层无法 import harness-electron（node 侧包），预设元数据在 main 补全：
     // cherry 预设层 + 模型清单插件按字段覆盖合并；未命中 → 最小 fetch 对象。

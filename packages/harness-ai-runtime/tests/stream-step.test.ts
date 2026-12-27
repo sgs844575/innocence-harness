@@ -1,3 +1,4 @@
+import { APICallError } from "@ai-sdk/provider";
 import type { Message } from "@innocenceharness/harness-providers";
 import { convertArrayToReadableStream, MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
@@ -15,6 +16,62 @@ async function collect<T>(stream: AsyncIterable<T>): Promise<T[]> {
 }
 
 describe("streamOneHarnessStep", () => {
+  it("makes one provider attempt when retries are disabled and keeps structured errors out of logs and events", async () => {
+    const failure = new APICallError({
+      message: "private authorization detail",
+      url: "https://example.invalid/v1/chat",
+      requestBodyValues: {},
+      statusCode: 401,
+      isRetryable: true,
+    });
+    const doStream = vi.fn(async () => { throw failure; });
+    const model = new MockLanguageModelV3({ provider: "test", modelId: "model", doStream });
+    const onError = vi.fn();
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const events = await collect(streamOneHarnessStep({
+        model: { value: model, providerId: "test", modelId: "model" },
+        system: "Return OK.",
+        messages: [{ role: "user", parts: [{ type: "text", text: "Reply with OK." }] }],
+        tools: [],
+        maxRetries: 0,
+        onError,
+      }));
+
+      expect(doStream).toHaveBeenCalledOnce();
+      expect(onError).toHaveBeenCalledWith(failure);
+      expect(events).toContainEqual({ type: "error", error: { message: "Model request failed" } });
+      expect(JSON.stringify(events)).not.toContain(failure.message);
+      expect(JSON.stringify(events)).not.toContain(failure.url);
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("keeps the ordinary retry default when no probe options are supplied", async () => {
+    const failure = new APICallError({
+      message: "retryable detail",
+      url: "https://example.invalid/v1/chat",
+      requestBodyValues: {},
+      statusCode: 503,
+      isRetryable: true,
+    });
+    const doStream = vi.fn()
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce({ stream: convertArrayToReadableStream([{ type: "stream-start", warnings: [] }]) });
+    const model = new MockLanguageModelV3({ provider: "test", modelId: "model", doStream });
+
+    await collect(streamOneHarnessStep({
+      model: { value: model, providerId: "test", modelId: "model" },
+      system: "Return OK.",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Reply with OK." }] }],
+      tools: [],
+    }));
+
+    expect(doStream).toHaveBeenCalledTimes(2);
+  });
+
   it("maps text, reasoning, full tool-call arguments, usage, and finish metadata", async () => {
     const model = new MockLanguageModelV3({
       provider: "test",

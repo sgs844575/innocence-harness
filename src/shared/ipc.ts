@@ -1,4 +1,6 @@
 import type { McpSettingsApi } from "./mcpSettingsIpc";
+import { modelConnectionChannels, type ModelConnectionApi, type ModelPrices } from "./modelConnectionIpc";
+export type * from "./modelConnectionIpc";
 import {
   permissionRuleChannels,
   type PermissionOrigin,
@@ -67,6 +69,7 @@ export const IPC = {
   chatPermission: "chat:permission",
   chatPermissionRespond: "chat:permission-respond",
   ...permissionRuleChannels,
+  ...modelConnectionChannels,
   /** 询问卡（ask_user 工具）：主进程推送结构化问题，渲染层作答后回传。 */
   chatQuestion: "chat:question",
   chatQuestionRespond: "chat:question-respond",
@@ -571,7 +574,7 @@ export interface McpImportResultMirror {
 // （shared 不 import 包），修改任何一侧时必须同步另一侧。
 export type ModelSource = "preset" | "fetch" | "manual";
 
-export interface ModelInfo {
+export interface ModelInfo extends ModelPrices {
   id: string;
   name?: string;
   group?: string;
@@ -830,7 +833,7 @@ import type { SkillSettingsApi } from "./skillSettingsIpc";
 import type { CommandSettingsApi } from "./commandSettingsIpc";
 import type { HookSettingsApi } from "./hookSettingsIpc";
 import type { WorkbenchApi } from "./workbenchIpc";
-export interface InnocenceCodeApi extends PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
+export interface InnocenceCodeApi extends ModelConnectionApi, PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
   getAppInfo(): Promise<AppInfo>;
   /** 进程监视器：当前各进程 CPU/内存快照（顶栏应用菜单）。 */
   getAppMetrics(): Promise<AppProcessMetric[]>;

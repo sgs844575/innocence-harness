@@ -9,10 +9,14 @@ import { pluginCatalogEn, pluginCatalogZh } from "./pluginCatalogI18n";
 import { builtinPluginEn, builtinPluginZh } from "./builtinPluginI18n";
 import { uiRefreshEn, uiRefreshZh } from "./uiRefreshI18n";
 import { permissionEn, permissionZh } from "./permissionI18n";
+import { modelCostEn, modelCostZh } from "./modelCostI18n";
+import { modelConnectionEn, modelConnectionZh } from "./modelConnectionI18n";
 
 export const zhCN: Dict = {
   ...uiRefreshZh,
   ...permissionZh,
+  ...modelConnectionZh,
+  ...modelCostZh,
   ...skillsZh,
   ...commandsZh,
   ...hooksZh,
@@ -618,6 +622,8 @@ export const zhCN: Dict = {
 export const enUS: Dict = {
   ...uiRefreshEn,
   ...permissionEn,
+  ...modelConnectionEn,
+  ...modelCostEn,
   ...skillsEn,
   ...commandsEn,
   ...hooksEn,

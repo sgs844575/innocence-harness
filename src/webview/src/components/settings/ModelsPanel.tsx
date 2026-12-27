@@ -1,20 +1,24 @@
-// 模型设置面板（对齐市面 AI 工作台）：左列供应商清单（启用状态点 + 添加），
-// 右侧所选供应商的名称/地址/密钥/启停与模型列表（添加/拉取/删除/设为当前）。
+// 模型设置面板：供应商选择与详情、独立连接测试、每模型单价编辑。
 // 纯受控：所有写入经 diffSettingsSnapshot 生成可 rebase 补丁交给 onPatchSettings。
-import { useState } from "react";
-import { Box, Check, CirclePlus, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Trash2 } from "lucide-react";
 import {
   PROVIDER_PRESET_MIRROR,
   type HarnessSettings,
+  type ModelConnectionResult,
   type ModelInfo,
+  type ModelPrices,
   type ProviderProfile,
 } from "../../../../shared/ipc";
 import { diffSettingsSnapshot } from "../../../../shared/settingsPatch";
 import type { HarnessSettingsPatch } from "../../../../shared/settingsPatch";
-import { Switch } from "../ui/Switch";
-import { ApiFormatPicker } from "./ApiFormatPicker";
 import { AddModelDialog } from "./AddModelDialog";
 import { ImportModelsDialog } from "./ImportModelsDialog";
+import { ModelRatesDialog } from "./ModelRatesDialog";
+import { ModelConnectionSection } from "./ModelConnectionSection";
+import { ModelRateList } from "./ModelRateList";
+import { ProviderColumn, ProviderDetails } from "./ProviderDetails";
+import { useModelConnectionRequest, type ModelConnectionView } from "./modelConnectionView";
 
 interface Props {
   t: (key: string) => string;
@@ -24,26 +28,86 @@ interface Props {
   onSetApiKey?: (profileId: string, apiKey: string) => void;
   /** 从供应商拉取模型清单（宿主 listProviderModels + enrichModels）。 */
   onFetchModels?: (profile: ProviderProfile) => Promise<ModelInfo[]>;
+  /** 测试用户选择的配置与模型；缺省 = 不显示测试入口。 */
+  onTestConnection?: (profileId: string, modelId: string) => Promise<ModelConnectionResult>;
+  /** 保存指定模型的每百万 token 单价；缺省 = 不显示单价编辑。 */
+  onSaveModelRates?: (profileId: string, modelId: string, prices: ModelPrices) => Promise<void>;
   /** 智能配置：按模型名称匹配内置模型清单（null = 未命中/不支持）。 */
   onMatchModel?: (profile: ProviderProfile, modelId: string) => Promise<ModelInfo | null>;
 }
 
-export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetchModels, onMatchModel }: Props): React.JSX.Element {
+export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onMatchModel }: Props): React.JSX.Element {
   const profiles = settings.profiles;
   const [selectedId, setSelectedId] = useState<string | null>(settings.activeProfileId || profiles[0]?.id || null);
   const selected = profiles.find((profile) => profile.id === selectedId) ?? profiles[0] ?? null;
   const [addingProvider, setAddingProvider] = useState(false);
-  const [nameDraft, setNameDraft] = useState<string | null>(null);
-  const [urlDraft, setUrlDraft] = useState<string | null>(null);
-  const [keyDraft, setKeyDraft] = useState<string | null>(null);
   const [addingModel, setAddingModel] = useState(false);
   const [fetching, setFetching] = useState(false);
-  /** 拉取到的待导入候选（打开勾选弹窗）；null = 关闭。 */
+  const [fetchFailed, setFetchFailed] = useState(false);
+  const [noNewModels, setNoNewModels] = useState(false);
   const [importing, setImporting] = useState<ModelInfo[] | null>(null);
+  const fetchSequence = useRef(0);
+  const fetchReset = useCallback(() => {
+    fetchSequence.current += 1;
+    setFetching(false);
+    setFetchFailed(false);
+    setNoNewModels(false);
+    setImporting(null);
+  }, []);
+  useEffect(() => () => { fetchSequence.current += 1; }, []);
+  const connection = useModelConnectionRequest();
+  const [testModelId, setTestModelId] = useState<string>(() => settings.activeModel || selected?.models[0]?.id || "");
+  const [ratesModel, setRatesModel] = useState<ModelInfo | null>(null);
+  const reset = connection.reset;
+  const initialConnectionInput = useRef(true);
+  useEffect(() => {
+    if (initialConnectionInput.current) {
+      initialConnectionInput.current = false;
+      return;
+    }
+    reset();
+  }, [selected?.id, selected?.apiKey, selected?.baseURL, selected?.apiFormat, testModelId, reset]);
+
+  useEffect(() => {
+    const target = selected?.models.find((model) => model.id === testModelId) ?? selected?.models[0];
+    if ((target?.id ?? "") !== testModelId) setTestModelId(target?.id ?? "");
+  }, [selected, testModelId]);
+
+  const selectedProfileIdRef = useRef(selected?.id);
+  selectedProfileIdRef.current = selected?.id;
+
+  const fetchModels = useCallback((): void => {
+    const profile = selected;
+    if (!profile || !onFetchModels) return;
+    const current = ++fetchSequence.current;
+    const existing = new Set(profile.models.map((model) => model.id));
+    setFetching(true);
+    setFetchFailed(false);
+    setNoNewModels(false);
+    void onFetchModels(profile)
+      .then((fetched) => {
+        if (fetchSequence.current !== current || selectedProfileIdRef.current !== profile.id) return;
+        const fresh = fetched.filter((model) => !existing.has(model.id));
+        setImporting(fresh.length > 0 ? fresh : null);
+        setNoNewModels(fresh.length === 0);
+      })
+      .catch(() => {
+        if (fetchSequence.current !== current || selectedProfileIdRef.current !== profile.id) return;
+        setFetchFailed(true);
+      })
+      .finally(() => {
+        if (fetchSequence.current === current) setFetching(false);
+      });
+  }, [onFetchModels, selected]);
 
   const commit = (next: HarnessSettings): void => onPatchSettings(diffSettingsSnapshot(settings, next));
   const mutateProfile = (id: string, changes: Partial<ProviderProfile>): void =>
     commit({ ...settings, profiles: profiles.map((p) => (p.id === id ? { ...p, ...changes } : p)) });
+
+  const selectProfile = (id: string): void => {
+    fetchReset();
+    setSelectedId(id);
+  };
 
   const addProvider = (preset: (typeof PROVIDER_PRESET_MIRROR)[number] | null): void => {
     const id = `${preset?.kind ?? "custom"}-${Date.now().toString(36)}`;
@@ -68,14 +132,12 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
           models: [],
         };
     commit({ ...settings, profiles: [...profiles, profile] });
-    setSelectedId(id);
+    selectProfile(id);
     setAddingProvider(false);
-    setNameDraft(null);
-    setUrlDraft(null);
-    setKeyDraft(null);
   };
 
   const deleteProvider = (id: string): void => {
+    fetchReset();
     const remaining = profiles.filter((p) => p.id !== id);
     const next: HarnessSettings = { ...settings, profiles: remaining };
     if (settings.activeProfileId === id) {
@@ -92,260 +154,108 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
     setAddingModel(false);
   };
 
-  const fetchModels = (): void => {
-    if (!selected || !onFetchModels) return;
-    setFetching(true);
-    void onFetchModels(selected)
-      .then((fetched) => {
-        // 拉取结果不直接落清单：排除已有 id 后交给导入弹窗勾选。
-        const existing = new Set(selected.models.map((model) => model.id));
-        const fresh = fetched.filter((model) => !existing.has(model.id));
-        if (fresh.length > 0) setImporting(fresh);
-      })
-      .catch(() => undefined)
-      .finally(() => setFetching(false));
+  const deleteModel = (model: ModelInfo): void => {
+    if (!selected) return;
+    const active = settings.activeProfileId === selected.id && settings.activeModel === model.id;
+    const models = selected.models.filter((item) => item.id !== model.id);
+    mutateProfile(selected.id, { models });
+    if (active) onPatchSettings({ activeModel: models[0]?.id ?? "" });
+    if (testModelId === model.id) setTestModelId(models[0]?.id ?? "");
   };
 
   const importModels = (models: ModelInfo[]): void => {
     if (!selected) return;
     mutateProfile(selected.id, { models: [...selected.models, ...models] });
     setImporting(null);
+    setNoNewModels(false);
   };
 
-  const rowLabel = "w-28 shrink-0 pt-1.5 text-(--color-muted)";
-  const input =
-    "w-full rounded-md border border-(--color-border) bg-(--color-surface) px-2.5 py-1.5 outline-none text-(--color-foreground) placeholder:text-(--color-faint) focus:border-(--color-accent)";
+  const testConnection = (): void => {
+    if (!selected || !onTestConnection) return;
+    const target = selected.models.find((model) => model.id === testModelId) ?? selected.models[0];
+    if (!target) return;
+    void connection.run(async (): Promise<ModelConnectionView> => {
+      const result = await onTestConnection(selected.id, target.id);
+      return result.ok
+        ? { kind: "success", modelId: result.modelId, latencyMs: result.latencyMs }
+        : { kind: "failure", code: result.code };
+    });
+  };
+
+  const activeModelId = settings.activeProfileId === selected?.id ? settings.activeModel : "";
 
   return (
-    <div className="flex min-h-[560px] overflow-hidden rounded-(--radius-pop) border border-(--color-border) bg-(--color-raised)">
-      {/* 供应商列（定高自滚；添加钮钉在底部） */}
-      <div className="flex w-56 shrink-0 flex-col border-r border-(--color-hairline) p-2">
-        <div className="scrollbar-thin flex-1 space-y-px overflow-y-auto">
-          {profiles.map((profile) => (
-            <button
-              key={profile.id}
-              type="button"
-              onClick={() => {
-                setSelectedId(profile.id);
-                setNameDraft(null);
-                setUrlDraft(null);
-                setKeyDraft(null);
-              }}
-              aria-pressed={selected?.id === profile.id}
-              title={profile.name || profile.kind}
-              className={`flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left ${
-                selected?.id === profile.id
-                  ? "bg-(--color-selected) font-medium text-(--color-foreground-strong)"
-                  : "text-(--color-muted) hover:bg-(--color-hover)"
-              }`}
-            >
-              <Box size={13} className="shrink-0" aria-hidden />
-              <span className="min-w-0 flex-1 truncate">{profile.name || profile.kind}</span>
-              <span
-                aria-label={profile.enabled ? t("settings.models.enabled") : t("settings.models.disabled")}
-                title={profile.enabled ? t("settings.models.enabled") : t("settings.models.disabled")}
-                className={`size-1.5 shrink-0 rounded-full ${profile.enabled ? "bg-(--color-tool-ok)" : "bg-(--color-faint)"}`}
-              />
-            </button>
-          ))}
-        </div>
-        <button
-          type="button"
-          onClick={() => setAddingProvider((value) => !value)}
-          aria-expanded={addingProvider}
-          className="mt-1 flex h-9 shrink-0 items-center gap-2 rounded-md px-2.5 text-left text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground)"
-        >
-          <CirclePlus size={13} className="shrink-0" aria-hidden />
-          {t("settings.models.addProvider")}
-        </button>
-        {addingProvider && (
-          <div className="dropdown-in mt-1 max-h-64 overflow-y-auto rounded-md border border-(--color-hairline) bg-(--color-surface) p-1" data-state="open">
-            {PROVIDER_PRESET_MIRROR.map((preset) => (
-              <button
-                key={preset.name}
-                type="button"
-                onClick={() => addProvider(preset)}
-                className="flex w-full items-center rounded px-2 py-1.5 text-left text-(--color-foreground) hover:bg-(--color-hover)"
-              >
-                {preset.name}
-              </button>
-            ))}
-            <div className="mx-1 my-1 h-px bg-(--color-hairline)" />
-            <button
-              type="button"
-              onClick={() => addProvider(null)}
-              className="flex w-full items-center rounded px-2 py-1.5 text-left text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground)"
-            >
-              {t("settings.models.customProvider")}
-            </button>
-          </div>
-        )}
-      </div>
+    <div data-testid="models-panel" className="flex min-h-[560px] overflow-hidden rounded-(--radius-pop) border border-(--color-border) bg-(--color-raised) max-[1050px]:min-h-0 max-[1050px]:flex-col">
+      <ProviderColumn
+        t={t}
+        profiles={profiles}
+        selectedId={selected?.id ?? null}
+        addingProvider={addingProvider}
+        onSelect={selectProfile}
+        onToggleAdding={() => setAddingProvider((value) => !value)}
+        onAdd={addProvider}
+      />
 
-      {/* 供应商详情 */}
       {selected ? (
-        <div className="min-w-0 flex-1 p-4">
-          <div className="flex items-center gap-2.5">
-            <span className="min-w-0 flex-1 truncate font-bold text-(--color-foreground-strong)">
-              {selected.name || selected.kind}
-            </span>
-            {settings.activeProfileId === selected.id && (
-              <span className="rounded-full bg-(--color-selected) px-1.5 py-0.5 leading-none text-(--color-muted)">
-                {t("settings.models.active")}
-              </span>
+        <div data-testid="model-provider-details" className="w-full min-w-0 flex-1 p-4 max-[600px]:p-3">
+          <ProviderDetails
+            key={selected.id}
+            t={t}
+            profile={selected}
+            active={settings.activeProfileId === selected.id}
+            canSetApiKey={Boolean(onSetApiKey)}
+            onSetApiKey={onSetApiKey}
+            onPatchSettings={onPatchSettings}
+            onConfigurationDraft={() => {
+              reset();
+              fetchReset();
+            }}
+          />
+          <div className="mt-5 space-y-3 border-t border-(--color-hairline) pt-3">
+            {onTestConnection && (
+              <ModelConnectionSection
+                t={t}
+                models={selected.models}
+                targetId={testModelId}
+                pending={connection.pending || fetching}
+                receipt={connection.receipt}
+                onSelectTarget={(id) => {
+                  connection.reset();
+                  setTestModelId(id);
+                }}
+                onTest={testConnection}
+              />
             )}
-            <Switch
-              checked={selected.enabled}
-              onChange={(enabled) => mutateProfile(selected.id, { enabled })}
-              label={t("settings.models.enabled")}
-            />
-          </div>
-
-          <div className="mt-4 space-y-3">
-            <div className="flex items-start gap-3">
-              <span className={rowLabel}>{t("settings.models.name")}</span>
-              <input
-                value={nameDraft ?? selected.name}
-                onChange={(event) => setNameDraft(event.target.value)}
-                onBlur={() => {
-                  if (nameDraft !== null && nameDraft.trim() !== selected.name) {
-                    mutateProfile(selected.id, { name: nameDraft.trim() });
-                  }
-                  setNameDraft(null);
-                }}
-                aria-label={t("settings.models.name")}
-                className={input}
-              />
-            </div>
-            <div className="flex items-start gap-3">
-              <span className={rowLabel}>{t("settings.models.baseURL")}</span>
-              <input
-                value={urlDraft ?? selected.baseURL}
-                onChange={(event) => setUrlDraft(event.target.value)}
-                onBlur={() => {
-                  if (urlDraft !== null && urlDraft.trim() !== selected.baseURL) {
-                    mutateProfile(selected.id, { baseURL: urlDraft.trim() });
-                  }
-                  setUrlDraft(null);
-                }}
-                placeholder="https://api.example.com/v1"
-                aria-label={t("settings.models.baseURL")}
-                className={`${input} font-mono`}
-              />
-            </div>
-            <ApiFormatPicker profile={selected} label={t("settings.models.apiFormat")} onChange={(apiFormat) => mutateProfile(selected.id, { apiFormat })} />
-            <div className="flex items-start gap-3">
-              <span className={rowLabel}>{t("settings.models.apiKey")}</span>
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                <input
-                  value={keyDraft ?? selected.apiKey}
-                  onChange={(event) => setKeyDraft(event.target.value)}
-                  placeholder={t("settings.models.apiKey.notConfigured")}
-                  aria-label={t("settings.models.apiKey")}
-                  disabled={!onSetApiKey}
-                  className={`${input} font-mono`}
-                />
-                <button
-                  type="button"
-                  disabled={!onSetApiKey}
-                  onClick={() => {
-                    const apiKey = keyDraft ?? selected.apiKey;
-                    onSetApiKey?.(selected.id, apiKey);
-                    setKeyDraft(apiKey);
-                  }}
-                  className="h-8 shrink-0 rounded-md bg-(--color-brand) px-3 text-(--color-inverse) transition-opacity hover:opacity-80 disabled:opacity-30"
-                >
-                  {t("settings.models.save")}
-                </button>
+            {fetchFailed && (
+              <div role="alert" className="text-(--color-tool-err)">
+                {t("settings.models.fetch.failed")} · {t("settings.models.fetch.failedDetail")}
               </div>
-            </div>
-          </div>
-
-          {/* 模型列表（定高超出自滚；添加为图标钮，弹窗收集详情） */}
-          <div className="mt-5 flex items-center gap-2">
-            <span className="font-medium text-(--color-foreground-strong)">{t("settings.models.list")}</span>
-            <div className="flex-1" />
-            {onFetchModels && (
+            )}
+            <ModelRateList
+              t={t}
+              models={selected.models}
+              activeModelId={activeModelId}
+              canEditRates={Boolean(onSaveModelRates)}
+              canFetch={Boolean(onFetchModels)}
+              fetching={fetching}
+              noNewModels={noNewModels}
+              busy={connection.pending || fetching}
+              onFetch={fetchModels}
+              onAdd={() => setAddingModel(true)}
+              onActivate={(modelId) => onPatchSettings({ activeProfileId: selected.id, activeModel: modelId })}
+              onEditRates={setRatesModel}
+              onDelete={deleteModel}
+            />
+            <div className="flex justify-end border-t border-(--color-hairline) pt-3">
               <button
                 type="button"
-                onClick={fetchModels}
-                disabled={fetching}
-                title={t("settings.models.fetch")}
-                className="flex h-7 items-center gap-1.5 rounded-md border border-(--color-border) px-2 text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground) disabled:opacity-45"
+                onClick={() => deleteProvider(selected.id)}
+                className="flex h-8 items-center gap-1.5 rounded-md border border-(--color-tool-err)/40 px-3 text-(--color-tool-err) hover:bg-(--color-tool-err)/10"
               >
-                {fetching ? <LoaderCircle size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-                {t("settings.models.fetch")}
+                <Trash2 size={13} />
+                {t("settings.models.deleteProvider")}
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setAddingModel(true)}
-              aria-label={t("settings.models.addModel")}
-              title={t("settings.models.addModel")}
-              className="grid size-7 place-items-center rounded-md border border-(--color-border) text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground)"
-            >
-              <CirclePlus size={13} />
-            </button>
-          </div>
-          <ul className="scrollbar-thin mt-2 max-h-[280px] space-y-1.5 overflow-y-auto">
-            {selected.models.length === 0 && (
-              <li className="rounded-md px-2.5 py-2 text-(--color-faint)">{t("settings.models.emptyModels")}</li>
-            )}
-            {selected.models.map((model) => {
-              const active = settings.activeProfileId === selected.id && settings.activeModel === model.id;
-              return (
-                <li
-                  key={model.id}
-                  className="flex items-center gap-2 rounded-md border border-(--color-border) bg-(--color-surface) px-2.5 py-1.5"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onPatchSettings({ activeProfileId: selected.id, activeModel: model.id })}
-                    title={model.id}
-                    className={`min-w-0 flex-1 truncate text-left font-mono ${
-                      active ? "text-(--color-foreground-strong)" : "text-(--color-muted) hover:text-(--color-foreground)"
-                    }`}
-                  >
-                    {model.name ?? model.id}
-                  </button>
-                  {model.vision && (
-                    <span className="shrink-0 rounded bg-(--color-surface) px-1 py-0.5 leading-none text-(--color-faint)">
-                      {t("settings.models.vision")}
-                    </span>
-                  )}
-                  {model.contextWindow !== undefined && (
-                    <span className="shrink-0 rounded bg-(--color-surface) px-1 py-0.5 leading-none font-mono text-(--color-faint)">
-                      {model.contextWindow >= 1000 ? `${Math.round(model.contextWindow / 1000)}K` : model.contextWindow}
-                    </span>
-                  )}
-                  {active && <Check size={13} className="shrink-0 text-(--color-accent)" />}
-                  <button
-                    type="button"
-                    aria-label={`${t("settings.models.deleteModel")} ${model.id}`}
-                    title={t("settings.models.deleteModel")}
-                    onClick={() => {
-                      const models = selected.models.filter((item) => item.id !== model.id);
-                      mutateProfile(selected.id, { models });
-                      if (active) onPatchSettings({ activeModel: models[0]?.id ?? "" });
-                    }}
-                    className="shrink-0 rounded p-1 text-(--color-faint) hover:text-(--color-tool-err)"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-
-          <div className="mt-5 border-t border-(--color-hairline) pt-3">
-            <button
-              type="button"
-              onClick={() => deleteProvider(selected.id)}
-              className="flex h-8 items-center gap-1.5 rounded-md border border-(--color-tool-err)/40 px-3 text-(--color-tool-err) hover:bg-(--color-tool-err)/10"
-            >
-              <Trash2 size={13} />
-              {t("settings.models.deleteProvider")}
-            </button>
+            </div>
           </div>
         </div>
       ) : (
@@ -361,6 +271,17 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
       )}
       {importing && selected && (
         <ImportModelsDialog t={t} models={importing} onClose={() => setImporting(null)} onImport={importModels} />
+      )}
+      {ratesModel && selected && onSaveModelRates && (
+        <ModelRatesDialog
+          t={t}
+          model={ratesModel}
+          onClose={() => setRatesModel(null)}
+          onSave={async (prices) => {
+            await onSaveModelRates(selected.id, ratesModel.id, prices);
+            setRatesModel(null);
+          }}
+        />
       )}
     </div>
   );

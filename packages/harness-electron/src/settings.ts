@@ -439,7 +439,8 @@ function normalizeModel(raw: unknown, providerName: string): ModelInfo | null {
   const src = raw as Partial<ModelInfo>;
   if (typeof src.id !== "string" || !src.id) return null;
   const num = (v: unknown) => (typeof v === "number" && v > 0 ? v : undefined);
-  return {
+  const price = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+  const normalized: ModelInfo = {
     id: src.id,
     name: typeof src.name === "string" && src.name ? src.name : undefined,
     group: typeof src.group === "string" && src.group ? src.group : undefined,
@@ -460,6 +461,11 @@ function normalizeModel(raw: unknown, providerName: string): ModelInfo | null {
     source: src.source === "fetch" || src.source === "manual" ? src.source : "preset",
     dirty: src.dirty === true || undefined,
   };
+  for (const key of ["priceInput", "priceCachedInput", "priceOutput"] as const) {
+    const value = price(src[key]);
+    if (value !== undefined) normalized[key] = value;
+  }
+  return normalized;
 }
 
 function normalizeProfile(raw: unknown): ProviderProfile | null {

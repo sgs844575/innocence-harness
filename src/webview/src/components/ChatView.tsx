@@ -2,7 +2,7 @@
 // 中断的末条助手消息带「继续」图标钮；上滚脱离贴底时出回到底部钮；发送即回贴底。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
-import type { AttachmentPart, ChatMessage, ChatContextUsageSnapshot, ChatPermissionEvent, ChatQuestionEvent, ChatQuestionResponse, HarnessSettings, PermissionChoice, PermissionResponseOptions, PermissionResult } from "../../../shared/ipc";
+import type { AttachmentPart, ChatMessage, ChatContextUsageSnapshot, ChatPermissionEvent, ChatQuestionEvent, ChatQuestionResponse, HarnessSettings, PermissionChoice, PermissionResponseOptions, PermissionResult, SessionCostEstimate, TurnCostEstimate } from "../../../shared/ipc";
 import { MessageItem } from "./MessageItem";
 import { Composer } from "./Composer";
 import { PermissionCard } from "./PermissionCard";
@@ -10,6 +10,7 @@ import { QuestionCard } from "./QuestionCard";
 import { CapsuleRow, type CapsuleRowProps } from "./capsule/CapsuleRow";
 import { ChatDashes } from "./chat/ChatDashes";
 import { WaitingRow } from "./chat/WaitingRow";
+import { SessionCostCard } from "./chat/SessionCostCard";
 import { streamDisplayFromSettings } from "./chat/toolGrouping";
 import { activeModelVision } from "../lib/modelVision";
 import type { ToolRowModel } from "./chat/toolRows";
@@ -61,6 +62,12 @@ interface Props {
   terminalPanel?: React.ReactNode;
   /** 上下文容量快照（App 从 useChatStream 透传；输入卡常显环 + 明细弹层）。 */
   contextUsage?: ChatContextUsageSnapshot | null;
+  /** 主会话费用估算；缺省保持旧时间线，不推断缺失用量或价格。 */
+  cost?: SessionCostEstimate;
+  /** 分叉会话的空估算使用复制上下文说明；普通会话首轮不显示估算卡。 */
+  isFork?: boolean;
+  /** 编辑某一轮的单价；回传该轮原始估算，由宿主定位到精确模型配置。 */
+  onEditCost?: (turn: TurnCostEstimate) => void;
 }
 
 export function ChatView({
@@ -94,6 +101,9 @@ export function ChatView({
   onOpenFile,
   terminalPanel,
   contextUsage,
+  cost,
+  isFork = false,
+  onEditCost,
 }: Props): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
   // 贴底策略：用户上滚（scrollTop 减小）→ 暂停跟随；回到底部（距底 <48px）→ 恢复。
@@ -194,6 +204,32 @@ export function ChatView({
   };
   // 消息流显示开关（思考/todo/工具分组）。
   const streamDisplay = streamDisplayFromSettings(settings);
+  // 主会话只按 messageId 关联费用；子代理时间线不会收到这份估算。
+  const costByMessageId = new Map(cost?.turns.map((turn) => [turn.messageId, turn]) ?? []);
+  const costByMessage = new Map<string, { cost?: TurnCostEstimate; unavailableReason?: "usage" }>();
+  if (cost !== undefined && !isFork) {
+    for (const message of messages) {
+      if (message.role !== "assistant" || message.streaming === true) continue;
+      const estimated = costByMessageId.get(message.id);
+      if (estimated) {
+        costByMessage.set(message.id, { cost: estimated });
+        continue;
+      }
+      if (message.completion !== undefined) continue;
+      // 中间纯工具块不属于独立计费轮；无 completion 的旧终答才标明用量不可用。
+      const hasText = message.parts.some((part) => part.type === "text" && part.text.trim() !== "");
+      if (!hasText) continue;
+      costByMessage.set(message.id, {
+        cost: { messageId: message.id, status: "unavailable", editable: false },
+        unavailableReason: "usage",
+      });
+    }
+  }
+  const costCardRef = useRef<HTMLElement>(null);
+  const firstResponsePending = cost !== undefined && cost.totalTurns === 0 && !isFork
+    && messages.some((message) => message.role === "assistant" && message.streaming === true);
+  const showSessionCost = cost !== undefined && messages.length > 0 && !firstResponsePending
+    && (cost.totalTurns > 0 || isFork);
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
@@ -212,6 +248,7 @@ export function ChatView({
           <div data-testid="chat-timeline" className={`${columnClass} pb-8`}>
             {/* 首内容顶部留白 24px；右上浮动胶囊已退场，不再为它预留避让空间。 */}
             <div className="space-y-5 pt-6">
+              {showSessionCost && <SessionCostCard ref={costCardRef} t={t} cost={cost} isFork={isFork} onManageModels={onManageModels} />}
               {messages.map((message) => (
                 <MessageItem
                   key={message.id}
@@ -225,6 +262,9 @@ export function ChatView({
                   onContinue={() => handleSend(t("chat.continue.prompt"))}
                   code={codeAppearance}
                   stream={streamDisplay}
+                  cost={costByMessage.get(message.id)?.cost}
+                  unavailableReason={costByMessage.get(message.id)?.unavailableReason}
+                  onEditCost={onEditCost}
                   onOpenSubagent={onOpenSubagent}
                   onOpenFile={onOpenFile}
                 />
@@ -311,6 +351,8 @@ export function ChatView({
             workspaceRoot={workspaceRoot}
             onManageModels={onManageModels}
             contextUsage={contextUsage}
+            cost={showSessionCost ? cost : undefined}
+            onShowCostSummary={() => costCardRef.current?.focus()}
             visionSupported={activeModelVision(settings)}
           />
         </div>

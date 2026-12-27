@@ -1,4 +1,4 @@
-import type { HarnessSettings, ProviderProfile } from "./ipc";
+import type { HarnessSettings, ModelPrices, ProviderProfile } from "./ipc";
 
 /** Rebasable profile-level mutations. `create` is used only for a new id. */
 export interface ProviderProfileMutation {
@@ -17,6 +17,8 @@ export interface ProviderProfilesMutation {
 /** A host-rebasable settings mutation. Omitted fields preserve latest committed values. */
 export type HarnessSettingsPatch = Partial<Omit<HarnessSettings, "profiles" | "pluginToggles">> & {
   providerProfiles?: ProviderProfilesMutation;
+  /** 对最新配置中唯一的目标模型替换三项单价；省略的单价清空。 */
+  modelRates?: { profileId: string; modelId: string; prices: ModelPrices };
   /** Per-key toggle writes, merged with the latest committed toggle map. */
   pluginToggleChanges?: Record<string, boolean>;
 };
