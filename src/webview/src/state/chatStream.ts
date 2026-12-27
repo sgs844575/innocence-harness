@@ -17,8 +17,13 @@ interface PermissionDrafts {
   permissionDenialOpen: Record<string, boolean>;
 }
 
+/** 仅标记本次流中的失败，避免把追加的错误提示当成缺少用量的旧终答。 */
+export interface ChatStreamMessage extends ChatMessage {
+  streamFailed?: boolean;
+}
+
 export interface ChatStreamState extends PermissionDrafts {
-  messages: ChatMessage[];
+  messages: ChatStreamMessage[];
   streaming: boolean;
   /** 待处理请求是唯一事实来源；当前卡始终取队列首项。 */
   pendingPermissions: ChatPermissionEvent[];
@@ -92,10 +97,10 @@ function withAssistant(state: ChatStreamState, messageId: string, at: number): C
 }
 
 function patchMessage(
-  messages: ChatMessage[],
+  messages: ChatStreamMessage[],
   messageId: string,
-  patch: (message: ChatMessage) => ChatMessage,
-): ChatMessage[] {
+  patch: (message: ChatStreamMessage) => ChatStreamMessage,
+): ChatStreamMessage[] {
   return messages.map((m) => (m.id === messageId ? patch(m) : m));
 }
 
@@ -240,6 +245,7 @@ export function reduceChatStream(state: ChatStreamState, action: ChatStreamActio
         messages: patchMessage(state.messages, action.messageId, (m) => ({
           ...m,
           streaming: false,
+          streamFailed: true,
           parts: appendText(m.parts, `\n\n⚠ ${action.error}`),
         })),
       });

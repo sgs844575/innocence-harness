@@ -1,9 +1,11 @@
-import type { ChatMessage, SessionCostEstimate, TurnCostEstimate } from "../../../../shared/ipc";
+import type { SessionCostEstimate, TurnCostEstimate } from "../../../../shared/ipc";
+import type { ChatStreamMessage } from "../../state/chatStream";
 
 type Translate = (key: string) => string;
 
 /** 旧记录可能把工具说明、调用和终答合在一起，只有最后一次工具之后的正文才是终答。 */
-function hasFinalText(message: ChatMessage): boolean {
+function hasFinalText(message: ChatStreamMessage): boolean {
+  if (message.streamFailed || message.id === "msg_corrupt_notice") return false;
   for (let i = message.parts.length - 1; i >= 0; i--) {
     const part = message.parts[i]!;
     if (part.type === "toolCall" || part.type === "toolResult") return false;
@@ -13,7 +15,7 @@ function hasFinalText(message: ChatMessage): boolean {
 }
 
 /** 时间线和两处摘要共用覆盖口径。补充行只影响覆盖分母，金额和计价依据仍取自宿主。 */
-export function projectChatCost(messages: readonly ChatMessage[], cost: SessionCostEstimate | undefined, isFork: boolean) {
+export function projectChatCost(messages: readonly ChatStreamMessage[], cost: SessionCostEstimate | undefined, isFork: boolean) {
   const byMessage = new Map<string, { cost: TurnCostEstimate; unavailableReason?: "usage" }>(
     cost?.turns.map((turn) => [turn.messageId, { cost: turn }]),
   );
@@ -29,7 +31,10 @@ export function projectChatCost(messages: readonly ChatMessage[], cost: SessionC
       });
     }
     const extra = byMessage.size - known;
-    if (summary && extra) summary = { ...summary, totalTurns: summary.totalTurns + extra };
+    // 新轮已完成但费用还没刷新时，不能用旧的空估算断言整段历史均无用量。
+    if (extra && (summary || !messages.some((m) => m.role === "assistant" && m.completion))) {
+      summary = { ...cost, totalTurns: cost.totalTurns + extra };
+    }
   }
   return { byMessage, summary };
 }
@@ -61,6 +66,7 @@ export function turnCostAmount(turn: TurnCostEstimate, unavailableReason?: "usag
 export function sessionCostAmount(cost: SessionCostEstimate): string {
   if (cost.amount !== undefined) return formatCostAmount(cost.amount);
   if (cost.totalTurns === 0) return "cost.noNewCalls";
+  if (cost.turns.length === 0) return "cost.usageUnavailable";
   const unavailable = cost.turns.find((turn) => turn.status === "unavailable");
   if (unavailable) return turnCostAmount(unavailable);
   return "cost.ratesNotSet";

@@ -1,7 +1,7 @@
 import { forwardRef } from "react";
 import { ArrowUpRight } from "lucide-react";
 import type { SessionCostEstimate } from "../../../../shared/ipc";
-import { coveredTurnsText, formatCostAmount, sessionCostAmount, translateCost } from "./costPresentation";
+import { coveredTurnsText, sessionCostAmount, translateCost } from "./costPresentation";
 
 type Translate = (key: string) => string;
 
@@ -20,7 +20,7 @@ export const SessionCostCard = forwardRef<HTMLElement, {
       data-testid="chat-cost-summary"
       tabIndex={-1}
       aria-label={t("cost.session")}
-      className="min-w-0 break-words rounded-(--radius-pop) border border-(--color-border) bg-(--color-raised) p-(--space-4) text-(length:--font-size-small) text-(--color-muted) max-[600px]:p-(--space-3)"
+      className="min-w-0 break-words rounded-(--radius-pop) border border-(--color-border) bg-(--color-raised) p-(--space-4) text-(length:--font-size-small) text-(--color-muted) focus:outline-(length:--focus-ring-width) focus:outline-offset-(--focus-ring-offset) focus:outline-(--color-accent) [@media(max-width:600px)]:p-(--space-3)"
     >
       <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-(--space-3) gap-y-(--space-1)">
         <strong className="flex min-w-0 max-w-full flex-wrap items-baseline gap-(--space-2) font-(--font-weight-emphasis) text-(--color-foreground-strong)">
@@ -51,7 +51,7 @@ export function SessionCostStatus({ t, cost, onShowSummary }: {
   onShowSummary?: () => void;
 }): React.JSX.Element | null {
   if (cost.totalTurns === 0) return null;
-  const total = cost.amount === undefined ? translateCost(t, sessionCostAmount(cost)) : formatCostAmount(cost.amount);
+  const total = translateCost(t, sessionCostAmount(cost));
   const summary = `${t("cost.session")} ${total} · ${cost.pricedTurns}/${cost.totalTurns}`;
   return (
     <button
@@ -60,7 +60,7 @@ export function SessionCostStatus({ t, cost, onShowSummary }: {
       aria-label={summary}
       title={summary}
       onClick={onShowSummary}
-      className="hidden max-w-[50%] min-w-0 items-center gap-(--space-1) truncate rounded-(--radius-control-sm) px-(--space-1) text-(length:--font-size-meta) text-(--color-faint) hover:bg-(--color-hover) hover:text-(--color-foreground) max-[600px]:flex"
+      className="hidden max-w-[50%] min-w-0 items-center gap-(--space-1) truncate rounded-(--radius-control-sm) px-(--space-1) text-(length:--font-size-meta) text-(--color-faint) hover:bg-(--color-hover) hover:text-(--color-foreground) [@media(max-width:600px)]:flex"
     >
       <span className="truncate">{t("cost.session")}</span>
       <span data-testid="chat-cost-status-amount" className="max-w-[55%] shrink-0 truncate font-mono tabular-nums" title={total}>{total}</span>

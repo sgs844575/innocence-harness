@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, HarnessSettings, TurnCostEstimate } from "../../../shared/ipc";
 import { ChatView } from "./ChatView";
-import { modelCostZh } from "../lib/modelCostI18n";
+import { modelCostEn, modelCostZh } from "../lib/modelCostI18n";
 
 function turn(messageId: string, overrides: Partial<TurnCostEstimate> = {}): TurnCostEstimate {
   return { messageId, status: "priced", amount: 0.00225, ...overrides };
@@ -135,6 +135,7 @@ describe("ChatView G-03a conversation cost", () => {
     expect(screen.queryByTestId("turn-cost-legacy-a1")).toBeNull();
     expect(view.container).not.toHaveTextContent(modelCostZh["cost.turn"]);
     expect(screen.queryByTestId("chat-cost-summary")).toBeNull();
+    expect(screen.queryByTestId("chat-cost-status")).toBeNull();
   });
 
   it("中间纯工具助手块不显示本轮费用", () => {
@@ -148,16 +149,50 @@ describe("ChatView G-03a conversation cost", () => {
     renderChat({ turns: [], pricedTurns: 0, totalTurns: 0 }, [toolOnly, assistant("final-a1", { completion: undefined })]);
     expect(screen.queryByTestId("turn-cost-tools-a1")).toBeNull();
     expect(screen.getByTestId("turn-cost-final-a1")).toHaveTextContent(modelCostZh["cost.usageUnavailable"]);
+    expect(screen.getByTestId("chat-cost-coverage")).toHaveTextContent("已计价 0/1 轮");
   });
 
-  it("普通会话已完成但无 completion 的旧助手消息显示用量不可用", () => {
+  it.each([
+    { labels: modelCostZh, coverage: "已计价 0/3 轮" },
+    { labels: modelCostEn, coverage: "0/3 turns priced" },
+  ])("普通会话只有无完成记录的终答时，卡片显示 $coverage，窄窗可跳回卡片", ({ labels, coverage }) => {
+    const messages = ["a1", "a2", "a3"].map((id) => assistant(id, { completion: undefined }));
+    const view = renderChat({ turns: [], pricedTurns: 0, totalTurns: 0 }, messages, {
+      t: (key) => labels[key as keyof typeof labels] ?? key,
+      onManageModels: vi.fn(),
+      onEditCost: vi.fn(),
+    });
+    const unavailable = labels["cost.usageUnavailable"];
+    for (const { id } of messages) {
+      expect(screen.getByTestId(`turn-cost-${id}`)).toHaveTextContent(`${labels["cost.turn"]} ${unavailable}`);
+    }
+    const card = screen.getByTestId("chat-cost-summary");
+    expect(card).toHaveAccessibleName(labels["cost.session"]);
+    expect(card).toHaveTextContent(labels["cost.sessionHint"]);
+    expect(screen.getByTestId("chat-cost-total").textContent).toBe(unavailable);
+    expect(screen.getByTestId("chat-cost-coverage")).toHaveTextContent(coverage);
+    expect(within(card).getByRole("button", { name: labels["cost.manageModels"] })).toBeVisible();
+    expect(view.container).not.toHaveTextContent(labels["cost.editRates"]);
+    expect(view.container).not.toHaveTextContent(labels["cost.ratesNotSet"]);
+    expect(view.container).not.toHaveTextContent(labels["cost.noNewCalls"]);
+    expect(view.container).not.toHaveTextContent(labels["cost.forkHint"]);
+    const status = screen.getByTestId("chat-cost-status");
+    const label = `${labels["cost.session"]} ${unavailable} · 0/3`;
+    expect(status).toHaveAccessibleName(label);
+    expect(status).toHaveAttribute("title", label);
+    expect(screen.getByTestId("chat-cost-status-amount").textContent).toBe(unavailable);
+    expect(screen.getByTestId("chat-cost-status-coverage")).toHaveTextContent("0/3");
+    fireEvent.click(status);
+    expect(card).toHaveFocus();
+  });
+
+  it("有零价调用和缺用量旧轮时保留实际零合计", () => {
     renderChat(
-      { turns: [], pricedTurns: 0, totalTurns: 0 },
-      [assistant("legacy-a1", { completion: undefined })],
+      { turns: [turn("free", { amount: 0 })], pricedTurns: 1, totalTurns: 1, amount: 0 },
+      [assistant("legacy", { completion: undefined }), assistant("free")],
     );
-    expect(screen.getByTestId("turn-cost-legacy-a1")).toHaveTextContent(modelCostZh["cost.usageUnavailable"]);
-    expect(screen.queryByTestId("chat-cost-summary")).toBeNull();
-    expect(screen.queryByTestId("chat-cost-status")).toBeNull();
+    expect(screen.getByTestId("chat-cost-total").textContent).toBe("0");
+    expect(screen.getByTestId("chat-cost-status")).toHaveAccessibleName("会话估算 0 · 1/2");
   });
 
   it("普通会话混合新旧终答时，卡片和窄窗都计入缺用量的旧轮，只合计已计价金额", () => {
@@ -231,13 +266,13 @@ describe("ChatView G-03a conversation cost", () => {
   });
 
   it("会话卡在 ≤600px 收紧留白，并在紧凑状态中保留费用与覆盖比例", () => {
-    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 480 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 600 });
     renderChat({ turns: [turn("a1"), turn("a2", { status: "unpriced", providerId: "provider-a", modelId: "model-a", amount: undefined })], pricedTurns: 1, totalTurns: 2, amount: 0.00225 }, [assistant("a1")]);
     const card = screen.getByTestId("chat-cost-summary");
-    expect(card.className).toContain("max-[600px]:p-(--space-3)");
+    expect(card).toHaveClass("[@media(max-width:600px)]:p-(--space-3)");
     const status = screen.getByTestId("chat-cost-status");
     expect(status.parentElement).toBe(screen.getByTestId("composer-status-row"));
-    expect(status.className).toContain("max-[600px]:flex");
+    expect(status).toHaveClass("[@media(max-width:600px)]:flex");
     expect(status).toHaveTextContent("0.00225");
     expect(status).toHaveTextContent("1/2");
     expect(screen.getAllByTestId("chat-cost-summary")).toHaveLength(1);
@@ -248,7 +283,7 @@ describe("ChatView G-03a conversation cost", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 601 });
     renderChat({ turns: [turn("a1")], pricedTurns: 1, totalTurns: 1, amount: 0.00225 });
     expect(screen.getByTestId("chat-cost-summary")).toBeTruthy();
-    expect(screen.getByTestId("chat-cost-status").className).toContain("hidden");
+    expect(screen.getByTestId("chat-cost-status")).toHaveClass("hidden");
     expect(screen.getAllByTestId("chat-cost-summary")).toHaveLength(1);
   });
 
