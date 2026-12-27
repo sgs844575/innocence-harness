@@ -1,5 +1,8 @@
 // 设置态侧栏（替换会话侧栏，同一灰色列）：返回工作区 + 分区导航
 // 基础设置与帮助分组 + 底部用户行（与主侧栏同式）。
+import { useEffect } from "react";
+import { PluginBoundary } from "./PluginBoundary";
+import { usePluginClients } from "../state/pluginClients";
 import { Anchor, ArrowLeft, Bot, Box, Brain, Globe, Info, Monitor, Palette, Plug, Puzzle, ShieldCheck, SlidersHorizontal, SquareSlash } from "lucide-react";
 import logoUrl from "../../../../logo.svg";
 import type { SettingsSection } from "./SettingsView";
@@ -27,6 +30,14 @@ const GROUPS = [
 ];
 
 export function SettingsSidebar({ t, section, onSelect, onBack }: Props): React.JSX.Element {
+  const { settings } = usePluginClients();
+  const extensions = settings.map((slot) => ({
+    id: ("plugin:" + slot.key) as SettingsSection, key: slot.labelKey, icon: slot.icon ?? Puzzle,
+  }));
+  useEffect(() => {
+    if (section.startsWith("plugin:") && !settings.some((entry) => "plugin:" + entry.key === section)) onSelect("general");
+  }, [section, settings, onSelect]);
+  const groups = extensions.length ? [...GROUPS, { key: "settings.group.extensions", sections: extensions }] : GROUPS;
   return (
     <aside data-testid="settings-sidebar" className="flex h-full w-full flex-col overflow-hidden">
       <nav className="scrollbar-thin flex min-h-0 flex-col gap-px overflow-y-auto px-2 pt-3.5">
@@ -38,7 +49,7 @@ export function SettingsSidebar({ t, section, onSelect, onBack }: Props): React.
           <ArrowLeft size={16} />
           {t("settings.back")}
         </button>
-        {GROUPS.map((group) => (
+        {groups.map((group) => (
           <section key={group.key} aria-label={t(group.key)} className="mb-5 flex flex-col gap-1">
             <h2 className="mb-1 px-2.5 text-[12px] text-(--color-faint)">{t(group.key)}</h2>
             {group.sections.map(({ id, key, icon: Icon }) => (
@@ -53,8 +64,10 @@ export function SettingsSidebar({ t, section, onSelect, onBack }: Props): React.
                     : "text-(--color-foreground) hover:bg-(--color-hover)"
                 }`}
               >
-                <Icon size={16} strokeWidth={1.4} className="text-(--color-muted)" aria-hidden />
-                {t(key)}
+                <PluginBoundary fallback={<Puzzle size={16} aria-hidden />}>
+                  <Icon size={16} strokeWidth={1.4} className="shrink-0 text-(--color-muted)" aria-hidden />
+                </PluginBoundary>
+                <span className="truncate">{t(key)}</span>
               </button>
             ))}
           </section>

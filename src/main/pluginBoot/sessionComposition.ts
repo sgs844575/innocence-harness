@@ -1100,6 +1100,11 @@ export function createSessionComposition(
       const manifestIds = new Set(
         (await readManifest(boot.builtinRoot)).map((descriptor) => descriptor.id),
       );
+      // 只有界面入口的用户插件仍参与清单和开关解析，无需在会话中装载。
+      const clientOnly = new Set(scanned.descriptors
+        .filter((descriptor) => descriptor.format === "client" && !manifestIds.has(descriptor.id))
+        .map((descriptor) => descriptor.id));
+      const sessionEntries = resolved.entries.filter((entry) => !clientOnly.has(entry.id));
       const ecosystemDirs = new Map<string, string>(
         scanned.descriptors
           .filter((descriptor) => descriptor.format === "bundle" && !manifestIds.has(descriptor.id))
@@ -1112,12 +1117,12 @@ export function createSessionComposition(
       const mcpAuthorizeServer = sessionIdentity && options.createMcpAuthorizer
         ? options.createMcpAuthorizer(sessionIdentity)
         : undefined;
-      const bundleAgents = await collectBundleAgents(resolved.entries.flatMap((entry) => {
+      const bundleAgents = await collectBundleAgents(sessionEntries.flatMap((entry) => {
         const dir = ecosystemDirs.get(entry.id);
         return dir && !entry.disabled ? [{ id: entry.id, dir }] : [];
       }), (level, channel, detail) => options.log(level, channel, detail));
       const isComputerEnabled = computerAccessFor(settings, options.isComputerEnabled);
-      for (const resolvedEntry of resolved.entries) {
+      for (const resolvedEntry of sessionEntries) {
         const entry = configureComputerEntry(resolvedEntry, isComputerEnabled);
         // A user's memory opt-out also wins over a project's enabled default.
         if (entry.id === "memory" && (settings?.pluginToggles?.memory === false || userToggles?.memory === false)) continue;
@@ -1183,7 +1188,7 @@ export function createSessionComposition(
       // 共享片段；事实为空的会话渲染为空串，装配器自动丢弃。
       plugins.push(capabilityNotesPlugin(
         await collectCapabilityNotes({
-          entries: resolved.entries,
+          entries: sessionEntries,
           ecosystemDirs,
           config,
           workspaceRoot,

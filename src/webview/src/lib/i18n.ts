@@ -318,6 +318,8 @@ export const zhCN: Dict = {
   "settings.memory.preview": "预览",
   "settings.memory.previewDesc": "记忆文件预览。可在外部编辑器中修改，保存后刷新文件列表。",
   "settings.group.help": "帮助",
+  "settings.group.extensions": "扩展",
+  "plugin.view.failed": "无法显示扩展内容。",
   "settings.section.browser": "浏览器控制",
   "settings.section.computer": "电脑控制",
   "settings.computer.enabled": "启用电脑控制",
@@ -926,6 +928,8 @@ export const enUS: Dict = {
   "settings.memory.preview": "Preview",
   "settings.memory.previewDesc": "Memory file preview. Edit in an external editor, then refresh the file list after saving.",
   "settings.group.help": "Help",
+  "settings.group.extensions": "Extensions",
+  "plugin.view.failed": "Could not display extension content.",
   "settings.section.browser": "Browser control",
   "settings.section.computer": "Computer control",
   "settings.computer.enabled": "Enable computer control",
@@ -1231,12 +1235,12 @@ export const enUS: Dict = {
 
 export function createT(lang: string): (key: string) => string {
   const dict = lang.toLowerCase().startsWith("zh") ? zhCN : enUS;
-  return (key) => dict[key] ?? enUS[key] ?? key;
+  return (key) => Object.hasOwn(dict, key) ? dict[key] : Object.hasOwn(enUS, key) ? enUS[key] : key;
 }
 
 /** 键是否存在于字典（两字典键集由 i18n.test.ts 钉住一致，查 zhCN 即可）。
  *  用于动态 id 的 i18n 查找（如 agentMode.<id>）：无键时调用方回落原文，
  *  避免 createT 把键名本身当文案显示。 */
 export function dictHas(key: string): boolean {
-  return key in zhCN;
+  return Object.hasOwn(zhCN, key);
 }

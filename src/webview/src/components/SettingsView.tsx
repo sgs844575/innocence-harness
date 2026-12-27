@@ -3,6 +3,8 @@ import type { McpSettingsApi } from "../../../shared/mcpSettingsIpc";
 // 设置页内容区（导航在左侧设置侧栏 SettingsSidebar）：卡片行样式（标题 +
 // 描述 + 右侧控件，行原语在 settings/rows）。常规（GeneralPanel）、外观（界面主题）、
 // 模型服务（ModelsPanel 供应商管理）、关于（版本/平台）。主体宽度随窗口变化。
+import { PluginContent } from "./PluginBoundary";
+import { usePluginClients } from "../state/pluginClients";
 import { useEffect, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import type { AppInfo, HarnessSettings, ModelConnectionResult, ModelInfo, ModelPrices, ProviderProfile, ThemeMode } from "../../../shared/ipc";
@@ -34,7 +36,7 @@ import {
 import { SkillsPanel, type SkillsApi } from "./settings/SkillsPanel";
 import { CommandsPanel, type CommandsApi } from "./settings/CommandsPanel";
 import { HooksPanel, type HooksApi } from "./settings/HooksPanel";
-export type SettingsSection = "skills" | "commands" | "hooks" | "mcp" | "general" | "appearance" | "models" | "browser" | "computer" | "permissions" | "memory" | "subagents" | "plugins" | "about";
+export type SettingsSection = "skills" | "commands" | "hooks" | "mcp" | "general" | "appearance" | "models" | "browser" | "computer" | "permissions" | "memory" | "subagents" | "plugins" | "about" | `plugin:${string}`;
 
 const THEME_MODES: { id: ThemeMode; labelKey: string }[] = [
   { id: "system", labelKey: "settings.appearance.theme.system" },
@@ -174,8 +176,15 @@ function CodePreviewCard({
 }
 
 export function SettingsView({ t, settings, appInfo, section, onPatchSettings, onPatchPermissionSettings, onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi, hooksApi, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace, sessionId = "", permissionWorkspace = "", onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onMatchModel, onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme }: Props): React.JSX.Element {
+  const extension = usePluginClients().settings.find((slot) => section === "plugin:" + slot.key);
   return (
     <div className="scrollbar-thin h-full overflow-y-auto p-6">
+      {extension && (
+        <div className="mx-auto w-full max-w-[1000px]">
+          <h1 className={pageTitle}>{t(extension.labelKey)}</h1>
+          <PluginContent key={extension.key} t={t} render={extension.render} />
+        </div>
+      )}
       {section === "skills" && <SkillsPanel t={t} api={skillsApi} onCreate={onCreateSkill} />}
       {section === "commands" && <CommandsPanel t={t} api={commandsApi} />}
       {section === "hooks" && <HooksPanel t={t} api={hooksApi} />}

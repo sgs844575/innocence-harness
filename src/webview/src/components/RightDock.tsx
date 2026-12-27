@@ -12,6 +12,7 @@ import {
 } from "../state/dockTabs";
 import { isRunning, SubagentsList } from "./dock/SubagentsView";
 import { RunConversation } from "./dock/RunConversation";
+import { DockHome } from "./dock/DockHome";
 import { TodoPanel } from "./dock/TodoPanel";
 import { DiffBlock } from "./chat/ToolRow";
 import { FileCodeView } from "./chat/FileCodeView";
@@ -70,37 +71,6 @@ function DockTabIcon({ tab }: { tab: DockTabInstance }): React.JSX.Element {
   if (tab.kind === "browser" && tab.favicon) return <img src={tab.favicon} alt="" className="size-3.5 shrink-0 rounded-sm" />;
   const Icon = dockTabIcon(tab);
   return <Icon size={14} strokeWidth={1.5} className="shrink-0 text-(--color-muted)" aria-hidden />;
-}
-
-function DockHome({ t, onNewTab }: { t: (key: string) => string; onNewTab: (kind: DockTabKind) => void }): React.JSX.Element {
-  const tiles = [
-    { kind: "aux" as const, icon: MessagesSquare, label: t("dock.tile.chat") },
-    { kind: "subagents" as const, icon: Bot, label: t("dock.subagents") },
-    { kind: "review" as const, icon: FileSearch, label: t("dock.tile.review") },
-    { kind: "terminal" as const, icon: SquareTerminal, label: t("dock.tile.terminal") },
-    { kind: "browser" as const, icon: Globe, label: t("dock.tile.browser") },
-  ];
-  return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-6 px-6">
-      <div className="text-center">
-        <div className="text-[15px] font-semibold text-(--color-foreground-strong)">{t("dock.home.title")}</div>
-        <div className="mt-1 text-[13px] text-(--color-faint)">{t("dock.home.subtitle")}</div>
-      </div>
-      <div className="grid w-full grid-cols-2 gap-2.5">
-        {tiles.map(({ kind, icon: Icon, label }) => (
-          <button
-            key={kind}
-            type="button"
-            onClick={() => onNewTab(kind)}
-            className="flex flex-col items-center gap-2 rounded-(--radius-pop) border border-(--color-border) bg-(--color-raised) px-3 py-4 text-[13px] text-(--color-foreground) transition-colors hover:border-(--color-border-hover) hover:bg-(--color-hover)"
-          >
-            <Icon size={18} strokeWidth={1.4} className="text-(--color-muted)" aria-hidden />
-            {label}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
 }
 
 function PrimaryTabStrip({
@@ -245,6 +215,7 @@ export function RightDock({
   todos = [], onCloseDock, onShowHome, renderAuxTab, renderReviewTab, renderTerminalTab, renderBrowserTab,
   onResizeStart, code, grouping,
 }: Props): React.JSX.Element {
+  const [homeKey, resetHome] = useState(0);
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
   const activePrimary = activeTab && PRIMARY_DOCK_TABS.includes(activeTab.kind as PrimaryDockTab) ? activeTab.kind as PrimaryDockTab : null;
   const selected = runs.find((run) => run.childId === selectedChildId) ?? null;
@@ -272,9 +243,9 @@ export function RightDock({
           <div className="mx-auto h-full w-px transition-colors group-hover:bg-(--color-accent)" />
         </div>
       )}
-      <PrimaryTabStrip t={t} active={activePrimary} badges={resolvedBadges} onActivate={activatePrimary} onNewTab={onNewTab} onCloseDock={onCloseDock} onShowHome={onShowHome} />
+      <PrimaryTabStrip t={t} active={activePrimary} badges={resolvedBadges} onActivate={activatePrimary} onNewTab={onNewTab} onCloseDock={onCloseDock} onShowHome={onShowHome && (() => { resetHome((key) => key + 1); onShowHome(); })} />
       <InstanceRow t={t} tabs={tabs} activeTabId={activeTabId} onActivateTab={onActivateTab} onCloseTab={onCloseTab} />
-      {activeTab === null && <DockHome t={t} onNewTab={onNewTab} />}
+      {activeTab === null && <DockHome key={homeKey} t={t} onNewTab={onNewTab} />}
       {activeTab?.kind === "review" && panel("review", renderReviewTab())}
       {activeTab?.kind === "todo" && panel("todo", <TodoPanel t={t} todos={todos} />)}
       {activeTab?.kind === "subagents" && panel("subagents", selected ? (

@@ -7,6 +7,7 @@
 // 行整行点击展开。
 // 展开区：diff 红绿行块（max-h-60 限高自滚动，防长写入撑爆时间线）/ 终端卡 /
 // todo 清单 / 结果块；失败行在 diff 之上先出具体错误块；运行中无内容时给脉冲占位，完成但无输出时给「无输出」。
+import { usePluginClients } from "../../state/pluginClients";
 import { useState } from "react";
 import {
   Bot,
@@ -164,6 +165,7 @@ export function ToolRow({
   onOpenFile?: (row: ToolRowModel) => void;
 }): React.JSX.Element {
   const [open, setOpen] = useState(false);
+  const card = usePluginClients().toolCardFor(row.toolName);
   const Icon = rowIcon(row);
   const isTaskRow = row.verbKey === "tool.verb.task";
   // Task 行（子代理）不做下拉展开：整行跳转 dock（有关联键直达该次运行，无键落列表）。
@@ -212,7 +214,7 @@ export function ToolRow({
               row.running ? "animated-gradient-text" : "text-(--color-faint)"
             }`}
           >
-            {t(row.verbKey)}
+            {card?.title || t(row.verbKey)}
           </span>
           {!fileLink && titleCluster}
           {!fileLink && countsRow}

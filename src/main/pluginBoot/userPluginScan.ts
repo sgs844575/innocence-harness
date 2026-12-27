@@ -4,7 +4,7 @@
 // （.claude-plugin/plugin.json，仅描述符探测——装载由宿主生态适配器在
 // 组装时包裹，native 装载器不解析该布局）；更多外部格式沿
 // UserPluginFormatProbe 这条缝接入。
-import { readdir, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PluginDescriptor } from "../plugin-toggles-local";
 import { bundleManifest } from "@innocenceharness/harness-plugin-catalog";
@@ -50,8 +50,14 @@ export const nativeProbe: UserPluginFormatProbe = {
   async describe(id, dir, readJson) {
     const pkg = await readJson(path.join(dir, "package.json"));
     if (!isRecord(pkg)) return undefined;
+    const manifest = await readJson(path.join(dir, "manifest.json"));
+    const client = isRecord(manifest) && manifest.id === id && manifest.client === true
+      && await lstat(path.join(dir, "dist")).then((entry) => entry.isDirectory(), () => false)
+      && await lstat(path.join(dir, "dist", "client.js")).then((entry) => entry.isFile(), () => false);
+    const clientOnly = client && !await lstat(path.join(dir, "dist", "index.js")).then((entry) => entry.isFile(), () => false);
     const meta = isRecord(pkg.innocenceharness) && isRecord(pkg.innocenceharness.agentMode) ? pkg.innocenceharness.agentMode : undefined;
     const title = meta && typeof meta.title === "string" && meta.title ? meta.title
+      : client && typeof manifest.title === "string" && manifest.title.trim() ? manifest.title
       : typeof pkg.description === "string" && pkg.description ? pkg.description
       : id;
     const metaDescription = meta && typeof meta.description === "string" && meta.description ? meta.description : undefined;
@@ -60,6 +66,8 @@ export const nativeProbe: UserPluginFormatProbe = {
       dependencies: [],
       toggleable: true,
       title,
+      ...(client ? { client: true } : {}),
+      ...(clientOnly ? { format: "client" as const } : {}),
       ...(meta ? { kind: "agent-mode" as const } : {}),
       ...(metaDescription ? { description: metaDescription } : {}),
     };

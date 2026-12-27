@@ -6,9 +6,11 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { afterEach, describe, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { _electron as desktopDriver } from "playwright-core";
-import { selectExternalUiRuntime } from "./externalUiRuntime";
+import { createMarketStore } from "../packages/harness-plugin-catalog/src/marketStore";
+import { defaultPluginMarkets } from "../src/main/defaultPluginMarkets";
+import { selectExternalUiRuntime, type ExternalUiRuntime } from "./externalUiRuntime";
 
 type DesktopApp = Awaited<ReturnType<typeof desktopDriver.launch>>;
 type DesktopWindow = Awaited<ReturnType<DesktopApp["firstWindow"]>>;
@@ -26,9 +28,10 @@ const packagedRuntimeDir = requestedPackagedRuntimeDir
   : path.join(repoRoot, "out", "InnocenceHarness-win32-x64");
 const apps: DesktopApp[] = [];
 const tempRoots: string[] = [];
+const runtimeDisabled = process.env.INNOCENCEHARNESS_TEST_EXTERNAL_UI_DISABLE_RUNTIME === "1";
 
 function desktopRuntimeExecutable(): string | undefined {
-  if (process.env.INNOCENCEHARNESS_TEST_EXTERNAL_UI_DISABLE_RUNTIME === "1") return undefined;
+  if (runtimeDisabled) return undefined;
   try {
     const packageDir = path.dirname(require.resolve("electron/package.json"));
     const executable = path.join(packageDir, "dist", process.platform === "win32" ? "electron.exe" : "electron");
@@ -38,10 +41,25 @@ function desktopRuntimeExecutable(): string | undefined {
   }
 }
 
+const developmentExecutable = desktopRuntimeExecutable();
+const executableName = process.platform === "win32" ? "InnocenceHarness.exe" : "InnocenceHarness";
+
+function currentDevelopmentEntry(): string | undefined {
+  if (!developmentExecutable || requestedPackagedRuntimeDir) return undefined;
+  const main = statSync(mainEntry, { throwIfNoEntry: false });
+  if (!main?.isFile()) return undefined;
+  // 打包时可执行文件可能保留旧时间戳，以实际应用归档判断哪个构建更新。
+  if (existsSync(path.join(packagedRuntimeDir, executableName))) {
+    const archive = statSync(path.join(packagedRuntimeDir, "resources", "app.asar"), { throwIfNoEntry: false });
+    if (archive?.isFile() && archive.mtimeMs >= main.mtimeMs) return undefined;
+  }
+  return developmentExecutable;
+}
+
 const runtimeSelection = selectExternalUiRuntime({
   defaultPackageDirectory: packagedRuntimeDir,
-  developmentEntry: desktopRuntimeExecutable(),
-  executableName: process.platform === "win32" ? "InnocenceHarness.exe" : "InnocenceHarness",
+  developmentEntry: currentDevelopmentEntry(),
+  executableName,
   isExecutable: (entry) => {
     try {
       const details = statSync(entry);
@@ -51,7 +69,7 @@ const runtimeSelection = selectExternalUiRuntime({
     }
   },
   requestedPackageDirectory: requestedPackagedRuntimeDir ? packagedRuntimeDir : undefined,
-  runtimeDisabled: process.env.INNOCENCEHARNESS_TEST_EXTERNAL_UI_DISABLE_RUNTIME === "1",
+  runtimeDisabled,
 });
 const runtime = runtimeSelection.status === "available" ? runtimeSelection.runtime : undefined;
 const runtimeReason = runtimeSelection.status === "unavailable" ? runtimeSelection.reason : undefined;
@@ -71,28 +89,17 @@ async function runFixtureBuild(userRoot: string): Promise<void> {
   await execFileAsync(process.execPath, [path.join(fixtureDir, "build.mjs"), userRoot], { cwd: repoRoot });
 }
 
-async function prepareRoots(userRoot: string, builtinRoot: string): Promise<void> {
+async function prepareRoots(userRoot: string, builtinRoot: string, userData: string): Promise<void> {
   await fs.cp(stagedPluginRoot, builtinRoot, { recursive: true });
-  const manifestPath = path.join(builtinRoot, "manifest.json");
-  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8")) as { plugins: Array<Record<string, unknown>> };
-  manifest.plugins.push({ id: "external-ui-fixture", dependencies: [], title: "External UI fixture", client: true, toggleable: true });
-  await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   await runFixtureBuild(userRoot);
+
+  // 在临时配置中移除默认市场，避免打开插件设置时远程同步阻塞本地开关。
+  const markets = createMarketStore(() => path.join(userData, "plugin-catalog", "marketplaces.json"), defaultPluginMarkets);
+  await markets.read();
+  await markets.write([]);
 }
 
-interface DesktopSession {
-  app: DesktopApp;
-  window: DesktopWindow;
-}
-
-/** Launches the real desktop runtime and returns the app plus its first
- *  window. Launch plumbing (process spawn, DevTools transport, evaluation)
- *  is owned by the desktop driver library, not by this suite. */
-async function launchApp(userRoot: string, builtinRoot: string, userData: string): Promise<DesktopSession> {
-  if (runtime === undefined) throw new Error(runtimeReason);
-  if (!runtime.packaged && !existsSync(mainEntry)) {
-    throw new Error(`main build missing: ${mainEntry}; run the renderer/main build before acceptance`);
-  }
+async function launchApp(runtime: ExternalUiRuntime, userRoot: string, builtinRoot: string, userData: string): Promise<DesktopWindow> {
   const args = [
     `--user-data-dir=${userData}`,
     ...(runtime.packaged ? ["--innocence-controlled-test"] : [mainEntry]),
@@ -106,6 +113,8 @@ async function launchApp(userRoot: string, builtinRoot: string, userData: string
     cwd: repoRoot,
     env: {
       ...process.env,
+      HOME: userData,
+      USERPROFILE: userData,
       INNOCENCEHARNESS_TEST_USER_PLUGIN_ROOT: userRoot,
       INNOCENCEHARNESS_TEST_BUILTIN_PLUGIN_ROOT: builtinRoot,
       INNOCENCEHARNESS_TEST_USER_DATA: userData,
@@ -114,49 +123,35 @@ async function launchApp(userRoot: string, builtinRoot: string, userData: string
     } as Record<string, string>,
   });
   apps.push(app);
-  const window = await app.firstWindow();
-  return { app, window };
+  const page = await app.firstWindow();
+  page.setDefaultTimeout(20_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  return page;
 }
 
-/** Waits until the page body contains text; on timeout the current body is
- *  attached to the error for diagnostics. */
-async function waitForText(session: DesktopSession, text: string, timeoutMs = 20_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const body = await session.window.locator("body").innerText({ timeout: 5_000 }).catch(() => "");
-    if (body.includes(text)) return;
-    if (Date.now() >= deadline) {
-      throw new Error(`timed out waiting for text ${JSON.stringify(text)}; body:\n${body}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 150));
-  }
+async function enterConversation(page: DesktopWindow): Promise<void> {
+  const onboarding = page.getByRole("dialog", { name: /^(快速开始|Quick start)$/ });
+  await onboarding.getByText(/^(跳过|Skip)$/).click();
+  await onboarding.waitFor({ state: "detached" });
+
+  // 只有会话页提供侧面板入口。通过真实桥接创建空会话，避免发起模型请求。
+  const title = "Workspace session";
+  await page.evaluate((title) => window.innocencecode.createSession({ title }), title);
+  await page.getByTestId("full-sidebar").getByText(title, { exact: true }).click();
 }
 
-async function waitForAbsent(session: DesktopSession, text: string, timeoutMs = 20_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const body = await session.window.locator("body").innerText({ timeout: 5_000 }).catch(() => "");
-    if (!body.includes(text)) return;
-    if (Date.now() >= deadline) {
-      throw new Error(`timed out waiting for text to disappear ${JSON.stringify(text)}; body:\n${body}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 150));
-  }
+async function openDockHome(page: DesktopWindow): Promise<void> {
+  const name = /^(侧面板|Side panel)$/;
+  await page.getByRole("button", { name, pressed: false }).click();
+  await page.getByRole("button", { name, pressed: true }).waitFor();
+  await page.getByText(/^(打开标签页|Open a tab)$/).waitFor();
 }
 
-/** Clicks/activates the first control whose accessible name matches the
- *  pattern. Workbench tabs declare role="tab", settings toggles role="switch";
- *  everything else is a plain button. */
-async function clickButton(session: DesktopSession, matcher: string): Promise<void> {
-  const name = new RegExp(matcher, "i");
-  for (const role of ["tab", "button", "switch"] as const) {
-    const control = session.window.getByRole(role, { name }).first();
-    if ((await control.count()) > 0) {
-      await control.click({ timeout: 10_000 });
-      return;
-    }
-  }
-  throw new Error(`no control matches ${matcher}`);
+async function fixtureState(page: DesktopWindow) {
+  return page.evaluate(async () => {
+    const inventory = await window.innocencecode.getPluginInventory();
+    return inventory.find((entry) => entry.id === "external-ui-fixture")?.state;
+  });
 }
 
 afterEach(async () => {
@@ -169,9 +164,11 @@ afterEach(async () => {
 });
 
 const graphicsAvailable = hasGraphics();
+// 已安装开发运行时或显式指定了包时，缺失构建产物应使验收失败。
+const buildRequired = !runtimeDisabled && Boolean(developmentExecutable || requestedPackagedRuntimeDir);
 const acceptanceSkipReason = !graphicsAvailable
   ? "graphical environment unavailable (set DISPLAY/WAYLAND_DISPLAY for real desktop acceptance)"
-  : runtimeReason;
+  : buildRequired ? undefined : runtimeReason;
 const acceptanceIt = acceptanceSkipReason === undefined ? it : it.skip;
 if (acceptanceSkipReason !== undefined) {
   console.warn(`[external-ui] SKIP: ${acceptanceSkipReason}`);
@@ -179,33 +176,52 @@ if (acceptanceSkipReason !== undefined) {
 
 describe("external UI plugin real Electron acceptance", () => {
   acceptanceIt("loads panel/settings through innocenceharness-plugin and revokes both after disabling the fixture", async () => {
+    if (runtime === undefined) throw new Error(runtimeReason);
     if (!existsSync(stagedPluginRoot)) throw new Error(`staging plugin root missing: ${stagedPluginRoot}`);
     const userRoot = await tempDir("ic-external-ui-user-");
     const builtinRoot = await tempDir("ic-external-ui-builtin-");
     const userData = await tempDir("ic-external-ui-data-");
-    await prepareRoots(userRoot, builtinRoot);
-    const session = await launchApp(userRoot, builtinRoot, userData);
+    await prepareRoots(userRoot, builtinRoot, userData);
+    const page = await launchApp(runtime, userRoot, builtinRoot, userData);
+    await enterConversation(page);
+    expect(await fixtureState(page)).toBe("active");
 
-    await waitForText(session, "InnocenceHarness");
-    await clickButton(session, "auxiliary panel|辅助面板");
-    await waitForText(session, "fixture-panel");
-    await clickButton(session, "^fixture-panel$");
-    await waitForText(session, "Fixture panel content");
+    const panelLabel = /^fixture[.-]panel$/;
+    const panel = page.getByRole("button", { name: panelLabel });
+    const panelContent = page.getByText("Fixture panel content", { exact: true });
+    const settings = page.getByTestId("full-sidebar").getByRole("button", { name: /^(设置|Settings)$/ });
+    const sidebar = page.getByTestId("settings-sidebar");
+    const section = sidebar.getByRole("button", { name: "fixture.settings", exact: true });
+    const sectionContent = page.getByText("Fixture settings content", { exact: true });
+    const plugins = sidebar.getByRole("button", { name: /^(插件|Plugins)$/ });
 
-    await clickButton(session, "^settings$|设置");
-    await waitForText(session, "fixture.settings");
-    await clickButton(session, "^fixture\\.settings$");
-    await waitForText(session, "Fixture settings content");
+    await openDockHome(page);
+    await panel.click();
+    await panelContent.waitFor();
 
-    await clickButton(session, "^plugins$|插件");
-    await waitForText(session, "External UI fixture");
-    await clickButton(session, "External UI fixture");
-    await waitForAbsent(session, "Fixture settings content");
-    await waitForAbsent(session, "fixture.settings");
+    await settings.click();
+    await section.click();
+    await sectionContent.waitFor();
 
-    await clickButton(session, "back to chat|返回会话");
-    await clickButton(session, "auxiliary panel|辅助面板");
-    await waitForAbsent(session, "fixture-panel");
-    await waitForAbsent(session, "Fixture panel content");
+    await plugins.click();
+    const pluginSettings = page.getByTestId("plugin-settings");
+    const name = /^(启用|Enable) External UI fixture$/;
+    await pluginSettings.getByRole("switch", { name, checked: true }).click();
+    await pluginSettings.getByRole("switch", { name, checked: false }).waitFor();
+    expect(await fixtureState(page)).toBe("disabled-by-config");
+    await section.waitFor({ state: "detached" });
+
+    // 重新打开两处入口，防止只因切换视图而误判卸载成功。
+    await sidebar.getByRole("button", { name: /^(返回工作区|Back to workspace)$/ }).click();
+    await openDockHome(page);
+    expect(await panel.count()).toBe(0);
+    expect(await page.getByText(panelLabel).count()).toBe(0);
+    expect(await panelContent.count()).toBe(0);
+
+    await settings.click();
+    await plugins.waitFor();
+    expect(await section.count()).toBe(0);
+    expect(await page.getByText("fixture.settings", { exact: true }).count()).toBe(0);
+    expect(await sectionContent.count()).toBe(0);
   }, 90_000);
 });

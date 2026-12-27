@@ -1,8 +1,14 @@
 // 字典完整性：zh/en 键集必须一致（缺键静默回落英文会造成半翻译 UI）。
 import { describe, expect, it } from "vitest";
-import { createT, enUS, zhCN } from "./i18n";
+import { createT, dictHas, enUS, zhCN } from "./i18n";
 
 describe("i18n dictionaries", () => {
+  it.each(["__proto__", "constructor", "toString"])("动态标签 %s 仅查字典自有键", (key) => {
+    expect(createT("zh-CN")(key)).toBe(key);
+    expect(createT("en-US")(key)).toBe(key);
+    expect(dictHas(key)).toBe(false);
+  });
+
   it("zh/en 键集完全一致", () => {
     expect(Object.keys(enUS).sort()).toEqual(Object.keys(zhCN).sort());
   });
