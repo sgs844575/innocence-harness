@@ -6,8 +6,9 @@
 // UserPluginFormatProbe 这条缝接入。
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { isPluginClientId } from "../../shared/pluginClientId";
 import type { PluginDescriptor } from "../plugin-toggles-local";
-import { bundleManifest } from "@innocenceharness/harness-plugin-catalog";
+import { bundleManifest, isManagedNativeInstallation } from "@innocenceharness/harness-plugin-catalog";
 
 export const bundleProbe: UserPluginFormatProbe = {
   format: "bundle",
@@ -23,6 +24,10 @@ export const bundleProbe: UserPluginFormatProbe = {
 export interface UserPluginScanResult {
   descriptors: PluginDescriptor[];
   warnings: string[];
+  /** 根目录暂时不可读时，调用方可保留上一次成功取得的清单。 */
+  rootUnavailable?: true;
+  /** 清单仍声明客户端但构建入口暂缺。仅供开发监听使用，不准装载。 */
+  pendingClients?: string[];
 }
 
 export interface UserPluginFormatProbe {
@@ -31,7 +36,7 @@ export interface UserPluginFormatProbe {
   matches(entries: readonly string[]): boolean;
   /** 产出描述符；无法解析时返回 undefined（由调用方告警）。readJson 读取
    * 任意 JSON 文件（读失败/解析失败返回 undefined）。 */
-  describe(id: string, dir: string, readJson: (file: string) => Promise<unknown>): Promise<PluginDescriptor | undefined>;
+  describe(id: string, dir: string, readJson: (file: string) => Promise<unknown>): Promise<(PluginDescriptor & { pendingClient?: true }) | undefined>;
 }
 
 function validSegment(value: string): boolean {
@@ -44,17 +49,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function regularFile(file: string): Promise<boolean> {
+  return lstat(file).then((entry) => entry.isFile(), () => false);
+}
+
 export const nativeProbe: UserPluginFormatProbe = {
   format: "native",
   matches: (entries) => entries.includes("package.json"),
   async describe(id, dir, readJson) {
-    const pkg = await readJson(path.join(dir, "package.json"));
+    const packageFile = path.join(dir, "package.json");
+    if (!await regularFile(packageFile)) return undefined;
+    const pkg = await readJson(packageFile);
     if (!isRecord(pkg)) return undefined;
-    const manifest = await readJson(path.join(dir, "manifest.json"));
-    const client = isRecord(manifest) && manifest.id === id && manifest.client === true
-      && await lstat(path.join(dir, "dist")).then((entry) => entry.isDirectory(), () => false)
-      && await lstat(path.join(dir, "dist", "client.js")).then((entry) => entry.isFile(), () => false);
-    const clientOnly = client && !await lstat(path.join(dir, "dist", "index.js")).then((entry) => entry.isFile(), () => false);
+    const manifestFile = path.join(dir, "manifest.json");
+    const manifest = await regularFile(manifestFile) ? await readJson(manifestFile) : undefined;
+    const dist = path.join(dir, "dist");
+    const declaresClient = isRecord(manifest) && manifest.client === true && isPluginClientId(manifest.id)
+      && await lstat(dist).then((entry) => entry.isDirectory(), () => false);
+    const runtime = declaresClient && await regularFile(path.join(dist, "index.js"));
+    // 手动安装仍须同名。市场安装保留原始清单，但运行时与协议均只使用目录 ID。
+    const eligible = declaresClient && (manifest.id === id || (runtime && await isManagedNativeInstallation(dir, pkg)));
+    const client = eligible && await regularFile(path.join(dist, "client.js"));
+    // 重建期间入口暂缺也不能把纯界面插件交给会话运行时。
+    const clientOnly = eligible && !runtime;
     const meta = isRecord(pkg.innocenceharness) && isRecord(pkg.innocenceharness.agentMode) ? pkg.innocenceharness.agentMode : undefined;
     const title = meta && typeof meta.title === "string" && meta.title ? meta.title
       : client && typeof manifest.title === "string" && manifest.title.trim() ? manifest.title
@@ -67,6 +84,7 @@ export const nativeProbe: UserPluginFormatProbe = {
       toggleable: true,
       title,
       ...(client ? { client: true } : {}),
+      ...(eligible && !client ? { pendingClient: true as const } : {}),
       ...(clientOnly ? { format: "client" as const } : {}),
       ...(meta ? { kind: "agent-mode" as const } : {}),
       ...(metaDescription ? { description: metaDescription } : {}),
@@ -95,12 +113,14 @@ export async function scanUserPlugins(
   probes: readonly UserPluginFormatProbe[] = [nativeProbe],
 ): Promise<UserPluginScanResult> {
   const descriptors: PluginDescriptor[] = [];
+  const pendingClients: string[] = [];
   const warnings: string[] = [];
   let dirs: string[] = [];
   try {
     dirs = (await readdir(userRoot, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
-  } catch {
-    return { descriptors, warnings }; // 根不存在 = 没有用户插件
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { descriptors, warnings };
+    return { descriptors, warnings, rootUnavailable: true };
   }
   for (const name of dirs) {
     if (!validSegment(name)) {
@@ -127,7 +147,9 @@ export async function scanUserPlugins(
       warnings.push(`user plugin descriptor unreadable; skipped: ${name}`);
       continue;
     }
-    descriptors.push(descriptor);
+    const { pendingClient, ...row } = descriptor;
+    if (pendingClient) pendingClients.push(row.id);
+    descriptors.push(row);
   }
-  return { descriptors, warnings };
+  return { descriptors, warnings, ...(pendingClients.length ? { pendingClients } : {}) };
 }

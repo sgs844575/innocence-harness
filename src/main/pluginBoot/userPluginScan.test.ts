@@ -1,7 +1,9 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync, rmSync } from "node:fs";
+import { cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createCatalogService } from "@innocenceharness/harness-plugin-catalog";
 import { scanUserPlugins, nativeProbe, claudeCodeProbe } from "./userPluginScan";
 
 // EACCES 无法跨平台真实构造（Windows chmod 只置只读位、悬空 junction 又被
@@ -70,6 +72,15 @@ describe("claude-code format probe", () => {
 });
 
 describe("scanUserPlugins", () => {
+  it("根目录缺失视作空清单，暂时无法读取时单独标记", async () => {
+    expect(await scanUserPlugins(join(root, "missing"))).toEqual({ descriptors: [], warnings: [] });
+    failReaddirFor.dir = root;
+    try {
+      expect(await scanUserPlugins(root)).toEqual({ descriptors: [], warnings: [], rootUnavailable: true });
+    } finally {
+      failReaddirFor.dir = null;
+    }
+  });
   it("discovers native-format plugins with title and agent-mode kind metadata", async () => {
     plugin("my-tool", { name: "my-tool", description: "My custom tool" });
     plugin("my-mode", { name: "my-mode", innocenceharness: { agentMode: { title: "My Mode", description: "Custom mode hint" } } });
@@ -107,5 +118,82 @@ describe("scanUserPlugins", () => {
     } finally {
       failReaddirFor.dir = null;
     }
+  });
+});
+
+async function installHybrid() {
+  plugin("widget", { name: "@team/plugin-widget", version: "1.0.0" });
+  const original = join(root, "widget");
+  const manifest = JSON.stringify({ id: "widget", client: true, title: "Widget" });
+  writeFileSync(join(original, "manifest.json"), manifest, "utf8");
+  writeFileSync(join(original, "dist", "client.js"), "export default () => {};", "utf8");
+  const plugins = join(root, "plugins");
+  const catalog = createCatalogService({
+    getStateRoot: () => join(root, "state"),
+    getPluginRoot: () => plugins,
+    git: {
+      async checkout(_source, destination) {
+        await cp(original, join(destination, "plugins", "widget"), { recursive: true });
+        return "a".repeat(40);
+      },
+    },
+  });
+  try {
+    const preview = await catalog.preview({ url: "https://git.example.org/team/widgets.git", path: "./plugins/widget" });
+    await catalog.install(preview.token);
+    return { plugins, dir: join(plugins, preview.id), id: preview.id, manifest };
+  } finally {
+    await catalog.dispose();
+  }
+}
+
+describe("受管混合插件", () => {
+  it("安装后按生成的目录标识提供界面，保留原清单与后端入口", async () => {
+    const { plugins, dir, id, manifest } = await installHybrid();
+    const { descriptors, warnings } = await scanUserPlugins(plugins);
+    expect(warnings).toEqual([]);
+    expect(id).toMatch(/^installed-[a-f0-9]{16}$/);
+    expect(descriptors).toEqual([{ id, dependencies: [], toggleable: true, title: "Widget", client: true }]);
+    expect(readFileSync(join(dir, "manifest.json"), "utf8")).toBe(manifest);
+  });
+
+  it("目录名相似但回执损坏、来源不匹配或缺失时不启用异名清单", async () => {
+    const { plugins, dir, id } = await installHybrid();
+    const file = join(dir, ".installation.json");
+    const receipt = JSON.parse(readFileSync(file, "utf8"));
+    for (const invalid of [
+      "{",
+      JSON.stringify({ ...receipt, source: { ...receipt.source, path: "other" } }),
+      JSON.stringify({ ...receipt, format: "bundle" }),
+      JSON.stringify({ ...receipt, name: "other" }),
+      undefined,
+    ]) {
+      if (invalid === undefined) rmSync(file);
+      else writeFileSync(file, invalid, "utf8");
+      const { descriptors } = await scanUserPlugins(plugins);
+      expect(descriptors).toEqual([{ id, dependencies: [], toggleable: true, title: id }]);
+    }
+  });
+
+  it("回执不能替代合法清单标识和真实入口", async () => {
+    const { plugins, dir, manifest } = await installHybrid();
+    const client = async () => (await scanUserPlugins(plugins)).descriptors[0]?.client;
+    for (const id of ["../outside", ".hidden", " ", "notes.", "notes?query", null]) {
+      writeFileSync(join(dir, "manifest.json"), JSON.stringify({ id, client: true }), "utf8");
+      expect(await client()).toBeUndefined();
+    }
+    writeFileSync(join(dir, "manifest.json"), manifest, "utf8");
+    const dist = join(dir, "dist");
+    const outside = join(root, "outside");
+    renameSync(dist, outside);
+    symlinkSync(outside, dist, "junction");
+    expect(await client()).toBeUndefined();
+    rmSync(dist);
+    renameSync(outside, dist);
+    rmSync(join(dist, "index.js"));
+    expect(await client()).toBeUndefined();
+    writeFileSync(join(dist, "index.js"), "export default {};", "utf8");
+    rmSync(join(dist, "client.js"));
+    expect(await client()).toBeUndefined();
   });
 });

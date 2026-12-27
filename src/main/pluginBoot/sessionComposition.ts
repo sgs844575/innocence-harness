@@ -942,6 +942,7 @@ export function createSessionComposition(
   // app startup); settings/workspaceRoot are not captured here — each boot
   // attempt reads them fresh (settings-rebuild semantics unchanged).
   let bootPromise: Promise<PluginBoot> | undefined;
+  let inventoryRevision = 0;
 
   // 用户根扫描现算（每次调用重扫，不缓存——新装插件下次会话构建/清单与目录
   // 拉取即生效）：userRoot 走宿主钩子优先、缺省回落 compose 的
@@ -978,6 +979,14 @@ export function createSessionComposition(
     return bootPromise;
   }
 
+  async function readInventory(input: { workspaceRoot?: string; userToggles?: PluginToggleSource }) {
+    const boot = await ensureBoot();
+    const scanned = await scanCurrentUserRoot();
+    if (scanned.rootUnavailable) return undefined;
+    const inventory = await boot.pluginInventory({ ...input, extraDescriptors: scanned.descriptors });
+    return { boot, scanned, inventory };
+  }
+
   return {
     ensureBoot,
     async disposePluginBoot(): Promise<void> {
@@ -992,9 +1001,9 @@ export function createSessionComposition(
       }
     },
     async bundleLanguageServers(workspaceRoot, userToggles) {
-      const boot = await this.ensureBoot();
-      const scanned = await scanCurrentUserRoot();
-      const inventory = await boot.pluginInventory({ workspaceRoot, userToggles, extraDescriptors: scanned.descriptors });
+      const result = await readInventory({ workspaceRoot, userToggles });
+      if (!result) return [];
+      const { boot, scanned, inventory } = result;
       const manifestIds = new Set((await readManifest(boot.builtinRoot)).map((entry) => entry.id));
       const enabled = new Set(inventory.filter((entry) => entry.state === "active").map((entry) => entry.id));
       const root = options.getUserPluginRoot?.() ?? defaultUserPluginRoot();
@@ -1005,11 +1014,18 @@ export function createSessionComposition(
         (message) => options.log("warn", "bundle languages", { message }));
     },
     async pluginInventory(input): Promise<PluginInventoryEntry[]> {
-      const boot = await ensureBoot();
-      // 扫描并入：用户插件在 plugins:list 行可见，开关态投影随解析自动接管
-      // （与 composePlugins 同一扫描根、同一 manifest 优先去重语义）。
-      const scanned = await scanCurrentUserRoot();
-      return boot.pluginInventory({ ...input, extraDescriptors: scanned.descriptors });
+      // 在磁盘扫描前分配序号，迟到的旧清单不能覆盖较新的监听目标。
+      const revision = ++inventoryRevision;
+      const result = await readInventory(input);
+      if (!result) throw new Error("User plugin inventory unavailable");
+      const { boot, scanned, inventory } = result;
+      if (revision === inventoryRevision) {
+        await boot.syncClientWatches([
+          ...scanned.descriptors,
+          ...(scanned.pendingClients ?? []).map((id) => ({ id, client: true })),
+        ]);
+      }
+      return inventory;
     },
     async composePlugins(
       workspaceRoot: string,
@@ -1240,8 +1256,8 @@ export function createSessionComposition(
       const disk = await scanSkillCatalog(dirs);
       let computerAvailable = false;
       if (settings && computerAccessFor(settings, options.isComputerEnabled)()) {
-        const inventory = await this.pluginInventory({ workspaceRoot: root || undefined, userToggles: settings.pluginToggles });
-        computerAvailable = inventory.some((entry) => entry.id === "computer" && entry.state === "active") && process.platform === "win32";
+        const result = await readInventory({ workspaceRoot: root || undefined, userToggles: settings.pluginToggles });
+        computerAvailable = process.platform === "win32" && !!result?.inventory.some((entry) => entry.id === "computer" && entry.state === "active");
       }
       const catalog = projectSkillCatalog(computerAvailable ? [...builtinSkills, computerControlSkill] : builtinSkills, disk);
       return settings && !computerAvailable ? catalog.filter((skill) => skill.name !== computerControlSkill.name) : catalog;

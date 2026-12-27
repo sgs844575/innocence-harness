@@ -1,4 +1,5 @@
 import fs, { type FSWatcher } from "node:fs";
+import path from "node:path";
 
 export interface HostHmrWatcherOptions {
   debounceMs?: number;
@@ -6,8 +7,12 @@ export interface HostHmrWatcherOptions {
   log?: (level: "warn" | "error", message: string, data?: unknown) => void;
 }
 
+interface WatchOptions {
+  watchParent?: boolean;
+  onError?: () => void;
+}
 export interface HostHmrWatcher {
-  watchPath(id: string, fileOrDirectory: string, restart: () => Promise<void>): Promise<() => Promise<void>>;
+  watchPath(id: string, fileOrDirectory: string, restart: () => Promise<void>, options?: WatchOptions): Promise<() => Promise<void>>;
   dispose(): Promise<void>;
 }
 
@@ -93,6 +98,7 @@ export function createHostHmrWatcher(options: HostHmrWatcherOptions = {}): HostH
     id: string,
     fileOrDirectory: string,
     restart: () => Promise<void>,
+    options?: WatchOptions,
   ): Promise<() => Promise<void>> => {
     if (disposed) return Promise.reject(new Error("host HMR watcher is disposed"));
     if (!id || !fileOrDirectory) {
@@ -106,20 +112,24 @@ export function createHostHmrWatcher(options: HostHmrWatcherOptions = {}): HostH
       if (previous) await disposeRegistration(previous);
 
       let watcher: FSWatcher;
+      let registration: Registration | undefined;
       try {
-        watcher = fsWatch(fileOrDirectory, (event) => {
-          if (event === "change" || event === "rename") {
-            const registration = registrations.get(id);
-            if (registration) scheduleRestart(registration);
+        // 监听父目录以覆盖构建器通过重命名替换入口文件的情况。
+        const target = options?.watchParent ? path.dirname(fileOrDirectory) : fileOrDirectory;
+        watcher = fsWatch(target, (event, filename) => {
+          if (options?.watchParent && filename && path.basename(String(filename)) !== path.basename(fileOrDirectory)) return;
+          if (registration && (event === "change" || event === "rename")) {
+            scheduleRestart(registration);
           }
         });
       } catch (cause) {
         throw new Error(`failed to start HMR watcher for "${id}"`, { cause });
       }
 
-      let registration: Registration | undefined;
       const onError = (error: Error): void => {
         if (registration) {
+          if (registration.disposed) return;
+          options?.onError?.();
           logWatcherError(registration, error);
           const disposal = disposeRegistration(registration);
           pendingDisposals.add(disposal);

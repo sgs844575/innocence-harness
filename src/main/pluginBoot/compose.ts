@@ -23,6 +23,8 @@ import { type SchemaSpec } from "@innocenceharness/kernel-schema";
 import { loadConfigLayerPair, type ConfigLogger } from "./configSources";
 import { projectPluginInventory, type PluginInventoryEntry } from "../plugin-inventory";
 import { createHostHmrWatcher, type HostHmrWatcher } from "./hmrWatcher";
+import { watchClientPluginTargets } from "./clientWatches";
+export { clientPluginWatchTargets, watchClientPluginTargets, type ClientPluginWatchTarget } from "./clientWatches";
 
 type KernelContext = KernelModule.Context;
 type KernelScope = KernelModule.ScopeHandle;
@@ -77,6 +79,8 @@ export interface PluginBoot {
     userToggles?: PluginToggleSource;
     extraDescriptors?: readonly PluginDescriptor[];
   }): Promise<PluginInventoryEntry[]>;
+  /** 仅在界面清单拉取成功后同步开发监听，其他查询不影响监听。 */
+  syncClientWatches(scanned: readonly Pick<PluginDescriptor, "id" | "client">[]): Promise<void>;
   /** The dual-root resolver shared by route-scope loaders. */
   readonly moduleResolver: { version: string; import(specifier: string): Promise<unknown> };
   /**
@@ -237,61 +241,6 @@ function mergeExtraDescriptors(
   ];
 }
 
-export interface ClientPluginWatchTarget {
-  id: string;
-  userPath: string;
-  builtinPath: string;
-}
-
-export function clientPluginWatchTargets(
-  descriptors: readonly Pick<PluginDescriptor, "id" | "client">[],
-  userRoot: string,
-  builtinRoot: string,
-): ClientPluginWatchTarget[] {
-  return descriptors
-    .filter((descriptor) => descriptor.client === true)
-    .map((descriptor) => ({
-      id: descriptor.id,
-      userPath: path.join(userRoot, descriptor.id, "dist", "client.js"),
-      builtinPath: path.join(builtinRoot, descriptor.id, "dist", "client.js"),
-    }));
-}
-
-export async function watchClientPluginTargets(
-  descriptors: readonly Pick<PluginDescriptor, "id" | "client">[],
-  userRoot: string,
-  builtinRoot: string,
-  watcher: HostHmrWatcher,
-  onChange: (id: string) => Promise<void> | void,
-  log: (level: "warn" | "error", msg: string, data?: unknown) => void = () => {},
-): Promise<void> {
-  for (const target of clientPluginWatchTargets(descriptors, userRoot, builtinRoot)) {
-    for (const [scope, watchedPath] of [["user", target.userPath], ["builtin", target.builtinPath]] as const) {
-      try {
-        await watcher.watchPath(
-          `${target.id}:${scope}`,
-          watchedPath,
-          () => Promise.resolve(onChange(target.id)).catch((error: unknown) => {
-            log("error", "plugin client refresh failed; continuing", {
-              id: target.id,
-              scope,
-              path: watchedPath,
-              error: String(error),
-            });
-          }),
-        );
-      } catch (error) {
-        log("warn", "plugin client watcher setup failed; continuing", {
-          id: target.id,
-          scope,
-          path: watchedPath,
-          error: String(error),
-        });
-      }
-    }
-  }
-}
-
 /** Register the include carrier as the `kernel:include` loader builtin (the
  *  config-tree carrier face). Dynamically imported from the staging tree; a
  *  missing dist or an unloadable carrier is a silent no-op (optional hook). */
@@ -376,16 +325,16 @@ export async function createPluginBoot(options: PluginBootOptions): Promise<Plug
       logHmr("error", "plugin client watcher creation failed; continuing", { error: String(error) });
     }
   }
-  if (hostHmrWatcher) {
-    await watchClientPluginTargets(
+  const clientWatches = hostHmrWatcher
+    ? await watchClientPluginTargets(
       descriptors,
       userRoot,
       options.builtinRoot,
       hostHmrWatcher,
       (id) => Promise.resolve(options.onPluginClientChange?.(id)),
       logHmr,
-    );
-  }
+    )
+    : undefined;
 
   // Shared declarative resolution: manifest descriptors + project yml layer +
   // user layer (settings toggles over user cordis.yml). An empty workspaceRoot
@@ -442,6 +391,9 @@ export async function createPluginBoot(options: PluginBootOptions): Promise<Plug
         await resolveBuiltinSet({ workspaceRoot, userToggles, extraDescriptors }),
       );
     },
+    async syncClientWatches(scanned) {
+      await clientWatches?.syncUsers(scanned);
+    },
     async importPlugin(id: string): Promise<unknown> {
       // The loader validates the plugin shape (object with apply, or a
       // function — which is how the skills/mcp factory defaults pass).
@@ -491,6 +443,7 @@ export async function createPluginBoot(options: PluginBootOptions): Promise<Plug
     async dispose() {
       let watcherError: unknown;
       try {
+        await clientWatches?.dispose();
         await hostHmrWatcher?.dispose();
       } catch (error) {
         watcherError = error;

@@ -1,14 +1,44 @@
-import { cp, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { atomicJson, exists, json, record, safePath, validateTree, within } from "./files";
+import { atomicJson, exists, json, record, safePath, string, validateTree, within } from "./files";
 import { gitPort, normalizeSource, type GitPort } from "./git";
-import { inspectPlugin } from "./metadata";
+import { bundleManifest, inspectPlugin } from "./metadata";
 import { readMarketplace } from "./marketplace";
 import { createMarketStore, sourceIdentity as identity, type DefaultMarketplace } from "./marketStore";
 import type { CatalogService, InstalledPlugin, InstallPreview, Marketplace, RepositorySource } from "./protocol";
 
 const receipt = ".installation.json";
+const installedDirectory = /^installed-[a-f0-9]{16}$/;
+const installationId = (source: RepositorySource) => `installed-${identity(source)}`;
+
+/** 旧回执记录来源和包信息，未改写原始清单。仅核对目录归属，不把清单名用作装载地址。 */
+export async function isManagedNativeInstallation(dir: string, pkg: Record<string, unknown>): Promise<boolean> {
+  const id = path.basename(dir);
+  if (!installedDirectory.test(id)) return false;
+  try {
+    const file = path.join(dir, receipt);
+    if (!(await lstat(file)).isFile()) return false;
+    const row = record(await json(file));
+    if (row.id !== id || row.format !== "native" || row.installable !== true ||
+        !string(pkg.name).trim() || row.name !== pkg.name || row.version !== (string(pkg.version) || "unversioned") ||
+        typeof row.title !== "string" || typeof row.description !== "string" ||
+        !Array.isArray(row.components) || row.components.length !== 1 || row.components[0] !== "runtime" ||
+        !Array.isArray(row.unsupported) || row.unsupported.length > 0 ||
+        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(string(row.commit)) ||
+        !Number.isFinite(Date.parse(string(row.installedAt)))) return false;
+    const { url, path: subdir, ref } = record(row.source);
+    if (typeof url !== "string" || typeof subdir !== "string" ||
+        (ref !== undefined && typeof ref !== "string")) return false;
+    // 回执中已经是安装时的原文。这里仅校验，重复规整会再次剥掉前导 ./。
+    const source = { url, path: subdir, ref };
+    normalizeSource(source);
+    return installationId(source) === id && !(await bundleManifest(dir));
+  } catch {
+    return false;
+  }
+}
+
 interface Prepared { preview: InstallPreview; temp: string; root: string; pluginsRoot: string }
 export function createCatalogService(ports: { getStateRoot(): string; getPluginRoot(): string; git?: GitPort; defaultMarkets?: readonly DefaultMarketplace[] }): CatalogService {
   const previews = new Map<string, Prepared>();
@@ -50,7 +80,7 @@ export function createCatalogService(ports: { getStateRoot(): string; getPluginR
     if (!await exists(root)) return [];
     const result: InstalledPlugin[] = [];
     for (const entry of await readdir(root, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !/^installed-[a-f0-9]{16}$/.test(entry.name)) continue;
+      if (!entry.isDirectory() || !installedDirectory.test(entry.name)) continue;
       const row = record(await json(path.join(root, entry.name, receipt)));
       if (row.id === entry.name && typeof row.commit === "string") {
         try { result.push({ ...row, ...await inspectPlugin(path.join(root, entry.name)) } as unknown as InstalledPlugin); }
@@ -109,7 +139,7 @@ export function createCatalogService(ports: { getStateRoot(): string; getPluginR
       const fetched = await acquire(source);
       try {
         const metadata = await inspectPlugin(fetched.root);
-        const id = `installed-${identity(fetched.source)}`;
+        const id = installationId(fetched.source);
         const preview: InstallPreview = { ...metadata, id, token: randomUUID(), source: fetched.source, commit: fetched.commit, replacing: (await installed()).some((row) => row.id === id) };
         previews.set(preview.token, { preview, temp: fetched.temp, root: fetched.root, pluginsRoot: ports.getPluginRoot() });
         return preview;

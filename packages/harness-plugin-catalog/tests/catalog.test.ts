@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { createCatalogService, normalizeSource, type CatalogService, type GitPort } from "../src/index";
+import { createCatalogService, isManagedNativeInstallation, normalizeSource, type CatalogService, type GitPort } from "../src/index";
 
 let root: string;
 let repo: string;
@@ -26,6 +26,35 @@ async function bundle(prefix = "") {
   await write(`${prefix}custom-skills/review/SKILL.md`, "---\nname: review\ndescription: Review changes\n---\nReview the current changes.");
 }
 describe("plugin catalog", () => {
+  it("核对旧回执时保留安装时计算目录编号所用的子路径", async () => {
+    const pkg = { name: "nested" };
+    await write("plugins/nested/package.json", pkg);
+    await write("plugins/nested/dist/index.js", "export default {};");
+    const preview = await service.preview({ ...source, path: "././plugins/nested" });
+    await service.install(preview.token);
+    expect(await isManagedNativeInstallation(path.join(root, "plugins", preview.id), pkg)).toBe(true);
+  });
+  it("按规范来源、安装目录与原生包信息核对已有安装回执", async () => {
+    const pkg = { name: "native-extension" };
+    await write("package.json", pkg);
+    await write("dist/index.js", "export default {};");
+    const preview = await service.preview(source);
+    await service.install(preview.token);
+    const dir = path.join(root, "plugins", preview.id);
+    const file = path.join(dir, ".installation.json");
+    const receipt = JSON.parse(await readFile(file, "utf8"));
+    expect(await isManagedNativeInstallation(dir, pkg)).toBe(true);
+    expect(await isManagedNativeInstallation(dir, { ...pkg, version: "2" })).toBe(false);
+    for (const invalid of [
+      { id: "installed-0000000000000000" }, { commit: "not-a-revision" },
+      { installedAt: null }, { source: { url: "file:///outside" } },
+      { source: { url: "https://git.example.org/other.git" } },
+      { components: [] }, { installable: false }, { unsupported: ["buildRequired"] },
+    ]) {
+      await writeFile(file, JSON.stringify({ ...receipt, ...invalid }), "utf8");
+      expect(await isManagedNativeInstallation(dir, pkg)).toBe(false);
+    }
+  });
   it("previews without installing, installs custom component paths, updates, and uninstalls only managed copies", async () => {
     await bundle();
     const preview = await service.preview(source);

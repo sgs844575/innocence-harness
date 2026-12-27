@@ -19,4 +19,6 @@ Catalog entries requiring registry installation, account-bound connectors or inl
 
 Installation uses a preview token and records the exact source revision. Downloaded trees are validated before becoming loadable. Updates preserve the previous installation until replacement is ready. Uninstall only operates on copies managed by this service. Removing a marketplace retains its installed plugins. Failed catalog refreshes preserve the last successful snapshot.
 
+`isManagedNativeInstallation(dir, pkg)` checks a native installation receipt against the package name, version and directory ID derived from the normalized source. The host can associate an unchanged client manifest with that installation while keeping the generated directory ID as its runtime address.
+
 Owners must await `dispose()` at shutdown to cancel acquisition and clean pending previews. Runtime changes apply to new tasks; native updates require an application restart because module imports can remain cached.

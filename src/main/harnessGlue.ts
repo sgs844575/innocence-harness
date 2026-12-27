@@ -462,9 +462,9 @@ const sessionComposition = createSessionComposition({
       },
       identity,
     ),
-  onPluginClientChange: () => {
+  onPluginClientChange: (id) => {
     const win = getMainWindow();
-    if (win && !win.isDestroyed()) win.webContents.send(IPC.pluginsChanged);
+    if (win && !win.isDestroyed()) win.webContents.send(IPC.pluginsChanged, id);
   },
   // MCP 账号授权端口（交互式授权波）：同意卡复用 ask_user 的聊天问题卡
   // 面与同一 pendingQuestions 注册表（同会话串行）；令牌落 appDataRoot 下

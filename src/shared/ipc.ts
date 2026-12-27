@@ -964,7 +964,8 @@ export interface InnocenceCodeApi extends AppUpdateApi, ModelConnectionApi, Perm
   /** 技能目录（main 按内置常驻 + 缺省双根磁盘扫描现算；空 root = 仅用户根）。 */
   listSkills(root: string): Promise<SkillInfo[]>;
   /** Fired after a development plugin client reload request. */
-  onPluginsChanged(cb: () => void): () => void;
+  /** 热更新带有变更的插件编号；清单或开关变更只触发重新比对。 */
+  onPluginsChanged(cb: (reloadClientId?: string) => void): () => void;
   /** 附件：按绝对路径导入（拖放自资源管理器 / 文件选择器）。 */
   importAttachmentFromPath(absPath: string): Promise<AttachmentDraftDto>;
   /** 附件：按字节导入（渲染层 File：粘贴 / 拖放入 Web 内容）。 */

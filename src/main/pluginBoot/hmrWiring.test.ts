@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { clientPluginWatchTargets, watchClientPluginTargets } from "./compose";
 import type { HostHmrWatcher } from "./hmrWatcher";
 
@@ -21,6 +21,43 @@ function fakeWatcher() {
 }
 
 describe("plugin boot HMR wiring", () => {
+  it("监听启动失败可重试，关闭时等待未完成的注册并隔离迟到回调", async () => {
+    let resolveWatch!: (stop: () => Promise<void>) => void;
+    let ready!: () => void;
+    const waiting = new Promise<() => Promise<void>>((resolve) => { resolveWatch = resolve; });
+    const started = new Promise<void>((resolve) => { ready = resolve; });
+    const close = vi.fn(async () => {});
+    const change = vi.fn();
+    const watchPath = vi.fn<HostHmrWatcher["watchPath"]>()
+      .mockRejectedValueOnce(new Error("missing"))
+      .mockImplementationOnce(() => { ready(); return waiting; });
+    const watches = await watchClientPluginTargets([], "user", "builtin", { watchPath, dispose: async () => {} }, change);
+    const client = { id: "notes", client: true, dependencies: [] };
+    await watches.syncUsers([client]);
+    const sync = watches.syncUsers([client]);
+    await started;
+    const dispose = watches.dispose();
+    await watchPath.mock.calls[1]![2]();
+    expect(change).not.toHaveBeenCalled();
+    resolveWatch(close);
+    await Promise.all([sync, dispose]);
+    expect(close).toHaveBeenCalledOnce();
+    await watches.syncUsers([client]);
+    expect(watchPath).toHaveBeenCalledTimes(2);
+  });
+
+  it("内置客户端的用户覆盖目录在启动后出现时补上缺失的监听", async () => {
+    const client = { id: "notes", client: true, dependencies: [] };
+    const watchPath = vi.fn<HostHmrWatcher["watchPath"]>()
+      .mockRejectedValueOnce(new Error("missing"))
+      .mockResolvedValue(async () => {});
+    const watches = await watchClientPluginTargets([client], "user", "builtin", { watchPath, dispose: async () => {} }, vi.fn());
+    await watches.syncUsers([client]);
+    await watches.syncUsers([client]);
+    expect(watchPath.mock.calls.map(([id]) => id)).toEqual(["notes:user", "notes:builtin", "notes:user"]);
+    await watches.dispose();
+  });
+
   it("derives client entry watch targets from the dual plugin roots", () => {
     expect(clientPluginWatchTargets(
       [
