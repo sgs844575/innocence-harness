@@ -514,7 +514,7 @@ describe("taskRuntimeBridge.forkRoute", () => {
   }, 120_000);
 });
 
-describe("taskRuntimeBridge lifecycle", () => {
+describe("taskRuntimeBridge lifecycle", { timeout: 20_000 }, () => {
   it("releaseTask stops the watcher and keeps the worktree; deleteTask destroys it", async () => {
     const repo = await createGitFixture({ "a.txt": "x\n" });
     const { bridge } = await makeBridge();

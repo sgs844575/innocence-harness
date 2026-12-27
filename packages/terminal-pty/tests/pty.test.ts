@@ -107,13 +107,18 @@ describe("PtyManager (real node-pty)", () => {
           ? `node -e "console.log('MAGIC'+process.pid); setInterval(()=>{},1000000)"\r`
           : `node -e 'console.log("MAGIC"+process.pid); setInterval(()=>{},1000000)'\n`,
       );
-      const text = await pty.output();
-      const match = text.match(/MAGIC(\d+)/);
-      expect(match).not.toBeNull();
-      const childPid = Number(match![1]);
-      expect(await pidAlive(childPid)).toBe(true);
-
-      await pty.dispose();
+      // 启动慢时第一段静默可能只有命令回显，必须等到子进程真正打印完整编号。
+      let childPid = 0;
+      try {
+        await expect.poll(async () => {
+          const match = (await pty.output()).match(/MAGIC(\d+)/);
+          childPid = Number(match?.[1] ?? 0);
+          return childPid;
+        }, { timeout: 10_000 }).toBeGreaterThan(0);
+        expect(await pidAlive(childPid)).toBe(true);
+      } finally {
+        await pty.dispose();
+      }
       expect(await eventuallyDead(childPid)).toBe(true);
       expect(manager.get("t-tree", "r-tree")).toBeUndefined();
     },
