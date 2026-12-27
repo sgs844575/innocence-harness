@@ -27,7 +27,7 @@
 |---|---|
 | `HarnessRuntime` | 路由会话运行时（`send / stop / dispose / disposeAll / forkRoute`） |
 | `RuntimeOptions` / `RuntimeHooks` | 宿主注入面（settings / pluginsForSession / workspaceRootFor / permissionOriginFor / persistDir）与 UI 钩子（onDelta / onTool / onThinking / onCompleted / onError / askPermission / onPermission / log） |
-| `PermissionAsk` / `RuntimePermissionEvent` | 审批询问（requestId / call / 可选 workspaceRoot、origin、signal）与按 toolCall id 关联的决议回执（via / decision / 可选 source、origin；不含理由原文、拒绝附注或 signal） |
+| `PermissionAsk` / `RuntimePermissionEvent` | 审批询问（requestId / call / 可选 workspaceRoot、origin、signal）与按 toolCall id 关联的决议回执（via / decision / 可选 source、origin、precheck；不含理由原文、拒绝附注或 signal） |
 | `AskResponse` / `AskDecision` | 旧字符串应答与 `{ response, note? }` 结构化应答；note 只进入对应拒绝工具结果 |
 | `DEFAULT_ROUTE_ID` | 缺省路由 id `"main"` |
 | `DEFAULT_SETTINGS` / `mergeSettings` / `resolveActive` / `listModels` / `PROVIDER_PRESETS` | 设置体系 |
@@ -65,8 +65,8 @@ const result = await runtime.send({ sessionId, taskId: "", routeId: "main", text
 - `persistTurn` 跳过任务轮次（taskId 非空，任务侧自行提交 turn-v3 行）；持久化 best-effort，失败仅告警。
 - 权限来源：`RuntimeSendRequest.origin` 由宿主显式赋值；缺省为 `main` 并带实际 route/task，绝不按路由名推断。宿主可用 `permissionOriginFor` 补齐后台或具名队友事实。子代理共享父引擎时由实际 `childId` 覆盖来源，询问绑定当前 messageId 与有效 workspaceRoot。
 - 项目规则：直接注入的 `projectConfig` 规则标记 `source: "project"`；生产组合层以持有实时项目规则集合的单一 project policy wrapper 注册，刷新时替换 wrapper 内部集合，不重建会话、不清空插件规则、会话授权或计划批准态。
-- 权限审计：每次判定经 `hooks.log` 输出，raw 参数与用户拒绝附注不达宿主审计面；`onPermission` 只接收决议元数据。
-- 默认设置：`activeProfileId = "__mock__"`、`permissionMode = "ask"`、`activeAgentMode = "default"`。
+- 权限审计：每次判定经 `hooks.log` 输出，raw 参数与用户拒绝附注不达宿主审计面；`onPermission` 只接收决议元数据。可选的 `resolution.precheck` 仅携带分类器决定、来源理由或 `undecided` / `timeout` / `error` 回落原因；只有允许/拒绝会缓存，并保留缓存命中的原理由。缓存键与实际模型主题同源（工具、资源、完整参数、只读性、副作用及拒绝摘要），键序稳定，不含拒绝附注或原始拒绝参数；新增拒绝会触发重新判定。分类器异常与原始错误载荷不进入预审结果或日志。
+- 默认设置：`activeProfileId = "__mock__"`、`permissionMode = "ask"`、`activeAgentMode = "default"`、`permissionClassifier = false`。开关只认字面量 `true`，缺失、旧设置与非法值均关闭；完整设置参与运行时缓存键，因此同一会话从下一轮起生效，相同设置复用运行时且不改写持久转录。
 
 ## 测试
 
@@ -75,4 +75,4 @@ npx vitest run packages/harness-electron
 ```
 
 `tests/`：运行时、设置、转录、agent 模式回退（`agents.test.ts`）、模型预设、IPC 镜像防漂移，以及自举验收替身 `bootstrap.test.ts`
-（完整运行时 + 真实文件工具 + shell + 审批门控跑通"读 → 改 → 写 → 验证"）。
+（完整运行时 + 真实文件工具 + shell + 审批门控跑通"读 → 改 → 写 → 验证"）。预审回归使用假判定服务与假提供方，覆盖详细结果、缓存、超时/中止、回落询问、事件投影及同会话开关下一轮生效，不访问外部服务。

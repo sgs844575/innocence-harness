@@ -15,6 +15,11 @@ export interface PermissionOrigin {
   taskId?: string;
 }
 
+/** 仅在实时询问和工具结果中传递，与用户的最终决定分开。 */
+export type PermissionPrecheck =
+  | { decision: "allow" | "deny"; reason: string; cached?: boolean }
+  | { decision: "ask"; fallback: "undecided" | "timeout" | "error"; reason?: string };
+
 export type PermissionRuleKind = "allow" | "deny";
 export type PermissionRuleErrorCode =
   | "noWorkspace" | "planKind" | "ambiguous" | "configInvalid" | "readFailed"

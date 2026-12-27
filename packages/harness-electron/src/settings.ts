@@ -528,6 +528,7 @@ interface SettingsV1 {
   anthropic?: { apiKey?: string; model?: string };
   workspaceRoot?: string;
   permissionMode?: string;
+  permissionClassifier?: unknown;
 }
 
 function migrateFromV1(v1: SettingsV1): HarnessSettings {
@@ -588,6 +589,7 @@ function migrateFromV1(v1: SettingsV1): HarnessSettings {
     reasoningEffort: normalizeReasoningEffort((v1 as { reasoningEffort?: unknown }).reasoningEffort),
     activeAgentMode: normalizeActiveAgentMode((v1 as { activeAgentMode?: unknown }).activeAgentMode),
     externalSkillDiscovery: normalizeExternalSkillDiscovery((v1 as { externalSkillDiscovery?: unknown }).externalSkillDiscovery),
+    permissionClassifier: v1.permissionClassifier === true,
     // pluginToggles：v1 不可能含该键，有意不透传（缺省 = 默认全开）。
     codeThemeLight: DEFAULT_CODE_THEME_LIGHT,
     codeThemeDark: DEFAULT_CODE_THEME_DARK,

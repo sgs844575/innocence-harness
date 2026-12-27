@@ -273,7 +273,7 @@ export function ChatView({
                 onRespond={onPermissionRespond}
                 note={permissionNotes[request.requestId]}
                 onNoteChange={(note) => onPermissionNote?.(request.requestId, note)}
-                {...(Object.hasOwn(permissionDenialOpen, request.requestId)
+                {...(onPermissionDenialOpen || Object.hasOwn(permissionDenialOpen, request.requestId)
                   ? { denialOpen: permissionDenialOpen[request.requestId] === true }
                   : {})}
                 {...(onPermissionDenialOpen

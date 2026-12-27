@@ -2,6 +2,7 @@ import type { McpSettingsApi } from "./mcpSettingsIpc";
 import {
   permissionRuleChannels,
   type PermissionOrigin,
+  type PermissionPrecheck,
   type PermissionResponseOptions,
   type PermissionResult,
   type PermissionRuleErrorCode,
@@ -180,6 +181,8 @@ export type PermissionSource =
   | "planApproved" | "allowOnce" | "allowedSession" | "denied" | "deniedNote";
 export interface ToolResultPart {
   type: "toolResult";
+  /** 实时工具事件的预审依据，主进程不写入会话记录。 */
+  precheck?: PermissionPrecheck;
   /** 本次人工决定或命中的规则，旧记录没有回执时不推断。 */
   permissionSource?: PermissionSource;
   /** 拒绝附注在本条 content 中的起点，不另存附注副本。 */
@@ -612,6 +615,7 @@ export interface PermissionResourceInfo {
 
 export interface ChatPermissionEvent {
   origin?: PermissionOrigin;
+  precheck?: PermissionPrecheck;
   ruleUnavailable?: PermissionRuleErrorCode;
   sessionId: string;
   messageId: string;
@@ -783,6 +787,8 @@ export interface HarnessSettings {
   archiveRetentionDays?: number;
   /** 首次引导完成标记；新装默认 false，旧文件缺失键归一化为 true。与 harness-electron 同步。 */
   onboarded?: boolean;
+  /** 实验性预审，默认关闭；设置变更从下一轮生效。 */
+  permissionClassifier?: boolean;
   /** 本地诊断跟踪开关（仅元数据，默认关）。与 harness-electron 同步。 */
   telemetryOptIn?: boolean;
 }

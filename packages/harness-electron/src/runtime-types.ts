@@ -65,7 +65,7 @@ export interface RuntimePermissionEvent {
   id: string;
   toolName: string;
   origin?: PermissionOrigin;
-  resolution: Pick<PermissionResolution, "via" | "decision" | "source">;
+  resolution: Pick<PermissionResolution, "via" | "decision" | "source" | "precheck">;
 }
 
 /** Structured tool event forwarded to the host (call and result arrive

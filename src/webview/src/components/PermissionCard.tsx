@@ -9,6 +9,7 @@ import { ProjectRulesList } from "./permissions/ProjectRulesList";
 import { RulePreview } from "./permissions/RulePreview";
 import { PermissionAction } from "./permissions/permissionControls";
 import { usePermissionCard } from "./permissions/usePermissionCard";
+import { PrecheckDisplay } from "./chat/PrecheckDisplay";
 
 export interface PermissionCardProps {
   t: (key: string) => string;
@@ -116,9 +117,18 @@ export function PermissionCard(props: PermissionCardProps): React.JSX.Element {
           aria-label={t(plan ? "permission.planApproval" : "permission.card.title")}
           data-sub={state.view === "preview" ? "preview" : state.denialOpenValue ? "deny" : "base"}
           onKeyDown={onCardKeyDown}
-          className={`rise-in flex max-h-[min(52dvh,480px)] min-h-0 flex-col overflow-x-hidden overflow-y-auto rounded-(--radius-card) border border-(--color-border) bg-(--color-raised) p-(--space-4) text-(--color-foreground) shadow-(--shadow-card) motion-reduce:animate-none max-[560px]:p-(--space-3) [@media(max-height:760px)]:max-h-[min(44dvh,330px)] [@media(max-height:760px)]:p-(--space-3) [@media(max-height:680px)]:max-h-[min(40dvh,280px)]`}
+          className={`rise-in flex max-h-[min(52dvh,480px)] min-h-0 flex-col overflow-x-hidden overflow-y-auto rounded-(--radius-card) border border-(--color-border) bg-(--color-raised) p-(--space-4) text-(--color-foreground) shadow-(--shadow-card) motion-reduce:animate-none max-[560px]:p-(--space-3) [@media(max-height:760px)]:p-(--space-3) ${
+            !plan && request.precheck && state.view !== "preview"
+              ? ""
+              : "[@media(max-height:760px)]:max-h-[min(44dvh,330px)] [@media(max-height:680px)]:max-h-[min(40dvh,280px)]"
+          }`}
         >
           <div className="shrink-0"><PermissionHeader t={t} request={request} plan={plan} /></div>
+          {!plan && request.precheck ? (
+            <div className="mt-(--space-2) max-h-[min(20dvh,160px)] shrink-0 overflow-y-auto">
+              <PrecheckDisplay t={t} precheck={request.precheck} toolName={request.toolName} target={request.resource.scope} pending compact />
+            </div>
+          ) : null}
           {expired ? (
             <div className="mt-(--space-2) flex items-start gap-(--space-3)">
               <Shield aria-hidden className="mt-(--space-1) size-(--icon-size-lg) shrink-0 text-(--color-tool-warn)" />
@@ -163,7 +173,7 @@ export function PermissionCard(props: PermissionCardProps): React.JSX.Element {
                       <PermissionAction tone="secondary" onClick={() => state.setView("preview")}>{t("permission.card.previewRule")}</PermissionAction>
                     </div>
                   ) : null}
-                  <div data-testid="permission-actions" className="mt-(--space-3) flex shrink-0 flex-wrap items-center gap-(--space-2) [@media(min-width:561px)]:mt-(--space-4)">
+                  <div data-testid="permission-actions" role="group" aria-label={t("chat.precheck.yourDecisionAria")} className="mt-(--space-3) flex shrink-0 flex-wrap items-center gap-(--space-2) [@media(min-width:561px)]:mt-(--space-4)">
                     {plan ? (
                       hasPlan ? <PermissionAction tone="primary" disabled={state.saving} onClick={() => void submit("allow")}>{t("permission.card.approvePlan")}</PermissionAction> : null
                     ) : (

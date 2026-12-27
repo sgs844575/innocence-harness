@@ -16,7 +16,9 @@
 |---|---|
 | `PermissionEngine` | `resolve`、`resolveWithDenialNote`、`addRules`、`grantSession`、`setMode`、`approvePlan` |
 | `PermissionOrigin` | `{ kind: "main" \| "subagent" \| "teammate" \| "background"; childId?; routeId?; taskId? }` |
-| `PermissionRequest` | 工具名、规范资源、完整参数与可选 `origin` |
+| `PermissionRequest` | 工具名、规范资源、完整参数、可选 `origin` 与瞬态 `precheck` |
+| `PermissionPrecheck` | 详细预审结果：允许/拒绝带理由与可选缓存标记，或转人工的 `undecided` / `timeout` / `error` 原因 |
+| `PermissionClassifier` | 旧 `classify` 保持必需，可选 `classifyDetailed(input, signal?)`；引擎优先详细路径 |
 | `AskResponse` / `AskDecision` | 旧字符串应答与 `{ response, note? }` 对象应答；`note` 仅用于拒绝的本轮工具结果 |
 | `PermissionResolution` | `decision`、`via`、`reason`、可选 `reasonCode`、`source`、`origin` |
 | `PermissionResolveResult` | `{ resolution, denialNote? }`；拒绝附注只在此私有返回值中 |
@@ -32,6 +34,14 @@
 - `source` 只在可证明时出现：显式项目规则为 `"project"`，显式插件规则为 `"plugin"`，复用的会话授权为 `"session"`。未标记规则不推断来源；项目规则动态包装器替换时，独立插件规则与会话授权保持不变。
 - `origin` 由运行时沿循环选项传入请求；引擎只透传，不根据工具名或会话自行推断。旧请求与旧事件没有该字段。
 - `reasonCode` 是稳定管线阶段码；人工拒绝为 `"askDenied"`，其他阶段通常与 `via` 相同。模型面拒绝文案使用英文阶段码与英文模板。
+
+## G-09a 详细预审契约
+
+- 分类器提供 `classifyDetailed(input, signal?)` 时，引擎优先调用它；旧 `classify` 插件保持兼容，详细路径失败后不会退回旧路径。
+- 分类器输入是去掉 `toolCallId` 与 `precheck` 的请求副本，不修改原始请求。详细结果允许/拒绝时直接给出对应决议与 `precheck` 元数据。
+- 需要人工时，仅复制本次详细结果到新的询问请求与对应 `PermissionResolution.precheck`；原始请求及审计请求保持不变。最终人工决定与预审理由分开，用户拒绝附注仍只存在于私有 `denialNote`。
+- 异常只产生 `{ decision: "ask", fallback: "error" }`，不保留原始错误；无效或缺乏理由的自动判定、无意见按 `undecided` 升级。超时由分类器适配器报告为 `timeout`。
+- 静态规则、自动模式、会话授权、计划档短路与计划提交路径均不运行预审；取消仍立即以 `AbortError` 结束，不产生迟到的询问、授权或审计。
 
 ## 使用
 
@@ -65,4 +75,4 @@ const detailed = await permission.resolveWithDenialNote(
 npx vitest run packages/harness-permissions
 ```
 
-测试覆盖资源与授权隔离、四档管线、计划逐份审批、项目/插件来源、发起者透传、旧字符串应答兼容、附注隐私及动态项目规则替换。
+测试覆盖资源与授权隔离、四档管线、计划逐份审批、项目/插件来源、发起者透传、旧字符串应答兼容、附注隐私、动态项目规则替换，以及 G-09a 详细预审、转人工元数据、取消与旁路保护。

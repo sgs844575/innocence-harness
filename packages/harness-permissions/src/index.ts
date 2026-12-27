@@ -17,6 +17,7 @@ export type {
   PermissionClassificationInput,
   PermissionClassifier,
   PermissionDenialNote,
+  PermissionPrecheck,
 } from "./classifier";
 export {
   PermissionEngine,

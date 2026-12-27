@@ -70,9 +70,7 @@ export function AuxChatView({ t, sessionId, permissionLifecycle, settings, onPat
               onRespond={(requestId, choice, options) => chat.respondPermission(requestId, choice, options)}
               note={chat.permissionNotes[request.requestId]}
               onNoteChange={(note) => chat.setPermissionNote(request.requestId, note)}
-              {...(Object.hasOwn(chat.permissionDenialOpen, request.requestId)
-                ? { denialOpen: chat.permissionDenialOpen[request.requestId] === true }
-                : {})}
+              denialOpen={chat.permissionDenialOpen[request.requestId] === true}
               onDenialOpenChange={(open) => chat.setPermissionDenialOpen(request.requestId, open)}
             />
           ))}

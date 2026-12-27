@@ -55,8 +55,18 @@ describe("permission verdict classifier adapter (S3)", () => {
     expect(await classifier.classify(input())).toBeUndefined();
   });
 
-  it("caches by request signature: identical asks classify once, arg key order does not matter", async () => {
+  it("does not cache ask verdicts: identical legacy asks classify each time, arg key order does not matter", async () => {
     const { service, subjects } = verdictService(async () => ({ decision: "ask", reason: "borderline" }));
+    const classifier = createPermissionClassifier({ model: lazyModel, verdictService: service });
+    await classifier.classify(input());
+    await classifier.classify(input());
+    await classifier.classify(input("Bash", "cmd", { command: "cmd", extra: 1 }));
+    await classifier.classify(input("Bash", "cmd", { extra: 1, command: "cmd" }));
+    expect(subjects).toHaveLength(4);
+  });
+
+  it("caches allow/deny verdicts by request signature regardless of arg key order", async () => {
+    const { service, subjects } = verdictService(async () => ({ decision: "allow", reason: "safe" }));
     const classifier = createPermissionClassifier({ model: lazyModel, verdictService: service });
     await classifier.classify(input());
     await classifier.classify(input());
@@ -67,7 +77,7 @@ describe("permission verdict classifier adapter (S3)", () => {
 
   it("evicts oldest signatures beyond the cache limit", async () => {
     const { service, subjects } = verdictService(async (subject) => ({
-      decision: "ask" as const,
+      decision: "allow" as const,
       reason: subject.resource.scope,
     }));
     const classifier = createPermissionClassifier({ model: lazyModel, verdictService: service });
@@ -95,9 +105,9 @@ describe("permission verdict classifier adapter (S3)", () => {
     expect(subjects).toHaveLength(2);
   });
 
-  it("a replayed ask after a human deny never auto-allows, even with a warm adapter cache", async () => {
-    // 复审不变量（涌现语义）：缓存 allow 只可能出现在"分类器已放行"的请求上；
-    // 人类拒绝过的请求其缓存条目只能是 ask——回放必须再次回到人类面前。
+  it("a replayed ask after a human deny asks twice without caching the ask verdict", async () => {
+    // 安全不变量：ask 结果不进入缓存；重放必须再次经过判定与人工询问，
+    // 不能因先前的无意见或人工拒绝而自动放行。
     let verdictCount = 0;
     const { service } = verdictService(async () => {
       verdictCount += 1;
@@ -118,10 +128,10 @@ describe("permission verdict classifier adapter (S3)", () => {
     const meta = { readOnly: false, sideEffect: "process" as const };
     const first = await engine.resolve(input().request, meta);
     expect(first).toMatchObject({ decision: "deny", via: "ask" });
-    // 服务此刻翻脸也想 allow：已缓存的 ask 必须继续升级给人类，不得自动放行。
+    // 服务此刻翻脸也想 allow：无意见不缓存，第二次必须重新分类并继续交给人类。
     const second = await engine.resolve(input().request, meta);
     expect(second).toMatchObject({ decision: "deny", via: "ask" });
     expect(deciderRequests).toHaveLength(2);
-    expect(verdictCount).toBe(1); // 第二次走缓存，不再消费一次判定调用
+    expect(verdictCount).toBe(2);
   });
 });

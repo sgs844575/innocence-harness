@@ -5,19 +5,28 @@ export function Switch({
   label,
   disabled,
   tone = "accent",
+  labelledBy,
+  describedBy,
+  busy,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
   disabled?: boolean;
   tone?: "accent" | "neutral";
+  labelledBy?: string;
+  describedBy?: string;
+  busy?: boolean;
 }): React.JSX.Element {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
-      aria-label={label}
+      aria-label={labelledBy ? undefined : label}
+      aria-labelledby={labelledBy}
+      aria-describedby={describedBy}
+      aria-busy={busy}
       title={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}

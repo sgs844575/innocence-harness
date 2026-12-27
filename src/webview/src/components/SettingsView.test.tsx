@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HarnessSettings } from "../../../shared/ipc";
+import type { HarnessSettingsPatch } from "../../../shared/settingsPatch";
 import { createT } from "../lib/i18n";
 import { SettingsView } from "./SettingsView";
 
@@ -10,7 +11,13 @@ vi.mock("./settings/PermissionsPanel", () => ({
   PermissionsPanel: (props: Record<string, unknown>) => {
     projectRules(props);
     return (
-      <section data-testid="permissions-panel" data-session-id={String(props.sessionId ?? "missing")} data-workspace-root={String(props.workspaceRoot ?? "missing")}>
+      <section
+        data-testid="permissions-panel"
+        data-session-id={String(props.sessionId ?? "missing")}
+        data-workspace-root={String(props.workspaceRoot ?? "missing")}
+        data-has-settings={String(props.settings !== undefined && props.settings !== null)}
+        data-has-patch={String(props.onPatchSettings !== undefined)}
+      >
         <span>mock project rules</span>
       </section>
     );
@@ -60,6 +67,54 @@ function optionByValue(value: string): HTMLElement {
 }
 
 describe("SettingsView 权限与安全", () => {
+  it("G-09a 把完整设置和现有补丁回调传给权限面板，G-04 会话作用域不变", () => {
+    const onPatchSettings = vi.fn<(patch: HarnessSettingsPatch) => void>();
+    render(
+      <SettingsView
+        t={createT("zh-CN")}
+        settings={{ ...settings, permissionClassifier: true }}
+        appInfo={null}
+        section="permissions"
+        sessionId="session-a"
+        permissionWorkspace="D:/Projects/alpha"
+        onPatchSettings={onPatchSettings}
+        onSetTheme={() => {}}
+      />,
+    );
+    const panel = screen.getByTestId("permissions-panel");
+    expect(panel).toHaveAttribute("data-session-id", "session-a");
+    expect(panel).toHaveAttribute("data-workspace-root", "D:/Projects/alpha");
+    expect(panel).toHaveAttribute("data-has-settings", "true");
+    expect(panel).toHaveAttribute("data-has-patch", "true");
+    expect(projectRules).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: "session-a",
+      workspaceRoot: "D:/Projects/alpha",
+      settings: expect.objectContaining({ permissionClassifier: true }),
+      onPatchSettings,
+    }));
+  });
+
+  it("G-09a 优先把可传播写入失败的异步回调传给权限面板", () => {
+    const onPatchSettings = vi.fn<(patch: HarnessSettingsPatch) => void>();
+    const onPatchPermissionSettings = vi.fn<(patch: HarnessSettingsPatch) => Promise<void>>(async () => {});
+    render(
+      <SettingsView
+        t={createT("zh-CN")}
+        settings={settings}
+        appInfo={null}
+        section="permissions"
+        sessionId="session-a"
+        permissionWorkspace="D:/Projects/alpha"
+        onPatchSettings={onPatchSettings}
+        onPatchPermissionSettings={onPatchPermissionSettings}
+        onSetTheme={() => {}}
+      />,
+    );
+    expect(screen.getByTestId("permissions-panel")).toHaveAttribute("data-has-patch", "true");
+    expect(projectRules).toHaveBeenCalledWith(expect.objectContaining({ onPatchSettings: onPatchPermissionSettings }));
+    expect(projectRules).not.toHaveBeenCalledWith(expect.objectContaining({ onPatchSettings }));
+  });
+
   it("按会话 id 绑定权限分区，不回落到全局工作区", () => {
     render(
       <SettingsView

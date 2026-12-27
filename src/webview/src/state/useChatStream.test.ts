@@ -136,6 +136,21 @@ describe("useChatStream 权限请求", () => {
     expect(result.current.permissionDenialOpen).toEqual({ r1: true });
   });
 
+  it("关闭转人工拒绝编辑器后保留附注，不再从旧快照恢复展开状态", async () => {
+    const event = { ...permission("r1"), precheck: { decision: "ask", fallback: "undecided" } } as const;
+    bridge.chatPendingPermissions.mockResolvedValue([event]);
+    const { result } = mount();
+    await waitFor(() => expect(result.current.pendingPermissions).toEqual([event]));
+    act(() => result.current.setPermissionDenialOpen("r1", true));
+    act(() => result.current.setPermissionNote("r1", "核对范围"));
+    expect(result.current.permissionDenialOpen).toEqual({ r1: true });
+    act(() => result.current.setPermissionDenialOpen("r1", false));
+    expect(result.current.permissionDenialOpen).toEqual({});
+    expect(result.current.permissionNotes).toEqual({ r1: "核对范围" });
+    expect(result.current.pendingPermissions).toEqual([event]);
+    expect(bridge.respondChatPermission).not.toHaveBeenCalled();
+  });
+
   it("补卡在途时到达的新请求不被旧快照覆盖", async () => {
     const snapshot = deferred<ChatPermissionEvent[]>();
     bridge.chatPendingPermissions.mockReturnValue(snapshot.promise);

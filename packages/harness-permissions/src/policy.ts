@@ -1,3 +1,5 @@
+import type { PermissionPrecheck } from "./classifier";
+
 /** full = 完全访问：连项目 deny 规则也跳过，一切自动放行（对应 UI 的橙色盾牌档）。 */
 export type PermissionMode = "auto" | "ask" | "plan" | "full";
 
@@ -50,6 +52,8 @@ export interface PermissionRequest {
   args: Record<string, unknown>;
   /** Tool-call correlation id supplied by the loop; never a policy input. */
   toolCallId?: string;
+  /** Transient precheck metadata, copied only onto the escalation request. */
+  precheck?: PermissionPrecheck;
   /** Present only when the runtime knows the actual initiator. */
   origin?: PermissionOrigin;
 }

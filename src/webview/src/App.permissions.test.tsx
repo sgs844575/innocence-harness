@@ -1,16 +1,16 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InnocenceCodeApi, Session } from "../../shared/ipc";
 import { App } from "./App";
 
-const sessionBinding = vi.hoisted(() => ({ controller: null as null | Record<string, unknown> }));
+const sessionBinding = vi.hoisted(() => ({ controller: null as null | Record<string, unknown>, failed: vi.fn() }));
 const bridge = vi.hoisted(() => ({
   listSessions: vi.fn(),
   onSessionsChanged: vi.fn(),
   listMessages: vi.fn(),
   getHarnessSettings: vi.fn(),
-  patchHarnessSettings: vi.fn(),
+  setHarnessSettings: vi.fn(),
   listPendingQuestions: vi.fn(),
   chatPendingPermissions: vi.fn(),
   queryContextUsage: vi.fn(),
@@ -81,13 +81,15 @@ vi.mock("./components/ChatView", () => ({
 }));
 
 vi.mock("./components/SettingsView", () => ({
-  SettingsView: (props: { section: string; sessionId?: string; permissionWorkspace?: string }) => (
+  SettingsView: (props: { section: string; sessionId?: string; permissionWorkspace?: string; onPatchPermissionSettings?: (patch: { permissionClassifier: boolean }) => Promise<void> }) => (
     <div
       data-testid="mock-settings-view"
       data-section={props.section}
       data-session-id={props.sessionId ?? "missing"}
       data-permission-workspace={props.permissionWorkspace ?? "missing"}
-    />
+    >
+      <button onClick={() => props.onPatchPermissionSettings?.({ permissionClassifier: true }).catch(sessionBinding.failed)}>启用预审</button>
+    </div>
   ),
 }));
 
@@ -152,7 +154,7 @@ beforeEach(() => {
   bridge.getTheme.mockResolvedValue({ mode: "dark", resolved: "dark" });
   bridge.onThemeChanged.mockReturnValue(() => {});
   bridge.getHarnessSettings.mockResolvedValue(settings);
-  bridge.patchHarnessSettings.mockResolvedValue(settings);
+  bridge.setHarnessSettings.mockResolvedValue(settings);
   bridge.getDataRoot.mockResolvedValue({ path: "D:/Projects/app-data" });
   bridge.getTerminalFont.mockResolvedValue(null);
   bridge.listMessages.mockResolvedValue([]);
@@ -172,7 +174,16 @@ afterEach(() => {
   delete (window as { innocencecode?: unknown }).innocencecode;
 });
 
-describe("App G-04 当前会话设置绑定", () => {
+describe("App 权限设置绑定", () => {
+  it("预审开关只提交单项补丁，并把保存失败交给权限页", async () => {
+    const failure = new Error("settings unavailable");
+    bridge.setHarnessSettings.mockRejectedValueOnce(failure);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "启用预审" }));
+    expect(bridge.setHarnessSettings).toHaveBeenCalledWith({ permissionClassifier: true });
+    await waitFor(() => expect(sessionBinding.failed).toHaveBeenCalledWith(failure));
+  });
+
   it("权限分区使用会话自身项目根，不取全局工作区", () => {
     render(<App />);
     const view = screen.getByTestId("mock-settings-view");

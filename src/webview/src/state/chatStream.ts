@@ -41,7 +41,7 @@ function emptyPermissions() {
   return { pendingPermissions: [], permissionNotes: {}, permissionDenialOpen: {} };
 }
 
-function keepDraftsForRequests(state: ChatStreamState, requests: ChatPermissionEvent[]): PermissionDrafts {
+function keepDraftsForRequests(state: PermissionDrafts, requests: ChatPermissionEvent[]): PermissionDrafts {
   const ids = new Set(requests.map((request) => request.requestId));
   return {
     permissionNotes: Object.fromEntries(Object.entries(state.permissionNotes).filter(([id]) => ids.has(id))),
@@ -124,16 +124,12 @@ function reducePermission(state: ChatStreamState, action: ChatStreamAction): Cha
         seen.add(event.requestId);
         return true;
       });
-      const drafts = keepDraftsForRequests(state, events);
-      const permissionNotes = Object.fromEntries(Object.entries({
-        ...drafts.permissionNotes,
-        ...action.drafts?.permissionNotes,
-      }).filter(([id]) => seen.has(id)));
-      const permissionDenialOpen = Object.fromEntries(Object.entries({
-        ...drafts.permissionDenialOpen,
-        ...action.drafts?.permissionDenialOpen,
-      }).filter(([id]) => seen.has(id)));
-      return streamState({ ...state, pendingPermissions: events, permissionNotes, permissionDenialOpen });
+      // 生命周期快照中的空映射也有效，不能用旧状态重新展开已关闭的编辑区。
+      const drafts = keepDraftsForRequests({
+        permissionNotes: action.drafts?.permissionNotes ?? state.permissionNotes,
+        permissionDenialOpen: action.drafts?.permissionDenialOpen ?? state.permissionDenialOpen,
+      }, events);
+      return streamState({ ...state, pendingPermissions: events, ...drafts });
     }
     case "permission-settled": {
       if (!state.pendingPermissions.some((request) => request.sessionId === action.sessionId && request.requestId === action.requestId)) return state;

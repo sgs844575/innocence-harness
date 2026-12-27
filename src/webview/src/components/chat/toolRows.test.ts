@@ -90,6 +90,45 @@ describe("buildToolRows", () => {
     ]);
   });
 
+  it("预审按 toolCallId 投影，保留允许、拒绝、缓存与回落原因", () => {
+    const rows = buildToolRows([
+      { type: "toolCall", id: "allow", toolName: "Read", args: { path: "docs/a.md" } },
+      { type: "toolResult", toolCallId: "allow", content: "ok", isError: false, precheck: { decision: "allow", reason: "只读访问。" } },
+      { type: "toolCall", id: "cached", toolName: "Edit", args: { path: "docs/b.md" } },
+      { type: "toolResult", toolCallId: "cached", content: "ok", isError: false, precheck: { decision: "allow", reason: "改动可逆。", cached: true } },
+      { type: "toolCall", id: "deny", toolName: "Bash", args: { command: "rm -rf build/dist" } },
+      { type: "toolResult", toolCallId: "deny", content: "denied", isError: true, precheck: { decision: "deny", reason: "超出请求范围。" } },
+      { type: "toolCall", id: "ask", toolName: "Write", args: { path: "docs/c.md" } },
+      { type: "toolResult", toolCallId: "ask", content: "ok", isError: false, precheck: { decision: "ask", fallback: "timeout" } },
+      { type: "toolCall", id: "legacy", toolName: "Read", args: { path: "docs/old.md" } },
+      { type: "toolResult", toolCallId: "legacy", content: "ok", isError: false },
+    ]);
+    expect(rows.map((row) => row.precheck)).toEqual([
+      { decision: "allow", reason: "只读访问。" },
+      { decision: "allow", reason: "改动可逆。", cached: true },
+      { decision: "deny", reason: "超出请求范围。" },
+      { decision: "ask", fallback: "timeout" },
+      undefined,
+    ]);
+  });
+
+  it("不从权限来源推断预审，忽略非法运行时预审数据", () => {
+    const malformed = [
+      null,
+      "allow",
+      { decision: "allow" },
+      { decision: "allow", reason: 7 },
+      { decision: "deny", reason: "ok", cached: "yes" },
+      { decision: "ask", fallback: "unknown", reason: "ok" },
+      { decision: "ask", fallback: "error", reason: 7 },
+    ];
+    const parts = malformed.map((precheck, index) => [
+      { type: "toolCall" as const, id: `c${index}`, toolName: "Read", args: { path: `docs/${index}.md` } },
+      { type: "toolResult" as const, toolCallId: `c${index}`, content: "ok", isError: false, permissionSource: "projectAllow" as const, precheck },
+    ]).flat() as unknown as MessagePart[];
+    expect(buildToolRows(parts).map((row) => row.precheck)).toEqual(malformed.map(() => undefined));
+  });
+
   it("回执目标使用实际文件路径或计划摘要/首行，不采用模拟结果文本", () => {
     const plan = "第一步：核对配置。\n第二步：整理命令。\n最后一行：运行检查。";
     const rows = buildToolRows([

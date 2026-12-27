@@ -8,10 +8,12 @@ import type {
   PolicyRule,
   ToolSideEffect,
 } from "./policy";
-import type {
-  PermissionClassification,
-  PermissionClassifier,
-  PermissionDenialNote,
+import {
+  normalizePrecheck,
+  type PermissionClassificationInput,
+  type PermissionClassifier,
+  type PermissionDenialNote,
+  type PermissionPrecheck,
 } from "./classifier";
 import { normalizeRulePaths } from "./path-normalize";
 
@@ -72,6 +74,8 @@ export interface PermissionResolution {
   source?: "project" | "session" | "plugin";
   /** Present only when the request carried a known origin. */
   origin?: PermissionOrigin;
+  /** Transient precheck metadata for receipts and escalation display; never persisted. */
+  precheck?: PermissionPrecheck;
 }
 
 /** Detailed loop-only result; the note never enters the durable resolution. */
@@ -274,7 +278,13 @@ export class PermissionEngine {
     toolMeta: { readOnly: boolean; sideEffect?: ToolSideEffect },
     signal?: AbortSignal,
   ): Promise<PermissionResolveResult> {
-    const resolution = (decision: PermissionResolution["decision"], via: PermissionResolution["via"], reason: string, source?: PermissionResolution["source"]): PermissionResolution => {
+    const resolution = (
+      decision: PermissionResolution["decision"],
+      via: PermissionResolution["via"],
+      reason: string,
+      source?: PermissionResolution["source"],
+      precheck?: PermissionPrecheck,
+    ): PermissionResolution => {
       const reasonCode = via === "ask" && decision === "deny" ? "askDenied" : via;
       return {
         decision,
@@ -283,6 +293,7 @@ export class PermissionEngine {
         reasonCode,
         ...(source ? { source } : {}),
         ...(request.origin ? { origin: request.origin } : {}),
+        ...(precheck ? { precheck } : {}),
       };
     };
     const normalized = normalizeRulePaths({
@@ -341,39 +352,56 @@ export class PermissionEngine {
       };
     }
 
-    // S3 评估轮：仅在 ask 边界、静态规则与会话授权之后；分类器抛错/无意见
-    // 一律回落用户询问（fail-closed，绝不因分类器故障而放行）。
+    let precheck: PermissionPrecheck | undefined;
     if (!planMustAsk && this.classifier) {
-      let classification: PermissionClassification | undefined;
-      const { toolCallId: _toolCallId, ...classificationRequest } = request;
+      const { toolCallId: _toolCallId, precheck: _precheck, ...classificationRequest } = request;
+      const input: PermissionClassificationInput = {
+        request: classificationRequest,
+        tool: { readOnly: toolMeta.readOnly, sideEffect: toolMeta.sideEffect ?? "unknown" },
+        recentDenials: [...this.recentDenials],
+      };
       try {
-        classification = await awaitWithSignal(this.classifier.classify({
-          request: classificationRequest,
-          tool: { readOnly: toolMeta.readOnly, sideEffect: toolMeta.sideEffect ?? "unknown" },
-          recentDenials: [...this.recentDenials],
-        }), signal);
+        if (this.classifier.classifyDetailed) {
+          const detailed = await awaitWithSignal(
+            signal
+              ? this.classifier.classifyDetailed(input, signal)
+              : this.classifier.classifyDetailed(input),
+            signal,
+          );
+          precheck = normalizePrecheck(detailed);
+        } else {
+          const classification = await awaitWithSignal(this.classifier.classify(input), signal);
+          if (classification?.decision === "allow" && classification.reason.trim() !== "") {
+            return { resolution: resolution("allow", "classifier", classification.reason) };
+          }
+          if (classification?.decision === "deny" && classification.reason.trim() !== "") {
+            return { resolution: resolution("deny", "classifier", classification.reason) };
+          }
+        }
       } catch (error) {
         if (signal?.aborted || (typeof error === "object" && error !== null && (error as { name?: string }).name === "AbortError")) {
           throw abortError();
         }
-        classification = undefined;
+        precheck = { decision: "ask", fallback: "error" };
       }
-      if (classification?.decision === "allow") {
-        return { resolution: resolution("allow", "classifier", classification.reason) };
+      if (precheck?.decision === "allow") {
+        return { resolution: resolution("allow", "classifier", precheck.reason, undefined, precheck) };
       }
-      if (classification?.decision === "deny") {
-        return { resolution: resolution("deny", "classifier", classification.reason) };
+      if (precheck?.decision === "deny") {
+        return { resolution: resolution("deny", "classifier", precheck.reason, undefined, precheck) };
       }
     }
 
     const answer = await awaitWithSignal(
-      signal ? this.decider.ask(request, signal) : this.decider.ask(request),
+      signal
+        ? this.decider.ask(precheck ? { ...request, precheck } : request, signal)
+        : this.decider.ask(precheck ? { ...request, precheck } : request),
       signal,
     );
     if (signal?.aborted) throw abortError();
     const decision = typeof answer === "string" ? { response: answer } : answer;
     if (decision.response === "allow") {
-      return { resolution: resolution("allow", "ask", "用户本次允许") };
+      return { resolution: resolution("allow", "ask", "用户本次允许", undefined, precheck) };
     }
     if (decision.response === "allowSession") {
       if (!isPlanResource) this.sessionGrants.add(key);
@@ -382,11 +410,13 @@ export class PermissionEngine {
           "allow",
           "ask",
           isPlanResource ? "用户本次允许" : `用户允许（会话内 ${key.split("\u0000")[3]}）`,
+          undefined,
+          precheck,
         ),
       };
     }
     return {
-      resolution: resolution("deny", "ask", "用户拒绝"),
+      resolution: resolution("deny", "ask", "用户拒绝", undefined, precheck),
       ...(decision.response === "deny" && typeof decision.note === "string" && decision.note.trim().length > 0
         ? { denialNote: decision.note }
         : {}),

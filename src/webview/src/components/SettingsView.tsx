@@ -55,6 +55,8 @@ interface Props {
   /** 当前分区（由设置侧栏驱动）。 */
   section: SettingsSection;
   onPatchSettings: (patch: HarnessSettingsPatch) => void;
+  /** 权限预审需要可传播的写入失败；缺省时沿用现有设置回调。 */
+  onPatchPermissionSettings?: (patch: HarnessSettingsPatch) => Promise<void>;
   onPatchBrowserSettings?: (patch: HarnessSettingsPatch) => Promise<void>;
   onPatchComputerSettings?: (patch: HarnessSettingsPatch) => Promise<void>;
   onPatchMemorySettings?: (patch: HarnessSettingsPatch) => Promise<void>;
@@ -167,7 +169,7 @@ function CodePreviewCard({
   );
 }
 
-export function SettingsView({ t, settings, appInfo, section, onPatchSettings, onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi, hooksApi, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace, sessionId = "", permissionWorkspace = "", onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onMatchModel, onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme }: Props): React.JSX.Element {
+export function SettingsView({ t, settings, appInfo, section, onPatchSettings, onPatchPermissionSettings, onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi, hooksApi, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace, sessionId = "", permissionWorkspace = "", onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onMatchModel, onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme }: Props): React.JSX.Element {
   return (
     <div className="scrollbar-thin h-full overflow-y-auto p-6">
       {section === "skills" && <SkillsPanel t={t} api={skillsApi} onCreate={onCreateSkill} />}
@@ -180,7 +182,13 @@ export function SettingsView({ t, settings, appInfo, section, onPatchSettings, o
       {section === "browser" && <BrowserPanel t={t} settings={settings} onPatchSettings={onPatchBrowserSettings ?? onPatchSettings} onClearData={onClearBrowserData} />}
       {section === "computer" && <ComputerPanel t={t} settings={settings} onPatchSettings={onPatchComputerSettings ?? onPatchSettings} />}
       {section === "permissions" && (
-        <PermissionsPanel t={t} sessionId={sessionId} workspaceRoot={permissionWorkspace} />
+        <PermissionsPanel
+          t={t}
+          sessionId={sessionId}
+          workspaceRoot={permissionWorkspace}
+          settings={settings}
+          onPatchSettings={onPatchPermissionSettings ?? onPatchSettings}
+        />
       )}
       {section === "general" && settings && (
         <GeneralPanel

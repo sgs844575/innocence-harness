@@ -16,6 +16,7 @@ import {
   type ChatPermissionEvent,
   type ChatToolEvent,
   type PermissionChoice,
+  type PermissionPrecheck,
   type PermissionSource,
 } from "../shared/ipc";
 import * as sessions from "./sessions";
@@ -61,13 +62,13 @@ export function createRuntimeHooks(
   permissionRoot?: (sessionId: string) => string | undefined,
 ): RuntimeHooks {
   // 权限决议先于工具结果到达。按回合和调用分别关联，旧事件不推断来源。
-  type Receipt = { source: PermissionSource; note?: string };
+  type Receipt = { source?: PermissionSource; note?: string; precheck?: PermissionPrecheck };
   const receipts = new Map<string, Map<string, Receipt>>();
   const turnKey = (sessionId: string, messageId: string) => JSON.stringify([sessionId, messageId]);
-  function recordReceipt(sessionId: string, messageId: string, id: string, source: PermissionSource, note?: string) {
+  function recordReceipt(sessionId: string, messageId: string, id: string, receipt: Receipt) {
     const key = turnKey(sessionId, messageId);
     const byCall = receipts.get(key) ?? new Map<string, Receipt>();
-    byCall.set(id, { source, note });
+    byCall.set(id, { ...byCall.get(id), ...receipt });
     receipts.set(key, byCall);
   }
   return {
@@ -77,7 +78,8 @@ export function createRuntimeHooks(
       const source = resolution.source === "project"
         ? resolution.decision === "allow" ? "projectAllow" : "projectDeny"
         : resolution.source === "session" && resolution.via === "sessionGrant" ? "sessionGrant" : undefined;
-      if (source) recordReceipt(sessionId, messageId, id, source);
+      if (source) recordReceipt(sessionId, messageId, id, { source });
+      if (resolution.precheck) recordReceipt(sessionId, messageId, id, { precheck: resolution.precheck });
     },
     onDelta: (sessionId, messageId, delta) => {
       // Automation-injected loop turns report their reply text through the
@@ -104,11 +106,13 @@ export function createRuntimeHooks(
               durationMs: part.durationMs,
               invocationId: part.invocationId,
             };
+      let precheck: PermissionPrecheck | undefined;
       if (normalized.type === "toolResult") {
         const key = turnKey(sessionId, messageId);
         const byCall = receipts.get(key);
         const receipt = byCall?.get(normalized.toolCallId);
-        if (receipt) {
+        precheck = receipt?.precheck;
+        if (receipt?.source) {
           normalized.permissionSource = receipt.source;
           // 只标记原样出现在此次拒绝结果末尾的附注，避免解析提示词或重复落盘。
           if (receipt.note && normalized.isError && normalized.content.endsWith(receipt.note)) {
@@ -121,7 +125,9 @@ export function createRuntimeHooks(
       sessions.updateMessage(sessionId, messageId, (m) => {
         m.parts.push(normalized);
       });
-      send(IPC.chatTool, { sessionId, messageId, part: normalized });
+      // 预审理由只发给本次调用的界面，不能改动上面已交给会话存储的对象。
+      const livePart = precheck ? { ...normalized, precheck } : normalized;
+      send(IPC.chatTool, { sessionId, messageId, part: livePart });
     },
     onThinking: (sessionId, messageId, delta) => {
       sessions.updateMessage(sessionId, messageId, (m) => {
@@ -184,6 +190,7 @@ export function createRuntimeHooks(
         messageId,
         requestId: ask.requestId,
         ...(origin ? { origin } : {}),
+        ...(ask.call.precheck ? { precheck: ask.call.precheck } : {}),
         toolName: ask.call.toolName,
         args: ask.call.args,
         resource: { ...ask.call.resource },
@@ -199,7 +206,7 @@ export function createRuntimeHooks(
           // 只有显式决定带回执，超时和停止不能冒充用户拒绝。
           if (receipt && ask.call.toolCallId && origin?.kind !== "subagent") {
             const withNote = receipt === "deniedNote" || receipt === "savedDenyNote";
-            recordReceipt(sessionId, messageId, ask.call.toolCallId, receipt, withNote ? note : undefined);
+            recordReceipt(sessionId, messageId, ask.call.toolCallId, { source: receipt, note: withNote ? note : undefined });
           }
           signal?.removeEventListener("abort", cancel);
           pendingAsks.delete(ask.requestId);

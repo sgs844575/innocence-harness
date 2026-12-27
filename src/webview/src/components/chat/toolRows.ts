@@ -1,6 +1,6 @@
 // 工具行模型（纯函数，可单测）：toolCall/toolResult 配对成紧凑行——
 // 动词（编辑/写入/读取/终端…）+ 标题（文件名/命令）+ 路径 + ±diff 计数。
-import type { MessagePart, PermissionSource, ToolCallPart, ToolResultPart } from "../../../../shared/ipc";
+import type { MessagePart, PermissionPrecheck, PermissionSource, ToolCallPart, ToolResultPart } from "../../../../shared/ipc";
 
 export interface ToolRowModel {
   id: string;
@@ -25,6 +25,8 @@ export interface ToolRowModel {
   permissionTarget?: string;
   /** 宿主标出的拒绝附注后缀；不解析模型文本。 */
   permissionNote?: string;
+  /** 与结果按调用 ID 关联的预审；旧记录或非法值缺失时不推断。 */
+  precheck?: PermissionPrecheck;
   /** 编辑/写入展开的 diff 明细（删除行/新增行原文）。 */
   diff?: { removed: string; added: string };
   /** 终端展开的命令摘要。 */
@@ -161,6 +163,30 @@ function permissionNote(source: PermissionSource | undefined, content: string | 
   return note.trim().length > 0 ? note : undefined;
 }
 
+function validPrecheck(value: unknown): PermissionPrecheck | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const candidate = value as { decision?: unknown; reason?: unknown; cached?: unknown; fallback?: unknown };
+  if (candidate.decision === "allow" || candidate.decision === "deny") {
+    if (typeof candidate.reason !== "string") return undefined;
+    if (candidate.cached !== undefined && typeof candidate.cached !== "boolean") return undefined;
+    return {
+      decision: candidate.decision,
+      reason: candidate.reason,
+      ...(candidate.cached === true ? { cached: true } : {}),
+    };
+  }
+  if (candidate.decision === "ask") {
+    if (candidate.fallback !== "undecided" && candidate.fallback !== "timeout" && candidate.fallback !== "error") return undefined;
+    if (candidate.reason !== undefined && typeof candidate.reason !== "string") return undefined;
+    return {
+      decision: "ask",
+      fallback: candidate.fallback,
+      ...(candidate.reason !== undefined ? { reason: candidate.reason } : {}),
+    };
+  }
+  return undefined;
+}
+
 function permissionProjection(call: ToolCallPart, source: PermissionSource | undefined, content?: string, noteStart?: number) {
   const note = permissionNote(source, content, noteStart);
   return {
@@ -182,6 +208,7 @@ export function buildToolRows(parts: readonly MessagePart[]): ToolRowModel[] {
       isError: result?.isError === true,
       resultText: result?.content,
       ...(result?.permissionSource ? permissionProjection(call, result.permissionSource, result.content, result.permissionNoteStart) : {}),
+      ...(result?.precheck ? { precheck: validPrecheck(result.precheck) } : {}),
     };
   });
 }

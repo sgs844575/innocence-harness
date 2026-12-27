@@ -1045,6 +1045,7 @@ export function App(): React.JSX.Element {
               onPatchSettings={patchSettings}
               onPatchBrowserSettings={patch}
               onPatchComputerSettings={patch}
+              onPatchPermissionSettings={patch}
               onPatchMemorySettings={patch}
               memoryApi={hasBridge() ? api : undefined}
               mcpApi={hasBridge() ? api : undefined}

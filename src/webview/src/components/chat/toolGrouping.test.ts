@@ -153,6 +153,15 @@ describe("groupToolRows", () => {
   it("空输入 → 空列表", () => {
     expect(groupToolRows([], ALL_ON)).toEqual([]);
   });
+
+  it("连续带预审的工具行不折叠，逐调用理由保持可见", () => {
+    const rows = ["a", "b", "c"].map((id) => row({
+      id,
+      title: `${id}.md`,
+      precheck: { decision: "allow" as const, reason: `只读 ${id}` },
+    }));
+    expect(groupToolRows(rows, ALL_ON)).toEqual(rows.map((item) => ({ kind: "row", row: item })));
+  });
 });
 
 describe("streamDisplayFromSettings", () => {

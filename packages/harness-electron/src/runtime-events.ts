@@ -17,6 +17,7 @@ export function toRuntimePermissionEvent(
       via: event.resolution.via,
       decision: event.resolution.decision,
       ...(event.resolution.source ? { source: event.resolution.source } : {}),
+      ...(event.resolution.precheck ? { precheck: event.resolution.precheck } : {}),
     },
   };
 }

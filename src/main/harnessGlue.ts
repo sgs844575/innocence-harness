@@ -22,7 +22,6 @@ import {
   DEFAULT_ROUTE_ID,
   HarnessRuntime,
   DEFAULT_SETTINGS,
-  createPermissionClassifier,
   listModels,
   mergeSettings,
   resolvePresetMeta,
@@ -37,6 +36,7 @@ import { createSessionComposition } from "./pluginBoot";
 import { matchModelCatalog, mergeModelMeta } from "./modelCatalog";
 import { isWorktreeSession } from "./taskWorktreePredicate";
 import { buildProviderFromSettings } from "./pluginBoot/sessionComposition";
+import { sessionPrecheck } from "./sessionPrecheck";
 import { detectProjectTraits, type ProjectFacts } from "./pluginBoot/projectTraits";
 import { createHostTelemetry } from "./telemetry";
 import { createRuntimeHooks, cancelPendingAsks, type PendingPermissionRegistry } from "./runtimeHooks";
@@ -626,23 +626,11 @@ const runtime = new HarnessRuntime({
       taskId: context.taskId || undefined,
       routeId: context.routeId,
     }) || isForkWorktreeSession(context.sessionId),
-  // S3 权限分类器：设置开关开启时武装 ask 边界评估轮（副模型结构化判定，
-  // 失败/超时/无意见回落用户询问）。模型走当次 settings 快照的活跃供应商，
-  // 与 automation candidateModel 同一惰性解析路径；关闭时恒 undefined，
-  // 权限行为与既有完全一致。
-  permissionClassifierFor: (snapshot) =>
-    snapshot.permissionClassifier
-      ? createPermissionClassifier({
-          model: async (): Promise<ProviderModel> => {
-            const provider = await buildProviderFromSettings(await ensureBoot(), snapshot);
-            if (!("model" in provider)) {
-              throw new Error("configured provider does not expose a model");
-            }
-            return provider.model;
-          },
-          log: (level, msg, data) => logger[level](msg, data),
-        })
-      : undefined,
+  permissionClassifierFor: (snapshot) => sessionPrecheck(
+    snapshot,
+    async (current) => buildProviderFromSettings(await ensureBoot(), current),
+    { log: (level, msg, data) => logger[level](msg, data) },
+  ),
   // Project traits for the session's effective workspace: reads the root
   // package.json + directory listing + lockfiles, then derives the trait set
   // (pure detection lives in pluginBoot/projectTraits). Every read degrades
