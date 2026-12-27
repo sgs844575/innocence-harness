@@ -42,18 +42,18 @@ describe("install_user_plugin", () => {
   });
 
   it("never escapes the user root, even with overwrite requested", async () => {
-    // 根外目录（tmpdir）快照：调用前后必须无新增条目——若 id 校验放行
-    // ".."，本调用会直接在 tmpdir 写出 package.json 与 dist/。
-    const parent = join(root, "..");
-    const before = readdirSync(parent).sort();
-    const tool = createInstallUserPluginTool({ userRoot: root });
+    // 根外也放在本用例的隔离目录，避免并行测试写入系统临时目录干扰校验。
+    const userRoot = join(root, "plugins");
+    mkdirSync(userRoot);
+    const before = readdirSync(root).sort();
+    const tool = createInstallUserPluginTool({ userRoot });
     const res = await tool.execute(
       { id: "..", packageJson: "{}", indexJs: "x", overwrite: true },
       ctx,
     );
     expect(res.isError).toBe(true);
     expect(res.content).toContain("id 非法");
-    expect(readdirSync(parent).sort()).toEqual(before);
+    expect(readdirSync(root).sort()).toEqual(before);
   });
 
   it("refuses overwrite without the explicit flag", async () => {

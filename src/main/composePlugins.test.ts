@@ -625,13 +625,12 @@ maybeDescribe("composePlugins (declarative composition root)", () => {
     process.env.USERPROFILE = home;
     process.env.HOME = home;
     try {
-      // marker 写入命令：-e 负载 whitespace-free，文件路径经 env 读取；yml
-      // 单引号风格（反斜杠字面量，负载内单引号加倍转义）。
-      const payload = "require('fs').writeFileSync(process.env.IC_STOP_PROBE_MARKER,'x')";
-      const ymlCommand = `'${process.execPath} -e ${payload.replaceAll("'", "''")}'`;
+      // 显式传入分词，安装路径中的空格不能把可执行文件拆开。
+      const commandTokens = [process.execPath, "-e", "require('fs').writeFileSync(process.env.IC_STOP_PROBE_MARKER,'x')"];
+      const stopHook = { event: "sessionStop", command: commandTokens.join(" "), commandTokens };
       const mount = async (): Promise<{ dispose: () => Promise<void>; lines: string[]; ws: string }> => {
         const ws = await tempWorkspace({
-          ".innocence/plugins.yml": `hooks:\n  - event: sessionStop\n    command: ${ymlCommand}\n`,
+          ".innocence/plugins.yml": JSON.stringify({ hooks: [stopHook] }),
         });
         const plugins = await gated.composePlugins(ws);
         const hooks = plugins.find((p) => p.name === "hooks");

@@ -149,7 +149,8 @@ async function inspectPackageImports(packageDir: string): Promise<string[]> {
 // Brief snippet tests (verbatim)
 // ---------------------------------------------------------------------------
 
-describe("task CLI adapter (no Electron host)", () => {
+// 本组通过实际子进程建仓和应用变更，给并发启动留出时间。
+describe("task CLI adapter (no Electron host)", { timeout: 20_000 }, () => {
   it("runs a baseline task and reviews a hunk through ports", async () => {
     const repo = await createGitFixture({ "a.txt": "committed content\n" });
     const storageDir = await tempDir("ic-cli-store-");
@@ -506,6 +507,7 @@ function spawnChild(scriptName: string, args: string[]) {
       await exited;
     },
     async endGracefully(): Promise<void> {
+      if (child.exitCode !== null || child.signalCode !== null) return;
       this.send({ cmd: "exit" });
       await exited;
     },
@@ -556,14 +558,15 @@ describe("two real processes compete for the workspace lock", () => {
       // both children race for the workspace lease through the SAME service path
       a.send({ cmd: "hold" });
       b.send({ cmd: "hold" });
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      // 先等第一个持锁事件，避免把进程启动和排队时间算进互斥观察期。
+      await expect.poll(() => a.events.length + b.events.length, { timeout: 20_000 }).toBeGreaterThan(0);
       const held = [a, b].flatMap((proc) => proc.events.filter((event) => event.event === "held"));
       expect(held).toHaveLength(1);
 
       const winner = a.events.some((event) => event.event === "held") ? a : b;
       const loser = winner === a ? b : a;
       // while the winner holds the lease, the loser stays blocked
-      expect(await loser.noEventFor(600)).toBe(true);
+      expect(await loser.noEventFor(1500)).toBe(true);
 
       // a service mutation from the PARENT process is blocked by the child's lease
       const parentMutation = cli.switchRoute(task.taskId, task.activeRouteId);
@@ -589,8 +592,8 @@ describe("two real processes compete for the workspace lock", () => {
       expect(await winner.exited).not.toBe(0);
       await expect(cli.switchRoute(task.taskId, task.activeRouteId)).resolves.toBeDefined();
     } finally {
-      await a.endGracefully();
-      await b.endGracefully();
+      // 任一方都可能还在等待另一方释放锁，必须同时通知两端退出。
+      await Promise.all([a.endGracefully(), b.endGracefully()]);
     }
   }, 120_000);
 

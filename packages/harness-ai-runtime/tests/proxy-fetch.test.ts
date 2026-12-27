@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { clearProxyEnv } from "./proxy-env";
 import {
   resolveModelFetch,
   resetModelProxyDispatcher,
@@ -7,20 +8,10 @@ import {
 
 const PROXY_ENV = { env: { HTTPS_PROXY: "http://127.0.0.1:7890" } } as unknown as ModelFetchOptions;
 
-function withProxyEnv(run: () => void): void {
-  const saved = { ...process.env };
-  process.env.HTTPS_PROXY = "http://127.0.0.1:7890";
-  try {
-    run();
-  } finally {
-    for (const key of Object.keys(process.env)) {
-      if (!(key in saved)) delete process.env[key];
-    }
-    Object.assign(process.env, saved);
-  }
-}
-
-afterEach(() => resetModelProxyDispatcher());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  resetModelProxyDispatcher();
+});
 
 describe("resolveModelFetch", () => {
   it("prefers an explicitly injected fetch", () => {
@@ -29,6 +20,7 @@ describe("resolveModelFetch", () => {
   });
 
   it("attaches nothing when the environment declares no proxy", () => {
+    clearProxyEnv();
     expect(resolveModelFetch({ env: {} }).fetch).toBeUndefined();
     expect(resolveModelFetch({}).fetch).toBeUndefined();
   });
@@ -53,11 +45,12 @@ describe("resolveModelFetch", () => {
   });
 
   it("follows live process proxy settings for the default transport", () => {
-    withProxyEnv(() => {
-      const resolved = resolveModelFetch({});
-      expect(resolved.fetch).toBeDefined();
-      expect(resolved.fetch).not.toBe(globalThis.fetch);
-    });
+    vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:7890");
+    const resolved = resolveModelFetch({});
+    expect(resolved.fetch).toBeDefined();
+    expect(resolved.fetch).not.toBe(globalThis.fetch);
+    vi.unstubAllEnvs();
+    clearProxyEnv();
     expect(resolveModelFetch({}).fetch).toBeUndefined();
   });
 });

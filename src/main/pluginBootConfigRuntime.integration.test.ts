@@ -1,6 +1,6 @@
 // Real boot and route-loader coverage for config-invalid and optional entry
 // isolation. Uses the staged distribution tree, not direct resolver calls.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -21,6 +21,16 @@ function tempRoot(prefix: string): string {
   const root = mkdtempSync(path.join(tmpdir(), prefix));
   roots.push(root);
   return root;
+}
+
+// 用例仅修改插件树，依赖通过目录链接共享。临时目录清理不会碰到
+// 已加载的原生模块，也不会删除 staging 中的依赖。
+function isolatedPlugins(prefix: string): string {
+  const root = tempRoot(prefix);
+  const plugins = path.join(root, "plugins");
+  cpSync(paths.builtinRoot, plugins, { recursive: true });
+  symlinkSync(path.join(path.dirname(paths.builtinRoot), "node_modules"), path.join(root, "node_modules"), "junction");
+  return plugins;
 }
 
 // 密闭性：composePlugins 现算扫描用户根（缺省回落 ~/.innocence/plugins），
@@ -71,12 +81,7 @@ maybeDescribe("plugin boot config and route loader", () => {
   it("user invalid skills config disables its dependent and still builds a session", { timeout: 20_000 }, async () => {
     const home = tempRoot("ic-invalid-user-home-");
     const workspace = tempRoot("ic-invalid-user-workspace-");
-    const resources = tempRoot("ic-invalid-user-resources-");
-    const pluginRoot = path.join(resources, "plugins");
-    cpSync(paths.builtinRoot, pluginRoot, { recursive: true });
-    cpSync(path.join(path.dirname(paths.builtinRoot), "node_modules"), path.join(resources, "node_modules"), {
-      recursive: true,
-    });
+    const pluginRoot = isolatedPlugins("ic-invalid-user-resources-");
     const manifestFile = path.join(pluginRoot, "manifest.json");
     const manifest = JSON.parse(readFileSync(manifestFile, "utf8")) as { plugins: Array<Record<string, unknown>> };
     manifest.plugins.push({ id: "dependent", dependencies: ["skills"] });
@@ -178,12 +183,7 @@ maybeDescribe("plugin boot config and route loader", () => {
   });
 
   it("does not resolve a disabled factory child", { timeout: 20_000 }, async () => {
-    const resources = tempRoot("ic-disabled-group-factory-resources-");
-    const pluginRoot = path.join(resources, "plugins");
-    cpSync(paths.builtinRoot, pluginRoot, { recursive: true });
-    cpSync(path.join(path.dirname(paths.builtinRoot), "node_modules"), path.join(resources, "node_modules"), {
-      recursive: true,
-    });
+    const pluginRoot = isolatedPlugins("ic-disabled-group-factory-resources-");
     rmSync(path.join(pluginRoot, "skills"), { recursive: true, force: true });
     const workspace = tempRoot("ic-disabled-group-factory-workspace-");
     mkdirSync(path.join(workspace, ".innocence"), { recursive: true });
@@ -255,12 +255,7 @@ maybeDescribe("plugin boot config and route loader", () => {
   });
 
   it("rethrows transactional group failures instead of isolating them", { timeout: 20_000 }, async () => {
-    const resources = tempRoot("ic-group-failure-resources-");
-    const pluginRoot = path.join(resources, "plugins");
-    cpSync(paths.builtinRoot, pluginRoot, { recursive: true });
-    cpSync(path.join(path.dirname(paths.builtinRoot), "node_modules"), path.join(resources, "node_modules"), {
-      recursive: true,
-    });
+    const pluginRoot = isolatedPlugins("ic-group-failure-resources-");
     const manifestFile = path.join(pluginRoot, "manifest.json");
     const manifest = JSON.parse(readFileSync(manifestFile, "utf8")) as { plugins: Array<Record<string, unknown>> };
     manifest.plugins.push({ id: "missing", dependencies: [] });
@@ -290,12 +285,7 @@ maybeDescribe("plugin boot config and route loader", () => {
     await host.disposePluginBoot();
   });
   it("mounts route loader entries and isolates apply and import failures", { timeout: 20_000 }, async () => {
-    const resources = tempRoot("ic-route-loader-resources-");
-    const pluginRoot = path.join(resources, "plugins");
-    cpSync(paths.builtinRoot, pluginRoot, { recursive: true });
-    cpSync(path.join(path.dirname(paths.builtinRoot), "node_modules"), path.join(resources, "node_modules"), {
-      recursive: true,
-    });
+    const pluginRoot = isolatedPlugins("ic-route-loader-resources-");
     const manifestFile = path.join(pluginRoot, "manifest.json");
     const manifest = JSON.parse(readFileSync(manifestFile, "utf8")) as { plugins: Array<Record<string, unknown>> };
     manifest.plugins.push({ id: "failing", dependencies: [] }, { id: "missing", dependencies: [] });

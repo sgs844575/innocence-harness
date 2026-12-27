@@ -77,7 +77,8 @@ interface AcceptanceResult {
 
 async function runAcceptance(repoRoot: string): Promise<AcceptanceResult> {
   const vitest = path.join(repoRoot, "node_modules", "vitest", "vitest.mjs");
-  const child = spawn(process.execPath, [vitest, "run", "tests/packaged-exit.acceptance.test.ts"], {
+  // 精简报告会丢弃成功用例的日志，必须保留退出验收实际打印的清理标记。
+  const child = spawn(process.execPath, [vitest, "run", "--reporter=default", "tests/packaged-exit.acceptance.test.ts"], {
     cwd: repoRoot,
     env: process.env,
     stdio: ["ignore", "pipe", "pipe"],
@@ -94,7 +95,7 @@ async function runAcceptance(repoRoot: string): Promise<AcceptanceResult> {
       console.error(message);
       resolve({ exitCode: 1, output: `${output}\n${message}` });
     });
-    child.once("exit", (code) => resolve({ exitCode: code ?? 1, output }));
+    child.once("close", (code) => resolve({ exitCode: code ?? 1, output }));
   });
 }
 

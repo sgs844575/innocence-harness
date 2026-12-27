@@ -99,6 +99,7 @@ function spawnChild(scriptName: string, args: string[]) {
       await exited;
     },
     async endGracefully(): Promise<void> {
+      if (child.exitCode !== null || child.signalCode !== null) return;
       this.send({ cmd: "exit" });
       await exited;
     },
@@ -126,6 +127,20 @@ async function waitForEvent(child: LockChild, event: string, timeoutMs = 10000):
 }
 
 const acquireCmd = { cmd: "acquire", ...OWNER };
+
+async function raceForLock(a: LockChild, b: LockChild, workspaceKey: string) {
+  a.send({ ...acquireCmd, workspaceKey });
+  b.send({ ...acquireCmd, workspaceKey });
+  // 子进程查询身份的时间受系统负载影响。从首个事件开始观察互斥性。
+  const contenders = [a, b];
+  await expect.poll(() => contenders.some((child) => child.events.length > 0), { timeout: 10_000 }).toBe(true);
+  const winner = a.events.length ? a : b;
+  const loser = winner === a ? b : a;
+  expect(winner.events[0]).toMatchObject({ event: "acquired" });
+  expect(await loser.noEventFor(1500)).toBe(true);
+  expect(winner.events).toHaveLength(1);
+  return { winner, loser };
+}
 
 describe("workspace write lock (in-process semantics)", () => {
   it("creates the lease at locks/workspace/<sha256(realpath)>.lock and removes it on release", async () => {
@@ -206,15 +221,7 @@ describe("workspace write lock (real child processes)", () => {
       expect((await a.nextEvent()).event).toBe("ready");
       expect((await b.nextEvent()).event).toBe("ready");
 
-      // both race for the lock at (roughly) the same moment
-      a.send({ ...acquireCmd, workspaceKey: workspaceRoot });
-      b.send({ ...acquireCmd, workspaceKey: workspaceRoot });
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      const acquired = [a, b].flatMap((proc) => proc.events.filter((event) => event.event === "acquired"));
-      expect(acquired).toHaveLength(1);
-
-      const winner = a.events.some((event) => event.event === "acquired") ? a : b;
-      const loser = winner === a ? b : a;
+      const { winner, loser } = await raceForLock(a, b, workspaceRoot);
       // the loser is still blocked while the winner holds the lease
       expect(await loser.noEventFor(500)).toBe(true);
 
@@ -225,8 +232,7 @@ describe("workspace write lock (real child processes)", () => {
       loser.send({ cmd: "release" });
       expect((await waitForEvent(loser, "released")).event).toBe("released");
     } finally {
-      await a.endGracefully();
-      await b.endGracefully();
+      await Promise.all([a.endGracefully(), b.endGracefully()]);
     }
   }, 30000);
 
@@ -259,8 +265,7 @@ describe("workspace write lock (real child processes)", () => {
       ownerChild.send({ cmd: "release" });
       await waitForEvent(ownerChild, "released");
     } finally {
-      await ownerChild.endGracefully();
-      await contenderChild.endGracefully();
+      await Promise.all([ownerChild.endGracefully(), contenderChild.endGracefully()]);
     }
   }, 30000);
 
@@ -298,22 +303,14 @@ describe("workspace write lock (real child processes)", () => {
       try {
         expect((await a.nextEvent()).event).toBe("ready");
         expect((await b.nextEvent()).event).toBe("ready");
-        a.send({ ...acquireCmd, workspaceKey: workspaceRoot });
-        b.send({ ...acquireCmd, workspaceKey: workspaceRoot });
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        const acquired = [a, b].flatMap((proc) => proc.events.filter((event) => event.event === "acquired"));
-        expect(acquired, `round ${round}`).toHaveLength(1);
-
-        const winner = a.events.some((event) => event.event === "acquired") ? a : b;
-        const loser = winner === a ? b : a;
+        const { winner, loser } = await raceForLock(a, b, workspaceRoot);
         winner.send({ cmd: "release" });
         await waitForEvent(winner, "released");
         await waitForEvent(loser, "acquired");
         loser.send({ cmd: "release" });
         await waitForEvent(loser, "released");
       } finally {
-        await a.endGracefully();
-        await b.endGracefully();
+        await Promise.all([a.endGracefully(), b.endGracefully()]);
       }
     }
   }, 30000);

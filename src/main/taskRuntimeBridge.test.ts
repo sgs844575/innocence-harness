@@ -114,7 +114,8 @@ async function fileText(file: string): Promise<string | null> {
   }
 }
 
-describe("taskRuntimeBridge.start", () => {
+// 真仓库和工作树的初始化会启动多个进程，并发运行时可能超过默认的 5 秒。
+describe("taskRuntimeBridge.start", { timeout: 20_000 }, () => {
   it("isolated start creates a worktree and overlays the baseline before any agent run", async () => {
     const repo = await createGitFixture({ "a.txt": "committed content\n" });
     await fs.writeFile(path.join(repo, "u.txt"), "uncommitted work\n", "utf8");

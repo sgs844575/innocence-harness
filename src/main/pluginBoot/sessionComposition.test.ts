@@ -2,7 +2,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Provider, ProviderModel } from "@innocenceharness/harness-providers";
 import type { MessageProcessor } from "@innocenceharness/harness-session";
 import { DEFAULT_SETTINGS, mergeSettings, WORKTREE_ISOLATION_FRAGMENT, type HarnessSettings } from "@innocenceharness/harness-electron";
@@ -351,24 +351,30 @@ const paths = stagingBootPaths();
 const maybeDescribeStaging = existsSync(paths.kernelPath) ? describe : describe.skip;
 
 maybeDescribeStaging("staged model provider resolution", () => {
-  it.each([
-    ["provider-openai", "createOpenAIProvider"],
-    ["provider-anthropic", "createAnthropicProvider"],
-    ["provider-google", "createGoogleProvider"],
-  ] as const)("imports the %s factory from staged resources without the node trace adapter", async (pluginId, exportName) => {
-    const fixture = mkdtempSync(path.join(tmpdir(), "ic-staged-provider-"));
-    try {
+  describe("isolated provider imports", () => {
+    // 三个入口只读同一份独立副本，避免每个用例都复制整棵运行时依赖树。
+    let fixture: string;
+    beforeAll(() => {
+      fixture = mkdtempSync(path.join(tmpdir(), "ic-staged-provider-"));
       const resources = path.join(fixture, "resources");
       cpSync(path.dirname(paths.builtinRoot), resources, { recursive: true });
       rmSync(path.join(resources, "node_modules", "@opentelemetry", "sdk-trace-node"), { recursive: true, force: true });
-      const entry = path.join(resources, "plugins", pluginId, "dist", "index.js");
+    }, 30_000);
+    afterAll(() => {
+      if (fixture) rmSync(fixture, { recursive: true, force: true });
+    }, 30_000);
+
+    it.each([
+      ["provider-openai", "createOpenAIProvider"],
+      ["provider-anthropic", "createAnthropicProvider"],
+      ["provider-google", "createGoogleProvider"],
+    ] as const)("imports the %s factory from staged resources without the node trace adapter", async (pluginId, exportName) => {
+      const entry = path.join(fixture, "resources", "plugins", pluginId, "dist", "index.js");
       const module = await import(pathToFileURL(entry).href) as Record<string, unknown>;
 
       expect(typeof module[exportName]).toBe("function");
-    } finally {
-      rmSync(fixture, { recursive: true, force: true });
-    }
-  }, 30_000);
+    }, 30_000);
+  });
 
   it("loads a legacy compatible profile through the staged runtime without a transport fallback", async () => {
     const composition = createSessionComposition({

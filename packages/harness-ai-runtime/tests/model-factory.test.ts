@@ -1,7 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createModelFactory } from "../src/index";
+import { clearProxyEnv } from "./proxy-env";
 
 describe("createModelFactory", () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
   it("rejects an unsupported provider protocol", () => {
     expect(() =>
       createModelFactory().create({
@@ -25,6 +28,7 @@ describe("createModelFactory", () => {
   });
 
   it("preserves the neutral metadata and custom base URL for compatible models", () => {
+    clearProxyEnv();
     const model = { opaque: true };
     const createOpenAI = vi.fn(() => ({ chat: vi.fn(() => model) }));
     const createOpenAICompatible = vi.fn(() => ({ chatModel: vi.fn(() => model) }));

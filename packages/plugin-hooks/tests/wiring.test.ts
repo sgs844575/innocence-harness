@@ -599,13 +599,13 @@ describe("createHooksPlugin", () => {
       permissions: allowAllPermissions(),
       on: () => () => {},
     } as unknown as Context;
+    const commandTokens = [process.execPath, "-e", "process.stdout.write('cwd='+process.cwd())"];
     createHooksPlugin({
-      // The -e payload stays one whitespace-free token: the command
-      // tokenizer splits on spaces and supports no quoting forms.
       getHooksConfig: async () => [
         {
           event: "sessionStart",
-          command: `${process.execPath} -e process.stdout.write('cwd='+process.cwd())`,
+          command: commandTokens.join(" "),
+          commandTokens,
         },
       ],
       getWorkspaceRoot: () => root,
