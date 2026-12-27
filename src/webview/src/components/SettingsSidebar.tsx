@@ -57,6 +57,7 @@ export function SettingsSidebar({ t, section, onSelect, onBack }: Props): React.
                 key={id}
                 type="button"
                 onClick={() => onSelect(id)}
+                title={id.startsWith("plugin:") ? t(key) : undefined}
                 aria-pressed={section === id}
                 className={`flex h-8 items-center gap-2 rounded-(--radius-pop) px-2.5 text-left focus-visible:outline-2 focus-visible:outline-(--color-accent) ${
                   section === id

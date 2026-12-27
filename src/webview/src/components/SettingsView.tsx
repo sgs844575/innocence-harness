@@ -181,7 +181,7 @@ export function SettingsView({ t, settings, appInfo, section, onPatchSettings, o
     <div className="scrollbar-thin h-full overflow-y-auto p-6">
       {extension && (
         <div className="mx-auto w-full max-w-[1000px]">
-          <h1 className={pageTitle}>{t(extension.labelKey)}</h1>
+          <h1 className={`${pageTitle} wrap-anywhere`}>{t(extension.labelKey)}</h1>
           <PluginContent key={extension.key} t={t} render={extension.render} />
         </div>
       )}

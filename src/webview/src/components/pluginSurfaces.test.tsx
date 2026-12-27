@@ -63,6 +63,16 @@ it("设置侧栏使用扩展独立命名空间，失效后移除内容和分组"
   expect(screen.queryByText("notes.title")).toBeNull();
 });
 
+it("窄窗中长扩展标题可以换行，侧栏提供完整名称", () => {
+  const name = "extension.longUntranslatedName.settings";
+  clients.mockReturnValue({ ...inactive, settings: [{ ...slot, labelKey: name }] });
+  render(<Settings />);
+  const button = screen.getByRole("button", { name });
+  fireEvent.click(button);
+  expect(button).toHaveAttribute("title", name);
+  expect(screen.getByRole("heading", { name })).toHaveClass("wrap-anywhere");
+});
+
 it("扩展渲染异常不影响主界面", () => {
   clients.mockReturnValue({ ...inactive, panels: [{ ...slot, render() { throw new Error("failed"); } }] });
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
