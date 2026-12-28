@@ -4,6 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, HarnessSettings } from "../../../shared/ipc";
 import { ChatView } from "./ChatView";
 import { createT, zhCN } from "../lib/i18n";
+import { createComposerDrafts } from "../state/composerDrafts";
 
 // jsdom 无布局：贴底滚动（scrollTo/scrollIntoView）打桩为 no-op。
 beforeAll(() => {
@@ -37,8 +38,8 @@ function settingsWith(overrides: Partial<HarnessSettings>): HarnessSettings {
   };
 }
 
-function renderChat(messages: ChatMessage[], extra: Partial<Parameters<typeof ChatView>[0]> = {}) {
-  return render(
+function chatElement(messages: ChatMessage[], extra: Partial<Parameters<typeof ChatView>[0]> = {}) {
+  return (
     <ChatView
       t={t}
       messages={messages}
@@ -57,11 +58,87 @@ function renderChat(messages: ChatMessage[], extra: Partial<Parameters<typeof Ch
       turnStartedAt={1}
       onOpenDockTab={() => {}}
       {...extra}
-    />,
+    />
   );
 }
 
+function renderChat(messages: ChatMessage[], extra: Partial<Parameters<typeof ChatView>[0]> = {}) {
+  return render(chatElement(messages, extra));
+}
+
 describe("ChatView", () => {
+  it.each(["zh-CN", "en-US"])("%s 读取失败和重试期间不可执行操作，草稿与附件保留，恢复后可继续发送", (lang) => {
+    const translate = createT(lang);
+    const drafts = createComposerDrafts();
+    const source = { key: "fixture", mediaType: "text/plain", byteLength: 7 };
+    drafts.write("source", { text: "draft", attachments: [{
+      part: { type: "attachment", name: "sample.txt", source, representations: [{ kind: "text", content: source }] },
+      preview: { kind: "text" }, warnings: [],
+    }] });
+    const props = { t: translate, sessionId: "source", composerDrafts: drafts, onSend: vi.fn(), onForkMessage: vi.fn() };
+    const retry = vi.fn();
+    const recovery = (pending: boolean) => ({ ...props, historyRecovery: { pending, retry } });
+    const view = renderChat([], recovery(false));
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(translate("chat.history.failed"));
+    expect(screen.getByTestId("chat-timeline")).not.toHaveTextContent(/还没有消息|no messages yet/);
+    const field = screen.getByRole("textbox");
+    const send = screen.getByRole("button", { name: translate("chat.send") });
+    expect(send).toBeDisabled();
+    expect(send).toHaveAttribute("aria-describedby", alert.id);
+    expect(field).toHaveValue("draft");
+    fireEvent.change(field, { target: { value: "kept" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    const button = screen.getByRole("button", { name: translate("chat.history.retry") });
+    button.focus();
+    fireEvent.click(button);
+    expect(retry).toHaveBeenCalledOnce();
+    view.rerender(chatElement([], recovery(true)));
+    expect(screen.getByText(translate("chat.history.retrying"))).toHaveFocus();
+    expect(screen.queryByRole("button", { name: translate("chat.history.retry") })).toBeNull();
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(field).toHaveValue("kept");
+    expect(send).toBeDisabled();
+    expect(screen.getByText("sample.txt")).toBeVisible();
+    expect(props.onSend).not.toHaveBeenCalled();
+    const messages = [message({ role: "user", id: "first" })];
+    view.rerender(chatElement(messages, recovery(false)));
+    expect(screen.queryByRole("button", { name: translate("chat.edit") })).toBeNull();
+    expect(screen.queryByRole("button", { name: translate("chat.fork.menu") })).toBeNull();
+    const again = screen.getByRole("button", { name: translate("chat.history.retry") });
+    expect(again).toHaveFocus();
+    fireEvent.click(again);
+    view.rerender(chatElement(messages, recovery(true)));
+    view.rerender(chatElement(messages, props));
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue("kept");
+    expect(send).toBeEnabled();
+    expect(send).not.toHaveAttribute("aria-describedby");
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(props.onSend).toHaveBeenCalledExactlyOnceWith("kept", [expect.objectContaining({ name: "sample.txt" })]);
+  });
+
+  it("重试期间保留停止操作，迟到的结果不从其他控件抢焦点", () => {
+    const onStop = vi.fn();
+    const view = (pending?: boolean) => (
+      <><button>other</button>{chatElement([], {
+        streaming: true, onStop, sessionId: "s1",
+        historyRecovery: pending === undefined ? undefined : { pending, retry: vi.fn() },
+      })}</>
+    );
+    const { rerender } = render(view(false));
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    rerender(view(true));
+    const stop = screen.getByRole("button", { name: t("chat.stop") });
+    expect(stop).toBeEnabled();
+    fireEvent.click(stop);
+    expect(onStop).toHaveBeenCalledOnce();
+    const other = screen.getByRole("button", { name: "other" });
+    other.focus();
+    rerender(view());
+    expect(other).toHaveFocus();
+  });
+
   it.each([
     ["zh-CN", "这个会话还没有消息。", "当前没有可分叉的消息。", "尚无新增调用"],
     ["en-US", "This chat has no messages yet.", "There is no history to fork yet.", "No new calls"],
@@ -79,8 +156,15 @@ describe("ChatView", () => {
   });
 
   it("加载会话历史时不提前展示空会话提示", () => {
-    renderChat([], { sessionId: "child", isFork: true, historyLoading: true });
+    const onSend = vi.fn();
+    renderChat([], { sessionId: "child", isFork: true, historyLoading: true, onSend });
     expect(screen.queryByText("这个会话还没有消息。")).toBeNull();
+    const field = screen.getByRole("textbox");
+    fireEvent.change(field, { target: { value: "initial" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(field).toHaveValue("initial");
+    expect(screen.getByRole("button", { name: t("chat.send") })).toBeDisabled();
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it("空的普通会话只显示操作说明，回复开始后不再出现", () => {

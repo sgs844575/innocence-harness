@@ -88,6 +88,25 @@ afterEach(() => {
 });
 
 describe("AuxChatView G-04 审批集成", () => {
+  it("辅助会话也能重试，失败时保留草稿及已填审批内容", async () => {
+    bridge.listMessages.mockRejectedValueOnce(new Error("private-marker"));
+    render(<AuxChatView t={(key) => key} sessionId="aux-1" permissionLifecycle={owner} settings={null} onPatchSettings={() => {}} onError={() => {}} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("chat.history.failed");
+    const draft = screen.getByPlaceholderText("chat.placeholder.followUp");
+    fireEvent.change(draft, { target: { value: "draft" } });
+    fireEvent.keyDown(draft, { key: "Enter" });
+    expect(bridge.sendMessage).not.toHaveBeenCalled();
+    expect(draft).toHaveValue("draft");
+    const note = screen.getByLabelText("note-aux-r1");
+    fireEvent.change(note, { target: { value: "approval" } });
+    fireEvent.click(screen.getByRole("button", { name: "chat.history.retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(note).toHaveValue("approval");
+    expect(draft).toHaveValue("draft");
+    expect(draft).toHaveFocus();
+    expect(screen.getByRole("button", { name: "chat.send" })).toBeEnabled();
+  });
+
   it("辅助会话恢复并显示多个请求，保留各自附注与应答", async () => {
     const { unmount } = render(
       <AuxChatView t={(key) => key} sessionId="aux-1" permissionLifecycle={owner} settings={null} onPatchSettings={() => {}} onError={() => {}} />,

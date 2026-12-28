@@ -54,7 +54,7 @@ import {
   isSessionRunning,
   cancelSubagentRun,
   updateProviderApiKey,
-  disposeSession,
+  deleteChatSession,
   getBackgroundJobs,
 } from "./harnessGlue";
 import type { HarnessSettingsPatch } from "../shared/settingsPatch";
@@ -301,16 +301,7 @@ export function registerIpcHandlers(): void {
       getBackgroundJobs().start(prompt, options),
   );
   ipcMain.handle(IPC.sessionDelete, async (_e, id: string) => {
-    // Stop first, then AWAIT resource release before unlinking the session
-    // index/transcript: MCP child processes are gone when the delete
-    // resolves, and dispose's bounded build-wait keeps this from ever
-    // hanging. The turn's final persist is NOT guaranteed to land before
-    // the files disappear: dispose waits the active run, but the
-    // fire-and-forget runtime.send tail (persistTurn after run settles)
-    // can still write afterwards — a known, harmless orphan transcript.
-    stopChatTurn(id);
-    await disposeSession(id);
-    sessions.deleteSession(id);
+    await deleteChatSession(id);
     broadcastSessions();
     broadcastSidebar();
   });

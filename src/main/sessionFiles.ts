@@ -30,6 +30,7 @@ export interface ScannedSessionFile {
   file: string;
   meta?: SessionMetaRecord;
   mtimeMs: number;
+  size?: number;
 }
 
 /**
@@ -136,13 +137,13 @@ export function scanSessionFiles(storeDir: string): Map<string, ScannedSessionFi
     if (name === null) continue;
     if (isRouteFile(path.dirname(file), name)) continue;
     if (out.has(name)) continue;
-    let mtimeMs = 0;
     try {
-      mtimeMs = fs.statSync(file).mtimeMs;
+      const { mtimeMs, size } = fs.statSync(file);
+      out.set(name, { file, mtimeMs, size });
     } catch {
-      // 竞态删除：保留 0，条目仍可被 hydration 兜底。
+      // 文件暂不可读时不能凭空命中缓存。
+      out.set(name, { file, mtimeMs: 0 });
     }
-    out.set(name, { file, mtimeMs });
   }
   return out;
 }

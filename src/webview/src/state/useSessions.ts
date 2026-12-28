@@ -36,6 +36,24 @@ export function withoutAuxSessions(list: Session[]): Session[] {
   return list.filter((session) => session.aux !== true);
 }
 
+/** 侧栏和辅助标签共用删除回执。重复点击不应在宿主并发删除同一份记录。 */
+export function useSessionDeletion(remove: SessionsController["deleteSession"], showError: (message: string) => void, failure: string) {
+  const pending = useRef(new Set<string>());
+  return useCallback(async (id: string) => {
+    if (pending.current.has(id)) return false;
+    pending.current.add(id);
+    try {
+      await remove(id);
+      return true;
+    } catch {
+      showError(failure);
+      return false;
+    } finally {
+      pending.current.delete(id);
+    }
+  }, [remove, showError, failure]);
+}
+
 export function useSessions(): SessionsController {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeId, setActiveId] = useState<string | null>(() => loadUiState().lastSessionId);

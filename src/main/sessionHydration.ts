@@ -11,7 +11,6 @@ import { isContentRef } from "@innocenceharness/harness-session";
 import type { SessionRecord } from "./sessionIndexStore";
 import {
   messageText,
-  type ChatContextUsageSnapshot,
   type ChatMessage,
   type MessagePart,
 } from "../shared/ipc";
@@ -94,50 +93,67 @@ function stripUserInjections(parts: MessagePart[]): MessagePart[] {
   });
 }
 
-/** Restores message bodies from the session's JSONL transcript, if any. */
+function unavailable(): Error {
+  return new Error("Session history unavailable");
+}
+
+/** 只有读取并完成投影后才发布缓存，暂时读不到文件时允许原地重试。 */
 export function hydrateSessionMessages(record: SessionRecord, options: HydrateOptions): void {
-  record.messagesLoaded = true;
-  const indexedMessageCount = record.messageCount;
   const file = options.transcriptFile;
-  if (!file) return;
+  if (!file) {
+    if (record.file || record.messageCount > 0) throw unavailable();
+    record.messagesLoaded = true;
+    return;
+  }
   let raw: string;
   try {
     raw = fs.readFileSync(file, "utf8");
+    // 读取过程中仍在追加或只读到首行片段时，不得把整份转录当作损坏文件移走。
+    if (Buffer.byteLength(raw) < fs.statSync(file).size) throw unavailable();
   } catch {
-    return; // No transcript yet (created but never chatted in).
+    // 已登记的文件在替换期间也可能短暂不存在，不能用空历史覆盖。
+    throw unavailable();
   }
+  if (!raw.trim() && (record.messageCount > 0 || record.verified?.size)) throw unavailable();
   const decoded = decodeTranscript(raw, { includeUsageOnlyReplies: true });
-  // 计量快照与消息历史相互独立：转录里有 context-usage 行就回填（last-wins，
-  // 深拷贝切断与解码产物的别名），即使历史为空/中断也供查询面回放。
-  if (decoded.contextUsage) {
-    const usage: ChatContextUsageSnapshot = {
-      ...decoded.contextUsage,
-      breakdown: { ...decoded.contextUsage.breakdown },
-      cache: { ...decoded.contextUsage.cache },
-    };
-    record.contextUsage = usage;
+  // 校验之后发生短读时，完整头部也不能证明后面的消息已经读全。
+  if (decoded.validRecords && record.verified && Buffer.byteLength(raw) < record.verified.size) throw unavailable();
+  function publish(messages: ChatMessage[], repairIndex = false): void {
+    const dirty = repairIndex || record.messageCount !== messages.length;
+    // 即使是没有消息的中断轮次，也要恢复独立的计量快照。
+    if (decoded.contextUsage) {
+      record.contextUsage = {
+        ...decoded.contextUsage,
+        breakdown: { ...decoded.contextUsage.breakdown },
+        cache: { ...decoded.contextUsage.cache },
+      };
+    }
+    record.messages = messages;
+    record.messageCount = messages.length;
+    record.messagesLoaded = true;
+    if (dirty) options.persistIndex();
   }
   const history = decoded.history.length > 0 ? decoded.history : null;
   let at = record.createdAt;
   const parsedAt = Date.parse(decoded.lastAt ?? "");
   if (!Number.isNaN(parsedAt)) at = parsedAt;
   if (!history) {
+    if (record.messageCount > 0 && decoded.meta && raw.split("\n").filter((line) => line.trim()).length > decoded.validRecords) {
+      throw unavailable();
+    }
     // 空文件 = 从未聊过；有可解析记录但没有完整 assistant 轮次 = 中断写入，
     // 保持空消息（不是文件损坏）。只有有内容且零条记录能解析时，才判损坏。
     if (raw.trim().length === 0 || decoded.validRecords > 0) {
-      record.messages = [];
-      record.messageCount = 0;
-      if (indexedMessageCount !== 0) options.persistIndex();
-      return;
+      return publish([]);
     }
     // 有内容但一行都解不开 = 损坏（如断电后的全 NUL 文件：目录项还在、
     // 数据块清零）。把坏文件移开自愈，注入一条可见告知。
     try {
       fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
     } catch {
-      // 移不开就原地保留，下次仍走告知路径。
+      throw unavailable();
     }
-    record.messages = [
+    return publish([
       {
         id: "msg_corrupt_notice",
         role: "assistant",
@@ -149,10 +165,7 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
         ],
         createdAt: at,
       },
-    ];
-    record.messageCount = record.messages.length;
-    options.persistIndex();
-    return;
+    ], true);
   }
   const messages: ChatMessage[] = [];
   let turnStart = 0;
@@ -201,18 +214,16 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
       ...(role === "assistant" && m.completion ? { completion: m.completion } : {}),
     });
   }
-  record.messages = messages;
-  record.messageCount = messages.length;
-  let indexDirty = record.messageCount !== indexedMessageCount;
+  let retitled = false;
   // 索引丢失后由扫描重建的老会话（默认标题）：按首条用户消息重题，与
   // appendSessionMessage 的实时改题同规则——标题不因索引丢失而退化为占位。
   if (record.title === "新会话") {
-    const firstUser = record.messages.find((m) => m.role === "user");
+    const firstUser = messages.find((m) => m.role === "user");
     const text = firstUser ? messageText(firstUser.parts).split("\n")[0].slice(0, 24) : "";
     if (text) {
       record.title = text;
-      indexDirty = true;
+      retitled = true;
     }
   }
-  if (indexDirty) options.persistIndex();
+  publish(messages, retitled);
 }

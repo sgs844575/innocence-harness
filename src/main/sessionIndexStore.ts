@@ -8,6 +8,8 @@ import type { ChatContextUsageSnapshot, ChatMessage, Session } from "../shared/i
 
 /** Full in-memory record: the public view plus lazily hydrated message bodies. */
 export interface SessionRecord extends Session {
+  /** 仅用于启动时跳过已核验且没有变化的转录，不参与对外投影。 */
+  verified?: { size: number; mtimeMs: number };
   messages: ChatMessage[];
   /** False for index-restored sessions until their transcript has been read. */
   messagesLoaded: boolean;
@@ -22,6 +24,7 @@ export interface SessionRecord extends Session {
 
 /** Persisted index shape (one entry per session; messages never live here). */
 export interface SessionIndexEntry {
+  verified?: SessionRecord["verified"];
   id: string;
   title: string;
   createdAt: number;
@@ -44,7 +47,7 @@ export function sessionIndexFile(storeDir: string | null): string | null {
 
 /** Strips the lazy-loading internals off a record for public consumers. */
 export function publicSessionView(record: SessionRecord): Session {
-  const { messages: _messages, messagesLoaded: _loaded, contextUsage: _usage, ...rest } = record;
+  const { messages: _messages, messagesLoaded: _loaded, contextUsage: _usage, verified: _verified, ...rest } = record;
   return { ...rest };
 }
 
@@ -56,6 +59,7 @@ export function sessionIndexEntryOf(record: SessionRecord): SessionIndexEntry {
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     messageCount: record.messageCount,
+    ...(record.verified ? { verified: record.verified } : {}),
     workspaceRoot: record.workspaceRoot,
     ...(record.file ? { file: record.file } : {}),
     ...(record.forkedFrom ? { forkedFrom: { ...record.forkedFrom } } : {}),
@@ -64,14 +68,16 @@ export function sessionIndexEntryOf(record: SessionRecord): SessionIndexEntry {
 }
 
 /** Atomic index rewrite (tmp + rename); best-effort, never breaks a chat turn. */
-export function persistSessionIndex(file: string | null, entries: readonly SessionIndexEntry[]): void {
+export function persistSessionIndex(file: string | null, entries: readonly SessionIndexEntry[], strict = false): void {
   if (!file) return;
+  const tmp = `${file}.tmp`;
   try {
-    const tmp = `${file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(entries, null, 2), "utf8");
     fs.renameSync(tmp, file);
   } catch {
-    // Losing the index write must not fail the mutation itself.
+    // 对话不能因索引写入失败而中断。删除提交必须确认索引已移除对应项。
+    try { fs.unlinkSync(tmp); } catch { /* 写入可能未创建临时文件。 */ }
+    if (strict) throw new Error("Session index unavailable");
   }
 }
 

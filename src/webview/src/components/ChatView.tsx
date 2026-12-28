@@ -13,6 +13,8 @@ import { WaitingRow } from "./chat/WaitingRow";
 import { SessionCostCard } from "./chat/SessionCostCard";
 import { projectChatCost } from "./chat/costPresentation";
 import { EmptyChat, ForkProgress } from "./chat/ForkNotice";
+import { HistoryRecoveryNotice, useHistoryControls } from "./chat/HistoryRecoveryNotice";
+import type { HistoryRecovery } from "../state/useChatHistory";
 import type { ComposerDrafts } from "../state/composerDrafts";
 import { streamDisplayFromSettings } from "./chat/toolGrouping";
 import { activeModelVision } from "../lib/modelVision";
@@ -28,6 +30,7 @@ interface Props {
   t: (key: string) => string;
   messages: ChatMessage[];
   historyLoading?: boolean;
+  historyRecovery?: HistoryRecovery;
   sessionId?: string;
   composerDrafts?: ComposerDrafts;
   onForkMessage?: (messageId: string) => void;
@@ -83,6 +86,7 @@ export function ChatView({
   t,
   messages,
   historyLoading,
+  historyRecovery,
   sessionId,
   composerDrafts,
   onForkMessage,
@@ -121,6 +125,7 @@ export function ChatView({
   onEditCost,
 }: Props): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const history = useHistoryControls(t, historyLoading, historyRecovery);
   // 贴底策略：用户上滚（scrollTop 减小）→ 暂停跟随；回到底部（距底 <48px）→ 恢复。
   const [pinned, setPinned] = useState(true);
   const lastScrollTop = useRef(0);
@@ -211,12 +216,12 @@ export function ChatView({
     [messages, cost, isFork],
   );
   const costCardRef = useRef<HTMLElement>(null);
-  const showEmpty = Boolean(sessionId || isFork) && !historyLoading && !streaming && messages.length === 0 && !hasPermission && !question;
+  const showEmpty = Boolean(sessionId || isFork) && !historyLoading && !historyRecovery && !streaming && messages.length === 0 && !hasPermission && !question;
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
       <div className="relative min-h-0 flex-1">
-        {messages.length > 0 && (
+        {!historyRecovery && messages.length > 0 && (
           <div className="absolute left-[12px] top-1/2 z-[5] -translate-y-1/2">
             <ChatDashes fraction={scrollFraction} onSeek={seekTo} />
           </div>
@@ -231,32 +236,34 @@ export function ChatView({
             {showEmpty && <EmptyChat t={t} noNewCalls={isFork && cost?.totalTurns === 0} />}
             {/* 首内容顶部留白 24px；右上浮动胶囊已退场，不再为它预留避让空间。 */}
             <div className={showEmpty ? "hidden" : "space-y-5 pt-6"}>
-              {sessionCost && <SessionCostCard ref={costCardRef} t={t} cost={sessionCost} isFork={isFork} onManageModels={onManageModels} />}
-              {messages.map((message) => (
-                <MessageItem
-                  key={JSON.stringify([sessionId, message.id])}
-                  t={t}
-                  message={message}
-                  onForkMessage={message.role === "user" ? onForkMessage : undefined}
-                  forkRunning={streaming}
-                  forkPending={forkPending}
-                  canEdit={!streaming && message.id === latestUserId}
-                  onEditSend={
-                    message.role === "user" ? (text) => handleEditResend(message.id, text) : undefined
-                  }
-                  continuable={showContinue && message === last}
-                  onContinue={() => handleSend(t("chat.continue.prompt"))}
-                  code={codeAppearance}
-                  stream={streamDisplay}
-                  cost={costByMessage.get(message.id)?.cost}
-                  unavailableReason={costByMessage.get(message.id)?.unavailableReason}
-                  onEditCost={onEditCost}
-                  onOpenSubagent={onOpenSubagent}
-                  onOpenFile={onOpenFile}
-                />
-              ))}
-              {/* 流式等待行：转圈 + 轮换耐心等待提示，位于时间线最底部。 */}
-              {streaming && <WaitingRow t={t} />}
+              <HistoryRecoveryNotice key={sessionId} {...history.notice}>
+                {sessionCost && <SessionCostCard ref={costCardRef} t={t} cost={sessionCost} isFork={isFork} onManageModels={onManageModels} />}
+                {messages.map((message) => (
+                  <MessageItem
+                    key={JSON.stringify([sessionId, message.id])}
+                    t={t}
+                    message={message}
+                    onForkMessage={message.role === "user" ? onForkMessage : undefined}
+                    forkRunning={streaming}
+                    forkPending={forkPending}
+                    canEdit={!streaming && message.id === latestUserId}
+                    onEditSend={
+                      message.role === "user" ? (text) => handleEditResend(message.id, text) : undefined
+                    }
+                    continuable={showContinue && message === last}
+                    onContinue={() => handleSend(t("chat.continue.prompt"))}
+                    code={codeAppearance}
+                    stream={streamDisplay}
+                    cost={costByMessage.get(message.id)?.cost}
+                    unavailableReason={costByMessage.get(message.id)?.unavailableReason}
+                    onEditCost={onEditCost}
+                    onOpenSubagent={onOpenSubagent}
+                    onOpenFile={onOpenFile}
+                  />
+                ))}
+                {/* 流式等待行：转圈 + 轮换耐心等待提示，位于时间线最底部。 */}
+                {streaming && <WaitingRow t={t} />}
+              </HistoryRecoveryNotice>
             </div>
           </div>
         </div>
@@ -266,7 +273,7 @@ export function ChatView({
           data-testid="chat-scroll-fade"
           className="pointer-events-none absolute inset-x-0 bottom-0 z-[1] h-(--space-6) bg-(--color-background) [-webkit-mask-image:linear-gradient(to_bottom,transparent,black)] [mask-image:linear-gradient(to_bottom,transparent,black)]"
         />
-        {!pinned && (
+        {!historyRecovery && !pinned && (
           <button
             type="button"
             aria-label={t("chat.backToBottom")}
@@ -333,6 +340,7 @@ export function ChatView({
           />
           <Composer
             key={sessionId}
+            {...history.composer}
             sessionId={sessionId}
             composerDrafts={composerDrafts}
             t={t}
@@ -345,7 +353,7 @@ export function ChatView({
             workspaceRoot={workspaceRoot}
             onManageModels={onManageModels}
             contextUsage={contextUsage}
-            cost={sessionCost}
+            cost={historyRecovery ? undefined : sessionCost}
             onShowCostSummary={() => costCardRef.current?.focus()}
             visionSupported={activeModelVision(settings)}
           />

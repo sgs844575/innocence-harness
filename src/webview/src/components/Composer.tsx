@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { Plus, Square, ArrowUp, AtSign, Paperclip, Slash } from "lucide-react";
 import type { AttachmentPart, ChatContextUsageSnapshot, HarnessSettings, PermissionMode, SessionCostEstimate } from "../../../shared/ipc";
 import { ModelPicker } from "./composer/ModelPicker";
@@ -44,6 +44,8 @@ interface Props {
   cost?: SessionCostEstimate;
   onShowCostSummary?: () => void;
   visionSupported?: boolean;
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
+  sendUnavailable?: { id?: string; title: string };
 }
 
 const TOOL_BUTTON = [
@@ -63,9 +65,10 @@ const CARD = [
 
 export function Composer({
   t, mode, streaming, settings, onPatchSettings, onSend, onStop, workspaceRoot = "",
-  header, draft, sessionId, composerDrafts, onManageModels, contextUsage, cost, onShowCostSummary, visionSupported,
+  header, draft, sessionId, composerDrafts, onManageModels, contextUsage, cost, onShowCostSummary, visionSupported, inputRef, sendUnavailable,
 }: Props): React.JSX.Element {
-  const ref = useRef<HTMLTextAreaElement>(null);
+  const localRef = useRef<HTMLTextAreaElement>(null);
+  const ref = inputRef ?? localRef;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const agentModes = useAgentModes();
   const savedDraft = sessionId && composerDrafts ? composerDrafts.read(sessionId) : null;
@@ -78,8 +81,9 @@ export function Composer({
   });
   const {
     attachments, attachError, dragOver, setDragOver, visionBlocked, hasScannedPdf,
-    sendBlocked, importFiles, removeAttachment, clearAttachments, restoreAttachments,
+    importFiles, removeAttachment, clearAttachments, restoreAttachments,
   } = attachmentState;
+  const sendBlocked = Boolean(sendUnavailable) || attachmentState.sendBlocked;
   const {
     value, caret, setValue, setCaret, currentEditVersion, restoreDraft, mountedRef,
   } = draftState;
@@ -251,7 +255,8 @@ export function Composer({
             type="button" data-toolbar-action onClick={streaming ? onStop : submit}
             disabled={!streaming && (!canSend || sendBlocked)}
             aria-label={streaming ? t("chat.stop") : t("chat.send")}
-            title={!streaming && sendBlocked ? t(visionBlocked ? "composer.attach.visionBlocked" : hasScannedPdf ? "composer.attach.scannedPdf" : "composer.attach.importing") : streaming ? t("chat.stop") : t("chat.send")}
+            aria-describedby={streaming ? undefined : sendUnavailable?.id}
+            title={!streaming && sendBlocked ? sendUnavailable?.title ?? t(visionBlocked ? "composer.attach.visionBlocked" : hasScannedPdf ? "composer.attach.scannedPdf" : "composer.attach.importing") : streaming ? t("chat.stop") : t("chat.send")}
             className={actionButton}
           >
             {streaming ? <Square size={16} fill="currentColor" strokeWidth={0} className="icon-swap size-4" /> : <ArrowUp size={16} strokeWidth={2} className="icon-swap size-4" />}

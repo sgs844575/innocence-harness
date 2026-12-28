@@ -46,7 +46,7 @@ import { createMainAppLifecycle } from "./mainAppLifecycle";
 import { createOwnedShutdown } from "./ownedShutdown";
 import { registerIpcHandlers } from "./ipc";
 import { initComputerActivity, disposeComputerActivity } from "./computerActivity";
-import { initSessionStore, getSession, getSidebarState, archiveSession, listSessions } from "./sessions";
+import { initSessionStore, getSession, getSidebarState, archiveSession, listSessionsForAutoArchive } from "./sessions";
 import { legacyTranscriptsRoot, sessionsRoot } from "./sessionFiles";
 import { attachmentStore, sweepAttachments } from "./attachments";
 import { buildAppMenu } from "./menu";
@@ -67,7 +67,7 @@ import { configureBrowserSession } from "./browserSession";
 import { initTray, markTrayQuitting } from "./tray";
 import { disposeKeepAwake } from "./powerBlocker";
 import { startAutoArchive, type AutoArchiveService } from "./autoArchive";
-import { broadcastSidebar } from "./sessionEvents";
+import { broadcastSessions, broadcastSidebar } from "./sessionEvents";
 import { resolveShellLaunch } from "@innocenceharness/terminal-pty";
 
 // Squirrel.Windows 安装事件（Windows 分发）：Setup/Update 在安装、更新、卸载
@@ -195,7 +195,7 @@ if (!gotLock) {
       handleContentScheme(attachmentStore());
       // 工作台文档源（innocenceharness-workbench://<id>/<file>，工作台存储根）。
       handleWorkbenchScheme(workbenchRoot());
-      initSessionStore(appDataRoot());
+      initSessionStore(appDataRoot(), () => { broadcastSessions(); broadcastSidebar(); });
       registerIpcHandlers();
       await initHarness();
       initComputerActivity(() => getHarnessSettings().locale || app.getLocale(), stopChatTurn);
@@ -229,7 +229,7 @@ if (!gotLock) {
       // 自动归档巡检：启动立即一轮 + 周期巡检，每轮读当前设置。
       autoArchiveService = startAutoArchive({
         settings: () => getHarnessSettings(),
-        listSessions: () => listSessions(),
+        listSessions: listSessionsForAutoArchive,
         sidebarState: () => getSidebarState(),
         isRunning: isSessionRunning,
         archive: (id) => archiveSession(id, true),

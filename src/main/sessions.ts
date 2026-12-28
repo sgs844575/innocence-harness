@@ -7,37 +7,27 @@
 // session-meta 行 + 追加式实时落盘由运行时负责），sessions.json 只是可由
 // 启动扫描重建的缓存。The module stays electron-free so vitest can exercise
 // it directly; initSessionStore(dir) runs once from the main entry.
-import fs from "node:fs";
 import path from "node:path";
+import { DEFAULT_ROUTE_ID, routeFileBeside } from "@innocenceharness/harness-electron";
 import {
-  DEFAULT_ROUTE_ID,
-  encodeSessionMeta,
-  routeFileBeside,
-  type SessionMetaRecord,
-} from "@innocenceharness/harness-electron";
-import {
-  loadSessionIndex,
   persistSessionIndex,
   publicSessionView,
   sessionIndexEntryOf,
   sessionIndexFile,
-  sessionRecordFromEntry,
   type SessionRecord,
 } from "./sessionIndexStore";
 import {
-  migrateLegacyTranscripts,
-  readSessionMetaPrefix,
-  scanSessionFiles,
   sessionFileInTree,
   sessionsRoot,
-  type ScannedSessionFile,
 } from "./sessionFiles";
 import { hydrateSessionMessages } from "./sessionHydration";
-import { readSessionMetaForRebuild } from "./sessionMetaRecovery";
+import { readTranscriptSummary } from "./sessionMetaRecovery";
+import { reconcileTranscript, restoreSessionRecords } from "./sessionStartup";
+import { deleteSessionFiles, recoverSessionDeletions } from "./sessionDeletion";
 import { removeSessionScratchDir } from "./sessionScratch";
 import { appendSessionMessage, updateSessionMessage } from "./sessionMessages";
 import { planSessionRewind, type SessionRewind } from "./sessionRewind";
-import { metaOf, replaceSessionTranscript, type SessionHeader } from "./sessionTranscriptSnapshot";
+import { appendSessionHeader, metaOf, replaceSessionTranscript, type SessionHeader } from "./sessionTranscriptSnapshot";
 import {
   createForkWorktree,
   discardForkWorktree,
@@ -66,6 +56,9 @@ let sidebarStore: SidebarIndexStore | null = null;
 const fileMap = new Map<string, string>();
 /** id → 已落盘的最后一条 session-meta 行（变化才追加，避免索引级写放大）。 */
 const metaOnDisk = new Map<string, SessionHeader>();
+const pendingScan = new Set<string>();
+const deleting = new Set<string>();
+let notifyRepair: (() => void) | undefined;
 
 function currentSidebarSessions(): Session[] {
   return order.map((id) => sessions.get(id)).filter((record): record is SessionRecord => record !== undefined).map(publicSessionView);
@@ -87,52 +80,45 @@ function sameMeta(a: SessionHeader, b: SessionHeader): boolean {
 }
 
 /** 元数据变化时向转录文件追加一条 session-meta 行（last-wins 自描述）。 */
-function syncSessionMeta(record: SessionRecord): void {
+function syncSessionMeta(record: SessionRecord, strict = false): void {
   const file = fileMap.get(record.id);
-  if (!file) return;
+  if (!file) {
+    if (strict && storeDir) throw new Error("Session history unavailable");
+    return;
+  }
   const next = metaOf(record);
   const prev = metaOnDisk.get(record.id);
   if (prev && sameMeta(prev, next)) return;
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.appendFileSync(file, encodeSessionMeta(next, new Date().toISOString()), "utf8");
+    appendSessionHeader(file, next);
+    delete record.verified;
     metaOnDisk.set(record.id, next);
   } catch {
-    // 自描述行写失败不阻断聊天；下次变化或重启扫描重试。
+    if (strict) throw new Error("Could not rename session");
   }
 }
 
 function hydrate(record: SessionRecord): void {
+  const file = fileMap.get(record.id);
+  const retry = pendingScan.has(record.id);
+  if (file && retry) {
+    const summary = readTranscriptSummary(file, record.id);
+    if (!summary) throw new Error("Session history unavailable");
+    reconcileTranscript(record, summary);
+    if (summary.meta) metaOnDisk.set(record.id, metaOf(record));
+  }
   hydrateSessionMessages(record, {
-    transcriptFile: fileMap.get(record.id) ?? null,
+    transcriptFile: file ?? null,
     persistIndex,
   });
   // 旧布局文件没有 session-meta 行：水合后补写一条，令其自此自描述。
   syncSessionMeta(record);
-}
-
-/** 扫描恢复的记录：meta 行优先，缺失回退文件 mtime 与默认标题。 */
-function sessionRecordFromScan(
-  id: string,
-  scanned: ScannedSessionFile,
-  base: string,
-): { record: SessionRecord; meta?: SessionMetaRecord } {
-  const meta = readSessionMetaForRebuild(scanned.file, id);
-  const createdAt = meta?.createdAt ?? Math.round(scanned.mtimeMs);
-  const record: SessionRecord = {
-    id,
-    title: meta?.title ?? "新会话",
-    createdAt,
-    updatedAt: createdAt,
-    messageCount: 0, // hydration 惰性校准（读文件计数）
-    workspaceRoot: meta?.workspaceRoot ?? "",
-    ...(meta?.aux === true ? { aux: true } : {}),
-    ...(meta?.forkedFrom ? { forkedFrom: { ...meta.forkedFrom } } : {}),
-    file: path.relative(sessionsRoot(base), scanned.file),
-    messages: [],
-    messagesLoaded: false,
-  };
-  return { record, ...(meta ? { meta } : {}) };
+  if (retry) {
+    pendingScan.delete(record.id);
+    persistIndex();
+    syncSidebar();
+    notifyRepair?.();
+  }
 }
 
 /**
@@ -142,47 +128,35 @@ function sessionRecordFromScan(
  * file mtime). The index is a rebuildable cache, never the sole entry point.
  * Idempotent; call once at app start (tests may re-init).
  */
-export function initSessionStore(userDataDir: string): void {
+export function initSessionStore(userDataDir: string, onRepair?: () => void): void {
   storeDir = userDataDir;
+  notifyRepair = onRepair;
   sessions.clear();
   order.length = 0;
   fileMap.clear();
   metaOnDisk.clear();
-  const migrate = migrateLegacyTranscripts(storeDir, [storeDir]);
-  const scanned = scanSessionFiles(storeDir);
-  const indexed = new Set<string>();
-  for (const e of loadSessionIndex(sessionIndexFile(storeDir))) {
-    if (!e || typeof e.id !== "string") continue;
-    const record = sessionRecordFromEntry(e);
-    const file = scanned.get(e.id)?.file
-      ?? (record.file ? path.join(sessionsRoot(storeDir), record.file) : undefined);
-    if (file) {
-      record.file = path.relative(sessionsRoot(storeDir), file);
-      fileMap.set(e.id, file);
-      const meta = readSessionMetaPrefix(file);
-      if (meta && sameMeta(metaOf(meta), metaOf(record))) metaOnDisk.set(e.id, metaOf(record));
-    }
-    sessions.set(e.id, record);
-    order.push(e.id);
-    indexed.add(e.id);
-  }
-  let rebuilt = 0;
-  for (const [id, entry] of scanned) {
-    if (indexed.has(id)) continue;
-    const { record, meta } = sessionRecordFromScan(id, entry, storeDir);
+  pendingScan.clear();
+  recoverSessionDeletions(storeDir);
+  const { restored, dirty } = restoreSessionRecords(storeDir);
+  for (const [id, { record, file, meta, retry }] of restored) {
     sessions.set(id, record);
     order.push(id);
-    fileMap.set(id, entry.file);
-    if (meta) metaOnDisk.set(id, metaOf(record));
-    rebuilt += 1;
+    if (file) fileMap.set(id, file);
+    if (meta) metaOnDisk.set(id, meta);
+    if (retry) pendingScan.add(id);
   }
-  if (rebuilt > 0 || migrate.moved.length > 0) persistIndex();
+  if (dirty) persistIndex();
   sidebarStore = createSidebarIndexStore(storeDir, currentSidebarSessions());
   syncSidebar();
 }
 
 export function listSessions(): Session[] {
   return order.map((id) => publicSessionView(sessions.get(id)!));
+}
+
+/** 文件暂不可读时，旧索引不足以判断会话已过期。 */
+export function listSessionsForAutoArchive(): Session[] {
+  return listSessions().filter(({ id }) => !pendingScan.has(id) && !deleting.has(id));
 }
 
 export function createSession(options?: { title?: string; workspaceRoot?: string; aux?: boolean }): Session {
@@ -212,35 +186,36 @@ export function createSession(options?: { title?: string; workspaceRoot?: string
   return publicSessionView(record);
 }
 
+/** 先阻止新请求进入，再交由运行时收尾。释放或落盘失败后允许在原会话重试。 */
+export async function deleteAfterDispose(id: string, release: () => Promise<void>): Promise<void> {
+  if (deleting.has(id)) throw new Error("Session is being deleted");
+  deleting.add(id);
+  try {
+    await release();
+    deleteSession(id);
+  } finally {
+    deleting.delete(id);
+  }
+}
+
 export function deleteSession(id: string): void {
+  if (!sessions.has(id)) return;
+  if (storeDir) {
+    deleteSessionFiles(storeDir, id, fileMap.get(id), () => {
+      const entries = order.filter((key) => key !== id).map((key) => sessionIndexEntryOf(sessions.get(key)!));
+      persistSessionIndex(sessionIndexFile(storeDir), entries, true);
+    });
+  }
   sessions.delete(id);
+  fileMap.delete(id);
+  metaOnDisk.delete(id);
+  pendingScan.delete(id);
   const idx = order.indexOf(id);
   if (idx >= 0) order.splice(idx, 1);
-  persistIndex();
   syncSidebar();
-  removeSessionFiles(id);
   // 无项目会话的暂存目录随会话一并清理（尽力而为，失败不阻断删除；异步
   // 不阻塞主进程，见 sessionScratch.ts）。
   void removeSessionScratchDir(id);
-}
-
-/** 删除一个会话的全部落盘文件：主转录、子代理档案与同目录路由转写。 */
-function removeSessionFiles(id: string): void {
-  const file = fileMap.get(id);
-  fileMap.delete(id);
-  metaOnDisk.delete(id);
-  if (!file) return;
-  try {
-    const dir = path.dirname(file);
-    for (const name of fs.readdirSync(dir)) {
-      if (name === `${id}.jsonl` || name === `${id}.subagents.jsonl`
-        || (name.startsWith(`${id}_`) && name.endsWith(".jsonl"))) {
-        fs.rmSync(path.join(dir, name), { force: true });
-      }
-    }
-  } catch {
-    // Transcript removal is best-effort; the session itself is gone.
-  }
 }
 
 /** 子代理运行档案（sidecar 回放用；渲染层按激活会话拉取建档）。 */
@@ -266,6 +241,7 @@ export async function forkSession(
 ): Promise<Session | undefined> {
   const parent = sessions.get(parentId);
   if (!parent) return undefined;
+  if (deleting.has(parentId)) throw new Error("Session is being deleted");
   // 显式切口必须是非空消息 id；缺省整个 options 仍表示整段分叉。
   if (options !== undefined && Object.hasOwn(options, "upToMessageId")) {
     const upToMessageId = options.upToMessageId;
@@ -340,6 +316,14 @@ export function listMessages(id: string): ChatMessage[] {
   return record.messages;
 }
 
+/** 所有写入路径（含没有经过历史界面的后台调用）必须先成功读取完整会话。 */
+export function requireSessionHistory(id: string): SessionRecord {
+  const record = sessions.get(id);
+  if (!record || deleting.has(id)) throw new Error("Session history unavailable");
+  if (!record.messagesLoaded) hydrate(record);
+  return record;
+}
+
 /** 会话当前上下文计量快照（未水合先惰性水合；无则 null）。 */
 export function getContextUsage(sessionId: string): ChatContextUsageSnapshot | null {
   const record = sessions.get(sessionId);
@@ -355,9 +339,7 @@ export function updateContextUsage(sessionId: string, snapshot: ChatContextUsage
 }
 
 export function appendMessage(id: string, message: ChatMessage): void {
-  const record = sessions.get(id);
-  if (!record) return;
-  if (!record.messagesLoaded) hydrate(record);
+  const record = requireSessionHistory(id);
   appendSessionMessage(record, message);
   syncSessionMeta(record); // 首条用户消息改题后同步自描述头
   const idx = order.indexOf(id);
@@ -395,7 +377,7 @@ export function adoptMessageId(sessionId: string, requested: unknown): string {
 export function truncateMessagesFrom(id: string, fromMessageId: string): SessionRewind | undefined {
   const record = sessions.get(id);
   if (!record) return undefined;
-  if (!record.messagesLoaded) hydrate(record);
+  requireSessionHistory(id);
   const rewind = planSessionRewind(record.messages, fromMessageId);
   if (!rewind) return undefined;
   if (storeDir) {
@@ -403,6 +385,7 @@ export function truncateMessagesFrom(id: string, fromMessageId: string): Session
     if (!file) throw new Error("Missing session transcript path");
     const meta = metaOf(record);
     replaceSessionTranscript(file, meta, rewind.keptMessages, "rewind");
+    delete record.verified;
     metaOnDisk.set(id, meta);
   }
   record.messages.length = rewind.keptMessages.length;
@@ -449,13 +432,15 @@ export function renameSession(id: string, title: string): Session {
   const normalized = title.trim().replace(/\s+/g, " ").slice(0, 80);
   if (!record) throw new Error("unknown session");
   if (!normalized) throw new Error("session title is empty");
+  requireSessionHistory(id);
+  syncSessionMeta({ ...record, title: normalized }, true);
   record.title = normalized;
+  delete record.verified;
   record.updatedAt = Date.now();
   order.splice(order.indexOf(id), 1);
   order.unshift(id);
   persistIndex();
   syncSidebar();
-  syncSessionMeta(record);
   return publicSessionView(record);
 }
 

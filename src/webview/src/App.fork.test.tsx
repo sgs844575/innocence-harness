@@ -13,6 +13,7 @@ type ForkNoticeProps = {
 
 type ChatViewProps = {
   sessionId?: string;
+  historyRecovery?: { retry: () => void; pending: boolean };
   composerDrafts: unknown;
   onForkMessage?: (messageId: string) => void;
   forkPending: boolean;
@@ -66,6 +67,7 @@ vi.mock("./lib/ipc", () => ({
     workspaceGitChanges: vi.fn(async () => ({ changedFiles: 0, additions: 0, deletions: 0, stagedFiles: 0, unstagedFiles: 0 })),
     workspaceGitReviewFiles: vi.fn(async () => ({ files: [] })),
     getSessionCost: vi.fn(async () => ({ turns: [], pricedTurns: 0, totalTurns: 0 })),
+    createSession: vi.fn(async () => ({ id: "aux-1" })),
     forkSession: (...args: unknown[]) => binding.forkSession(...args),
     listPermissionRules: vi.fn(async () => ({ ok: true, rules: [] })),
   },
@@ -113,24 +115,42 @@ vi.mock("./components/ChatView", () => ({
 }));
 
 vi.mock("./components/AppShell", () => ({
-  AppShell: ({ main, overlay, onViewChange }: { main: (nav: { view: string }) => React.ReactNode; overlay?: React.ReactNode; onViewChange: (view: "chat" | "settings") => void }) => {
+  AppShell: ({ main, overlay, onViewChange, sidebar, toast, dock }: {
+    main: (nav: { view: string }) => React.ReactNode;
+    overlay?: React.ReactNode;
+    onViewChange: (view: "chat" | "settings") => void;
+    sidebar: (dismiss: () => void) => React.ReactNode;
+    toast: string | null;
+    dock: React.ReactNode;
+  }) => {
     binding.latest.overlay = overlay;
     binding.selectView = onViewChange;
-    return <div>{main({ view: binding.view })}{overlay}</div>;
+    return <div>{sidebar(() => {})}{main({ view: binding.view })}{overlay}{toast}{dock}</div>;
   },
 }));
 
 vi.mock("./components/TitleBar", () => ({ TitleBar: () => null }));
 vi.mock("./components/TitleBarCommitButton", () => ({ TitleBarCommitButton: () => null }));
 vi.mock("./components/EditorLauncher", () => ({ WorkspaceEditorLauncher: () => null }));
-vi.mock("./components/Sidebar", () => ({ Sidebar: () => null }));
+vi.mock("./components/Sidebar", () => ({
+  Sidebar: ({ onDelete }: { onDelete: (id: string) => void }) => <button onClick={() => onDelete("session-a")}>remove</button>,
+}));
 vi.mock("./components/Landing", () => ({ Landing: () => null }));
 vi.mock("./components/SettingsView", () => ({ SettingsView: () => <div data-testid="mock-settings-view" /> }));
 vi.mock("./components/SettingsSidebar", () => ({ SettingsSidebar: () => null }));
 vi.mock("./components/AutomationView", () => ({ AutomationView: () => null }));
 vi.mock("./components/workbench/WorkbenchView", () => ({ WorkbenchView: () => null }));
 vi.mock("./components/SearchDialog", () => ({ SearchDialog: () => null }));
-vi.mock("./components/RightDock", () => ({ RightDock: () => null }));
+vi.mock("./components/RightDock", () => ({
+  RightDock: ({ onCloseTab, onNewTab, tabs }: {
+    onCloseTab: (id: string) => void; onNewTab: (kind: string) => void; tabs: { id: string }[];
+  }) => (
+    <>
+      <button onClick={() => onNewTab("aux")}>add aux</button>
+      {tabs.map((tab) => <button key={tab.id} onClick={() => onCloseTab(tab.id)}>close {tab.id}</button>)}
+    </>
+  ),
+}));
 vi.mock("./components/TerminalPanel", () => ({ TerminalPanel: () => null }));
 vi.mock("./components/BrowserView", () => ({ BrowserView: () => null }));
 vi.mock("./components/BranchPicker", () => ({ BranchPicker: () => null }));
@@ -187,6 +207,33 @@ afterEach(() => {
 });
 
 describe("App G-06a WP4 接线", () => {
+  it("辅助标签在删除失败时保留，在重试成功后关闭", async () => {
+    const remove = vi.mocked(binding.sessionsController!.deleteSession).mockRejectedValueOnce(new Error("private-marker"));
+    render(<App />);
+    fireEvent.click(screen.getByText("add aux"));
+    const close = await screen.findByText("close aux:aux-1");
+    fireEvent.click(close);
+    expect(await screen.findByText("未能删除会话，请重试。")).toBeVisible();
+    expect(remove).toHaveBeenCalledExactlyOnceWith("aux-1");
+    expect(close).toBeVisible();
+    await act(async () => fireEvent.click(close));
+    expect(close).not.toBeInTheDocument();
+  });
+
+  it("读取失败时传递重试且不提供分叉，删除失败显示通用错误并保留会话", async () => {
+    const historyRecovery = { retry: vi.fn(), pending: false };
+    binding.chat.historyRecovery = historyRecovery;
+    vi.mocked(binding.sessionsController!.deleteSession).mockRejectedValueOnce(new Error("private-marker"));
+    render(<App />);
+    await act(async () => {});
+    expect(binding.latest.chat?.historyRecovery).toBe(historyRecovery);
+    expect(binding.latest.chat?.onForkMessage).toBeUndefined();
+    fireEvent.click(screen.getByText("remove"));
+    expect(await screen.findByText("未能删除会话，请重试。")).toBeVisible();
+    expect(document.body.textContent).not.toContain("private-marker");
+    expect(binding.latest.chat?.sessionId).toBe("session-a");
+  });
+
   it("会话页接收活动会话 ID、稳定草稿存储和全局 pending 与来源进度", async () => {
     render(<App />);
     await act(async () => {});

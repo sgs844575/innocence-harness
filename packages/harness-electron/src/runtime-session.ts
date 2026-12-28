@@ -41,6 +41,28 @@ export interface RuntimeSessionBuildHost {
   pendingInputsFor?(key: string): PendingInputMailbox;
 }
 
+/** 先恢复本路由的历史，再分配作用域、激活插件。首次使用的路由可以没有转录。 */
+async function readHistory(options: RuntimeOptions, sessionId: string, routeId: string) {
+  const file = options.transcriptFileFor
+    ? options.transcriptFileFor(sessionId, routeId)
+    : options.persistDir
+      ? routeId === DEFAULT_ROUTE_ID
+        ? path.join(options.persistDir, `${sessionId}.jsonl`)
+        : routeTranscriptFile(options.persistDir, sessionId, routeId)
+      : null;
+  if (!file) return [];
+  let raw: string;
+  try {
+    raw = await fs.readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw new Error("Session history unavailable");
+  }
+  const decoded = decodeTranscript(raw);
+  if (!decoded.validRecords && raw.trim()) throw new Error("Session history unavailable");
+  return routeId === DEFAULT_ROUTE_ID ? decoded.history : decoded.routes.get(routeId)?.messages ?? [];
+}
+
 /** Builds one route session, preserving the runtime cache and teardown rules. */
 export async function buildSession(host: RuntimeSessionBuildHost, key: string): Promise<AgentSession> {
   const context = host.buildContexts.get(key);
@@ -50,6 +72,7 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
   const settingsKey = JSON.stringify([settings, host.options.configurationKey?.()]);
   const cached = host.cache.peek(key);
   if (cached && cached.settingsKey === settingsKey) return cached.session;
+  const history = cached ? cached.session.history : await readHistory(host.options, sessionId, routeId);
 
   const settingsRoot = settings.workspaceRoot || process.cwd();
   const routeRoot = await host.options.workspaceRootFor?.({
@@ -164,40 +187,7 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
     const session = await (host.options.agentFactory?.(factoryContext, create) ?? create());
     toolIndex.adopt(session.registry.tools);
 
-    if (cached) {
-      session.history.push(
-        ...cached.session.history.map((m) => ({ role: m.role, parts: [...m.parts] })),
-      );
-    } else {
-      // History seeding (text layer — the recovery contract): a route replays
-      // its own transcript file, resolved through the host's placement port
-      // when present (date-partitioned sessions tree) or the flat persistDir
-      // layout otherwise. An unsafe route id has no file to seed from (the
-      // writer skipped it too).
-      const seedFile = host.options.transcriptFileFor
-        ? host.options.transcriptFileFor(sessionId, routeId)
-        : host.options.persistDir
-          ? routeId === DEFAULT_ROUTE_ID
-            ? path.join(host.options.persistDir, `${sessionId}.jsonl`)
-            : routeTranscriptFile(host.options.persistDir, sessionId, routeId)
-          : null;
-      if (seedFile) {
-        try {
-          const raw = await fs.readFile(seedFile, "utf8");
-          const decoded = decodeTranscript(raw);
-          const prior = routeId === DEFAULT_ROUTE_ID
-            ? decoded.history
-            : decoded.routes.get(routeId)?.messages ?? [];
-          if (prior.length > 0) {
-            session.history.push(...prior.map((m) => ({ role: m.role, parts: [...m.parts] })));
-          }
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-            host.options.hooks.log("warn", "history seed failed", String(err));
-          }
-        }
-      }
-    }
+    for (const message of history) session.history.push({ role: message.role, parts: [...message.parts] });
     if (host.cache.isDisposing(key)) {
       await host.cache.releaseInPlace(key, session);
       throw sessionDisposedError(key);

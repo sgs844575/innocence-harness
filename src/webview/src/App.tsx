@@ -20,7 +20,7 @@ import { SettingsSidebar } from "./components/SettingsSidebar";
 import { AutomationView } from "./components/AutomationView";
 import { WorkbenchView } from "./components/workbench/WorkbenchView";
 import { SearchDialog } from "./components/SearchDialog";
-import { useSessions, projectName } from "./state/useSessions";
+import { useSessionDeletion, useSessions, projectName } from "./state/useSessions";
 import { useChatStream } from "./state/useChatStream";
 import { usePermissionRequestLifecycle } from "./state/permissionRequestLifecycle";
 import { useSettings } from "./state/useSettings";
@@ -142,6 +142,7 @@ export function App(): React.JSX.Element {
     errorTimer.current = setTimeout(() => setError(null), 4000);
   }, []);
 
+  const deleteSession = useSessionDeletion(sessions.deleteSession, showError, t("chat.error.deleteFailed"));
   const permissionLifecycle = usePermissionRequestLifecycle();
   useEffect(() => {
     if (!hasBridge()) return;
@@ -168,7 +169,7 @@ export function App(): React.JSX.Element {
   });
 
   const sessionCost = useAppSessionCost({
-    sessionId: sessions.activeId,
+    sessionId: chat.historyLoading || chat.historyRecovery ? null : sessions.activeId,
     messages: chat.messages,
     settings,
     settingsViewOpen: view === "settings",
@@ -311,11 +312,12 @@ export function App(): React.JSX.Element {
   }, []);
 
   /** 关闭 dock 标签：aux 标签连同其会话删除（运行时资源由 sessionDelete 释放）。 */
-  const closeDockTab = useCallback((id: string) => {
+  const closeDockTab = useCallback(async (id: string) => {
     const tab = dockTabsRef.current.find((candidate) => candidate.id === id);
-    if (tab?.kind === "aux" && tab.sessionId) void api.deleteSession(tab.sessionId).catch(() => undefined);
+    if (tab?.kind === "aux" && tab.sessionId && !await deleteSession(tab.sessionId)) return;
     const next = dockTabsRef.current.filter((candidate) => candidate.id !== id);
-    setDockTabs(next);
+    dockTabsRef.current = next;
+    setDockTabs((tabs) => tabs.filter((candidate) => candidate.id !== id));
     setActiveDockTabId((current) => (current === id ? (next.at(-1)?.id ?? null) : current));
     setLastTerminalTabId((current) => {
       if (current !== id) return current;
@@ -323,7 +325,7 @@ export function App(): React.JSX.Element {
         .filter((candidate) => candidate.kind === "terminal")
         .sort((a, b) => b.createdAt - a.createdAt)[0]?.id ?? null;
     });
-  }, []);
+  }, [deleteSession]);
 
   /** 浏览器标签的页面标题/favicon 回写（chip 文案/图标）。 */
   const updateDockTab = useCallback((id: string, patch: Partial<Pick<DockTabInstance, "title" | "favicon">>) => {
@@ -1015,7 +1017,7 @@ export function App(): React.JSX.Element {
               sessions.newSession();
               setView("chat");
             }}
-            onDelete={(id) => void sessions.deleteSession(id).catch(() => undefined)}
+            onDelete={(id) => void deleteSession(id)}
             onArchive={(id) => void sidebar.archive(id)}
             onRestore={(id) => void sidebar.restore(id)}
             onOpenSettings={openSettings}
@@ -1168,6 +1170,7 @@ export function App(): React.JSX.Element {
             t={t}
             messages={chat.messages}
             historyLoading={chat.historyLoading}
+            historyRecovery={chat.historyRecovery}
             streaming={chat.streaming}
             permission={chat.permission}
             pendingPermissions={chat.pendingPermissions}
@@ -1199,7 +1202,7 @@ export function App(): React.JSX.Element {
             isFork={activeSession?.forkedFrom !== undefined}
             sessionId={sessions.activeId ?? undefined}
             composerDrafts={composerDrafts}
-            onForkMessage={fork.request}
+            onForkMessage={chat.historyRecovery ? undefined : fork.request}
             forkPending={fork.pending}
             forkInProgress={fork.inProgress}
             contextUsage={chat.contextUsage}

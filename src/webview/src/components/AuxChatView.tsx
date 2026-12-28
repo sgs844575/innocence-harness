@@ -7,6 +7,7 @@ import type { PermissionRequestLifecycle } from "../state/permissionRequestLifec
 import { MessageItem } from "./MessageItem";
 import { PermissionCard } from "./PermissionCard";
 import { Composer } from "./Composer";
+import { HistoryRecoveryNotice, useHistoryControls } from "./chat/HistoryRecoveryNotice";
 import { streamDisplayFromSettings } from "./chat/toolGrouping";
 import { activeModelVision } from "../lib/modelVision";
 import { DEFAULT_CODE_THEME_DARK, DEFAULT_CODE_THEME_LIGHT } from "../../../shared/codeThemes";
@@ -30,6 +31,7 @@ export function AuxChatView({ t, sessionId, permissionLifecycle, settings, onPat
     onError,
   });
   const scrollRef = useRef<HTMLDivElement>(null);
+  const history = useHistoryControls(t, chat.historyLoading, chat.historyRecovery);
   const pinnedRef = useRef(true);
   // 方向感知钉底（同主时间线规则）：用户上滚 >48px 释放，否则新内容保持贴底。
   useEffect(() => {
@@ -52,9 +54,11 @@ export function AuxChatView({ t, sessionId, permissionLifecycle, settings, onPat
     <div data-testid="aux-chat" className="flex min-h-0 flex-1 flex-col">
       <div ref={scrollRef} onScroll={onScroll} className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
         <div className="space-y-5 px-3 py-4">
-          {chat.messages.map((message) => (
-            <MessageItem key={message.id} t={t} message={message} code={code} stream={streamDisplay} />
-          ))}
+          <HistoryRecoveryNotice key={sessionId} {...history.notice}>
+            {chat.messages.map((message) => (
+              <MessageItem key={message.id} t={t} message={message} code={code} stream={streamDisplay} />
+            ))}
+          </HistoryRecoveryNotice>
         </div>
       </div>
       {chat.pendingPermissions.length > 0 && (
@@ -78,6 +82,7 @@ export function AuxChatView({ t, sessionId, permissionLifecycle, settings, onPat
       )}
       <div className="shrink-0 px-3 pb-3">
         <Composer
+          {...history.composer}
           t={t}
           mode="existing"
           streaming={chat.streaming}

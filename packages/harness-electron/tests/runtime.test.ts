@@ -289,8 +289,8 @@ describe("HarnessRuntime", () => {
     const recorded: Recorded = emptyRecorded();
     const treeRoot = await fs.mkdtemp(path.join(os.tmpdir(), "innocence-heal-"));
     const goodFile = path.join(treeRoot, "sess-heal.jsonl");
-    // 首两次解析（先行提示快照 + 首个边界快照）落到被同名文件挡住的路径上
-    // 必然失败；其后恢复到正常路径 —— 游标不推进、下一边界以整轮快照补齐。
+    // 首次解析用于读取新会话。随后两次写入（提示快照和首个边界快照）才故障，
+    // 游标不推进，恢复后下一边界以整轮快照补齐。
     await fs.writeFile(path.join(treeRoot, "blocked"), "not a dir", "utf8");
     let resolves = 0;
     const runtime = new HarnessRuntime({
@@ -306,7 +306,7 @@ describe("HarnessRuntime", () => {
       persistDir: undefined,
       transcriptFileFor: (_sessionId, _routeId) => {
         resolves += 1;
-        return resolves <= 2 ? path.join(treeRoot, "blocked", "sess-heal.jsonl") : goodFile;
+        return resolves === 2 || resolves === 3 ? path.join(treeRoot, "blocked", "sess-heal.jsonl") : goodFile;
       },
     });
 
@@ -493,6 +493,68 @@ describe("HarnessRuntime", () => {
     expect(recorded.completed).toBe(1);
     expect(recorded.completions).toEqual([record.completion]);
     expect(record.completion).toEqual({ finishReason: "aborted", aborted: true });
+  });
+
+  it.each(["main", "branch"])("路由 %s 读取失败时不启动空会话、不追加记录，重试从旧上下文继续", async (routeId) => {
+    const sessionId = "history-read-" + routeId;
+    const file = path.join(persistDir, sessionId + ".jsonl");
+    const recorded = emptyRecorded();
+    const send = (runtime: HarnessRuntime, text: string, messageId: string) =>
+      runtime.send({ sessionId, routeId, taskId: "", text, messageId });
+    const first = new HarnessRuntime({
+      ...runtimeOptions([{ text: "原回答" }], { workspaceRoot: workspace }),
+      transcriptFileFor: () => file,
+    });
+    try {
+      await send(first, "原问题", "initial");
+    } finally {
+      await first.disposeAll();
+    }
+    const original = await fs.readFile(file);
+    const requests: string[][] = [];
+    const activated = vi.fn();
+    const disposed = vi.fn();
+    const runtime = new HarnessRuntime({
+      ...runtimeOptions([], { workspaceRoot: workspace }, recorded),
+      transcriptFileFor: () => file,
+      pluginsForSession: () => [{ name: "history-guard", activate: activated, dispose: disposed }],
+      providerFactory: () => createMockProvider({
+        turns: [{ text: "新回答" }],
+        onChat: (req) => requests.push(req.messages.map((m) => m.parts.filter((p) => p.type === "text").map((p) => p.text).join(""))),
+      }),
+    });
+    const lock = vi.spyOn(fs, "readFile").mockRejectedValueOnce(Object.assign(new Error("private-fixture"), { code: "EBUSY" }));
+    try {
+      await send(runtime, "错误期间的问题", "blocked");
+      expect(recorded.errors).toEqual(["Session history unavailable"]);
+      expect(recorded.completed).toBe(0);
+      expect(activated).not.toHaveBeenCalled();
+      expect(requests).toEqual([]);
+      expect(await fs.readFile(file)).toEqual(original);
+      await send(runtime, "新问题", "next");
+      expect(requests).toEqual([["原问题", "原回答", "新问题"]]);
+      expect(recorded.completed).toBe(1);
+      expect(activated).toHaveBeenCalledOnce();
+    } finally {
+      lock.mockRestore();
+      await runtime.disposeAll();
+    }
+    expect(disposed).toHaveBeenCalledOnce();
+  });
+
+  it("损坏的转录在宿主保全原件前不接受运行时直接追加", async () => {
+    const file = path.join(persistDir, "damaged.jsonl");
+    const damaged = Buffer.alloc(64);
+    await fs.writeFile(file, damaged);
+    const recorded = emptyRecorded();
+    const runtime = makeRuntime([{ text: "unexpected" }], { workspaceRoot: workspace }, recorded);
+    try {
+      await chatTurn(runtime, "damaged", "请求", "blocked");
+      expect(recorded.errors).toEqual(["Session history unavailable"]);
+      expect(await fs.readFile(file)).toEqual(damaged);
+    } finally {
+      await runtime.disposeAll();
+    }
   });
 
   it("关闭应用后继续旧会话：runtime 从 transcript 回灌，新增 turn-v2 不重复旧历史", async () => {
@@ -838,6 +900,83 @@ describe("HarnessRuntime plugin composition", () => {
 });
 
 describe("HarnessRuntime build/dispose races", () => {
+  it.each(["prompt", "completion", "context-usage"])("删除会话前等待本会话在途的 %s 写入，其他会话不受影响", async (phase) => {
+    const sessionId = "writing-" + phase;
+    const routeId = phase === "completion" ? "child" : "main";
+    const file = path.join(persistDir, sessionId + (routeId === "main" ? "" : "_child") + ".jsonl");
+    let release!: () => void;
+    let opened!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { opened = resolve; });
+    const append = fs.appendFile;
+    const spy = vi.spyOn(fs, "appendFile").mockImplementation(async (...args: Parameters<typeof fs.appendFile>) => {
+      if (args[0] === file) {
+        const row = JSON.parse(String(args[1]));
+        const stage = row.type === "context-usage" ? "context-usage" : row.completion ? "completion" : "prompt";
+        if (stage === phase) { opened(); await blocked; }
+      }
+      return append(...args);
+    });
+    const recorded = emptyRecorded();
+    const runtime = new HarnessRuntime({
+      ...runtimeOptions([], { workspaceRoot: workspace, ...meterSettings }, recorded),
+      providerFactory: meterProviderFactory([[
+        { type: "stream-start", warnings: [] },
+        { type: "text-start", id: "text-1" },
+        { type: "text-delta", id: "text-1", delta: "reply" },
+        usageFinish(100, 50, "stop"),
+      ]]),
+    });
+    const sending = runtime.send({ sessionId, routeId, taskId: "", text: "input", messageId: "pending" });
+    try {
+      await started;
+      let closed = false;
+      const closing = runtime.dispose(sessionId).then(() => { closed = true; });
+      const late = chatTurn(runtime, sessionId, "late", "late");
+      await chatTurn(runtime, sessionId + "-other", "other", "independent");
+      await runtime.dispose(sessionId + "-other");
+      expect(recorded.errors).toContainEqual(expect.stringContaining("会话已释放"));
+      await late;
+      expect(closed).toBe(false);
+      release();
+      await closing;
+      await fs.unlink(file);
+      await sending;
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+      await chatTurn(runtime, sessionId, "reopen", "reopened");
+      expect((await readRows(path.join(persistDir, sessionId + ".jsonl"))).map((row) => row.turnId))
+        .toEqual(["reopened", undefined, "reopened"]);
+    } finally {
+      release();
+      await sending;
+      await runtime.disposeAll();
+      spy.mockRestore();
+    }
+  });
+
+  it("已释放会话的迟到来源回调不得启动转录写入", async () => {
+    let release!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const runtime = new HarnessRuntime({
+      ...runtimeOptions([{ text: "unexpected" }], { workspaceRoot: workspace }),
+      permissionOriginFor: async () => { entered(); await pending; return undefined; },
+    });
+    const sending = chatTurn(runtime, "late-origin", "question", "pending");
+    try {
+      await started;
+      await runtime.dispose("late-origin");
+      release();
+      await sending;
+      await expect(fs.stat(path.join(persistDir, "late-origin.jsonl"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      release();
+      await sending;
+      await runtime.disposeAll();
+    }
+  });
+
   it("dispose during an in-flight build releases the landing session instead of leaking it", async () => {
     const events: string[] = [];
     let releaseFactory!: () => void;

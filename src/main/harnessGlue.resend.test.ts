@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { HarnessRuntime } from "@innocenceharness/harness-electron";
-import { initHarness, resendChatTurn } from "./harnessGlue";
+import { bindSessionTaskRoute, deleteChatSession, initHarness, resendChatTurn } from "./harnessGlue";
 import { appendMessage, createSession, getSessionTranscriptPath, initSessionStore, listMessages } from "./sessions";
 
 const host = vi.hoisted(() => ({ root: "" }));
@@ -16,6 +16,23 @@ vi.mock("electron", () => ({
   dialog: {}, shell: {}, Notification: { isSupported: () => false },
   powerMonitor: { getSystemIdleTime: () => 0, on: vi.fn(), removeListener: vi.fn() },
 }));
+
+it("删除失败后继续保留任务绑定，不允许用重发绕过保护", async () => {
+  host.root = fs.mkdtempSync(path.join(tmpdir(), "delete-bound-"));
+  try {
+    initSessionStore(host.root);
+    await initHarness();
+    const { id } = createSession();
+    bindSessionTaskRoute(id, "task", "review");
+    const lock = vi.spyOn(fs, "renameSync").mockImplementation(() => { throw new Error("locked"); });
+    await expect(deleteChatSession(id)).rejects.toThrow();
+    lock.mockRestore();
+    expect(() => resendChatTurn(id, "missing", "question")).toThrow("task-bound");
+  } finally {
+    vi.restoreAllMocks();
+    fs.rmSync(host.root, { recursive: true, force: true });
+  }
+});
 
 it("转录写入中断时不回退运行时、不发新消息，也不留下临时文件", async () => {
   host.root = fs.mkdtempSync(path.join(tmpdir(), "resend-failure-"));

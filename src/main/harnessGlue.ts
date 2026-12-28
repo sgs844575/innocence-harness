@@ -241,7 +241,11 @@ function getAutomationService(): AutomationService {
     timeoutMs: 60_000,
     dispatch: createAutomationRuntimeDispatch({
       runtime,
-      sessionExists: (sessionId) => sessions.getSession(sessionId) !== undefined,
+      sessionExists: (sessionId) => {
+        if (!sessions.getSession(sessionId)) return false;
+        sessions.requireSessionHistory(sessionId);
+        return true;
+      },
       taskRouteFor: (sessionId) => sessionTaskRoutes.get(sessionId),
       notify: createLazyNotifySink(),
       onNotifyError: (error) => logger.warn("automation notify failed", error),
@@ -1055,13 +1059,13 @@ export function resendChatTurn(sessionId: string, fromMessageId: string, text: s
   return sendChatTurn(sessionId, trimmed, preserved);
 }
 
-/** Releases one chat session's agent resources (aborts runs, disposes its
- * plugins). Never rejects — failures surface through the harness log. */
-export async function disposeSession(sessionId: string): Promise<void> {
-  cancelPendingAsks(pendingAsks, sessionId);
-  cancelPendingQuestions(pendingQuestions, sessionId);
+/** 转录与索引提交删除之后再解除任务绑定。失败时原会话仍须保留重发保护。 */
+export async function deleteChatSession(sessionId: string): Promise<void> {
+  await sessions.deleteAfterDispose(sessionId, async () => {
+    stopChatTurn(sessionId);
+    await runtime.dispose(sessionId);
+  });
   sessionTaskRoutes.delete(sessionId);
-  await runtime.dispose(sessionId);
 }
 
 

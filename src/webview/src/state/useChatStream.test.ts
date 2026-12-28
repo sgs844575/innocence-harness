@@ -3,6 +3,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AttachmentPart,
+  ChatContextUsageSnapshot,
   ChatMessage,
   ChatPermissionEvent,
   InnocenceCodeApi,
@@ -82,9 +83,10 @@ function mount(activeId: string | null = "s1", permissionLifecycle?: PermissionR
 beforeEach(() => {
   vi.clearAllMocks();
   subscribers.clear();
-  bridge.listMessages.mockResolvedValue([]);
+  bridge.listMessages.mockReset().mockResolvedValue([]);
+  bridge.resendMessage.mockReset();
   bridge.listPendingQuestions.mockResolvedValue([]);
-  bridge.queryContextUsage.mockResolvedValue(null);
+  bridge.queryContextUsage.mockReset().mockResolvedValue(null);
   bridge.chatPendingPermissions.mockResolvedValue([]);
   bridge.onChatDelta.mockReturnValue(() => {});
   bridge.onChatThinking.mockReturnValue(() => {});
@@ -107,6 +109,136 @@ afterEach(() => {
   bridge.chatPendingPermissions = vi.fn();
   bridge.onChatPermissionSettled = vi.fn();
   localOwners.splice(0).forEach((owner) => owner.dispose());
+});
+
+describe("useChatStream 历史恢复", () => {
+  const old: ChatMessage = { id: "original", role: "user", parts: [{ type: "text", text: "old" }], createdAt: 1 };
+  const usage = (inputTokens: number): ChatContextUsageSnapshot => ({
+    inputTokens,
+    contextWindow: 1000,
+    breakdown: { systemPrompt: 0, skills: 0, systemTools: 0, mcpTools: 0, messages: inputTokens, other: 0 },
+    cache: { inputTokens, cachedInputTokens: 0 },
+  });
+
+  it("首次读取失败后仅在历史重试成功时读取计量，迟到的查询不能覆盖实时快照", async () => {
+    bridge.listMessages.mockRejectedValueOnce(new Error("busy")).mockResolvedValueOnce([old]);
+    const snapshot = deferred<ChatContextUsageSnapshot>();
+    bridge.queryContextUsage.mockReturnValueOnce(snapshot.promise);
+    const { result } = mount();
+    await waitFor(() => expect(result.current.historyRecovery?.pending).toBe(false));
+    expect(bridge.queryContextUsage).not.toHaveBeenCalled();
+    await act(async () => result.current.historyRecovery!.retry());
+    expect(bridge.queryContextUsage).toHaveBeenCalledExactlyOnceWith("s1");
+    act(() => bridge.onChatContextUsage.mock.calls[0]![0]({ sessionId: "s1", snapshot: usage(50) }));
+    await act(async () => snapshot.resolve(usage(10)));
+    expect(result.current.contextUsage).toEqual(usage(50));
+  });
+
+  it("恢复会话后回填计量，离开再返回时丢弃旧查询，即使没有消息", async () => {
+    const snapshot = deferred<ChatContextUsageSnapshot>();
+    bridge.listMessages.mockRejectedValueOnce(new Error("busy"));
+    bridge.queryContextUsage.mockReturnValueOnce(snapshot.promise).mockResolvedValueOnce(null).mockResolvedValueOnce(usage(55));
+    const { result, rerender } = mount();
+    await waitFor(() => expect(result.current.historyRecovery?.pending).toBe(false));
+    await act(async () => result.current.historyRecovery!.retry());
+    rerender({ id: "s2" });
+    await waitFor(() => expect(result.current.historyLoading).toBe(false));
+    rerender({ id: "s1" });
+    await waitFor(() => expect(result.current.contextUsage).toEqual(usage(55)));
+    await act(async () => snapshot.resolve(usage(11)));
+    expect(result.current.contextUsage).toEqual(usage(55));
+  });
+
+  it("重试直接恢复计量，历史查询期间收到的实时快照优先", async () => {
+    const slow = deferred<ChatMessage[]>();
+    bridge.listMessages.mockRejectedValueOnce(new Error("busy")).mockResolvedValueOnce([]).mockReturnValueOnce(slow.promise);
+    bridge.queryContextUsage.mockResolvedValueOnce(usage(20)).mockResolvedValueOnce(usage(5));
+    const { result, rerender } = mount();
+    await waitFor(() => expect(result.current.historyRecovery?.pending).toBe(false));
+    expect(result.current.contextUsage).toBeNull();
+    await act(async () => result.current.historyRecovery!.retry());
+    expect(result.current.contextUsage).toEqual(usage(20));
+    rerender({ id: "s2" });
+    act(() => bridge.onChatContextUsage.mock.calls[0]![0]({ sessionId: "s2", snapshot: usage(88) }));
+    await act(async () => slow.resolve([]));
+    expect(result.current.contextUsage).toEqual(usage(88));
+  });
+
+  it("失败时拒绝发送和重发，单次重试后保留原有审批、附注和问题卡", async () => {
+    const retry = deferred<ChatMessage[]>();
+    const question = { requestId: "q", sessionId: "s1" };
+    bridge.listPendingQuestions.mockResolvedValueOnce([question]);
+    bridge.listMessages.mockRejectedValueOnce(new Error("unavailable")).mockReturnValueOnce(retry.promise);
+    const { result, ensureSessionForSend } = mount();
+    await waitFor(() => expect(result.current.historyRecovery?.pending).toBe(false));
+    emitPermission(permission("p"));
+    act(() => result.current.setPermissionNote("p", "note"));
+    await act(async () => {
+      await result.current.send("cannot send");
+      await result.current.resend(old.id, "cannot edit");
+    });
+    const retryRead = result.current.historyRecovery!.retry;
+    act(() => { retryRead(); retryRead(); });
+    expect(result.current.historyRecovery?.pending).toBe(true);
+    expect(result.current.permissionNotes).toEqual({ p: "note" });
+    await act(async () => result.current.send("still blocked"));
+    expect(ensureSessionForSend).not.toHaveBeenCalled();
+    expect(bridge.sendMessage).not.toHaveBeenCalled();
+    expect(bridge.resendMessage).not.toHaveBeenCalled();
+    await act(async () => retry.resolve([old]));
+    expect(result.current.historyRecovery).toBeUndefined();
+    expect(result.current.messages).toEqual([old]);
+    expect(result.current.permission?.requestId).toBe("p");
+    expect(result.current.permissionNotes).toEqual({ p: "note" });
+    expect(result.current.question).toEqual(question);
+    act(retryRead);
+    expect(bridge.listMessages).toHaveBeenCalledTimes(2);
+    expect(bridge.listPendingQuestions).toHaveBeenCalledOnce();
+  });
+
+  it("重试仍失败后允许继续重试，空记录仅在确认成功后生效", async () => {
+    bridge.listMessages.mockRejectedValueOnce(new Error()).mockRejectedValueOnce(new Error()).mockResolvedValueOnce([]);
+    const { result } = mount();
+    await waitFor(() => expect(result.current.historyRecovery?.pending).toBe(false));
+    await act(async () => result.current.historyRecovery!.retry());
+    expect(result.current.historyRecovery?.pending).toBe(false);
+    await act(async () => result.current.historyRecovery!.retry());
+    expect(result.current.historyRecovery).toBeUndefined();
+    expect(result.current.historyLoading).toBe(false);
+    expect(result.current.messages).toEqual([]);
+  });
+
+  it("离开再返回时丢弃上一轮重试的迟到结果", async () => {
+    const retry = deferred<ChatMessage[]>();
+    bridge.listMessages.mockRejectedValueOnce(new Error()).mockReturnValueOnce(retry.promise)
+      .mockResolvedValueOnce([]).mockResolvedValueOnce([old]);
+    const { result, rerender } = mount();
+    await waitFor(() => expect(result.current.historyRecovery?.pending).toBe(false));
+    act(() => result.current.historyRecovery!.retry());
+    rerender({ id: "s2" });
+    await waitFor(() => expect(result.current.historyLoading).toBe(false));
+    rerender({ id: "s1" });
+    await waitFor(() => expect(result.current.messages).toEqual([old]));
+    await act(async () => retry.resolve([]));
+    expect(result.current.messages).toEqual([old]);
+    expect(result.current.historyRecovery).toBeUndefined();
+  });
+
+  it("重发与失败回读均被拒绝时保留已知历史和审批，允许再次读取", async () => {
+    bridge.listMessages.mockResolvedValueOnce([old]).mockRejectedValueOnce(new Error()).mockResolvedValueOnce([old]);
+    bridge.resendMessage.mockRejectedValueOnce(new Error());
+    const { result } = mount();
+    await waitFor(() => expect(result.current.messages).toEqual([old]));
+    emitPermission(permission("in-flight"));
+    await act(async () => result.current.resend(old.id, "changed"));
+    expect(result.current.messages).toEqual([old]);
+    expect(result.current.streaming).toBe(false);
+    expect(result.current.historyRecovery?.pending).toBe(false);
+    expect(result.current.permission?.requestId).toBe("in-flight");
+    await act(async () => result.current.historyRecovery!.retry());
+    expect(result.current.historyRecovery).toBeUndefined();
+    expect(result.current.permission?.requestId).toBe("in-flight");
+  });
 });
 
 describe("useChatStream 分叉切口", () => {

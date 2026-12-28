@@ -11,7 +11,7 @@ import type { PermissionOrigin } from "@innocenceharness/harness-permissions";
 import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
 import { createPendingInputMailbox, type PendingInputMailbox } from "@innocenceharness/harness-agent-loop";
 import { AgentSession } from "./session";
-import { persistContextUsage, persistTurn, persistTurnDelta, persistTurnSnapshot } from "./turn-persistence";
+import { createTurnWrites } from "./runtime-turn-writes";
 import { forwardHarnessEvent } from "./runtime-events";
 import { RouteSessionCache, routeCacheKey, routeKeyPrefix, sessionDisposedError } from "./route-cache";
 import { buildSession, type RouteBuildContext } from "./runtime-session";
@@ -49,6 +49,9 @@ export class HarnessRuntime {
   private readonly options: RuntimeOptions;
   private readonly cache: RouteSessionCache;
   private readonly buildContexts = new Map<string, RouteBuildContext>();
+  /** 只追踪已启动落盘的回合，构建中的会话仍由缓存的有界释放机制管理。 */
+  private readonly turnWrites = new Map<string, Promise<void>>();
+  private readonly closing = new Set<{ sessionId: string; routeId?: string }>();
   /** Per-route FIFO of sends parked while the route runs a turn (queue lane). */
   private readonly queues = new Map<string, ParkedSend[]>();
   /** Per-route steer mailboxes, shared by every session build of the key. */
@@ -94,10 +97,13 @@ export class HarnessRuntime {
   async send(request: RuntimeSendRequest): Promise<void> {
     const routeId = request.routeId || DEFAULT_ROUTE_ID;
     const key = routeCacheKey(request.sessionId, routeId);
-    // A disposing route (tombstoned mid-build) must NOT queue: the running
-    // entry belongs to a doomed build that may never settle, so its queue
-    // would park forever — fall through and fail fast on the tombstone.
-    if (this.cache.isRunning(key) && !this.cache.isDisposing(key)) {
+    // 清空队列后到达的请求也不能排队，释放期间整场会话或单条路由按原范围拒绝。
+    if (this.cache.isDisposing(key) || [...this.closing].some((scope) =>
+      scope.sessionId === request.sessionId && (scope.routeId === undefined || scope.routeId === routeId))) {
+      this.options.hooks.onError(request.sessionId, request.messageId, sessionDisposedError(key).message);
+      return;
+    }
+    if (this.cache.isRunning(key)) {
       return new Promise<void>((resolve) => {
         const parked: ParkedSend = { request, settle: resolve };
         if ((request.interactionMode ?? "queue") === "steer") {
@@ -109,6 +115,7 @@ export class HarnessRuntime {
     }
     request.onDisposition?.("started");
     const controller = new AbortController();
+    let writer: ReturnType<typeof createTurnWrites> | undefined;
     let routeTrace: ReturnType<NonNullable<RuntimeOptions["telemetry"]>["startSessionRoute"]> | undefined;
     this.cache.startRun(key, controller);
 
@@ -131,7 +138,11 @@ export class HarnessRuntime {
         routeId,
         ...(request.taskId ? { taskId: request.taskId } : {}),
       };
-      const historyStart = agent.history.length;
+      // 解析来源期间会话可能已释放，迟到的请求不能重新创建转录。
+      if (this.cache.peek(key)?.session !== agent) throw sessionDisposedError(key);
+      const writes = createTurnWrites(this.options, request, routeId, agent.history);
+      writer = writes;
+      this.turnWrites.set(key, writes.done);
       routeTrace = this.options.telemetry?.startSessionRoute({
         sessionId: request.sessionId,
         ...(request.taskId ? { taskId: request.taskId } : {}),
@@ -140,76 +151,13 @@ export class HarnessRuntime {
       });
       let fatalError: string | undefined;
       let doneCompletion: TurnCompletion | undefined;
-      // Real-time persistence options (same file resolution as the final row).
-      // The user prompt is durable the moment the turn starts (a tiny
-      // snapshot), then the turn's FIRST history row resets the slot as a
-      // full snapshot and every later boundary appends only the NEW messages
-      // as turn-delta rows — a turn's byte cost stays linear in its logical
-      // size instead of re-writing the whole turn per tool boundary.
-      const persistence = {
-        persistDir: this.options.persistDir,
-        fileFor: this.options.transcriptFileFor,
-        log: (level: "warn", msg: string, data?: unknown) => this.options.hooks.log(level, msg, data),
-      } as const;
-      await persistTurnSnapshot(persistence, {
-        sessionId: request.sessionId,
-        turnId: request.messageId,
-        routeId,
-        messages: [typeof request.text === "string"
-          ? { role: "user", parts: [{ type: "text", text: request.text }] }
-          : { role: request.text.role, parts: [...request.text.parts] }],
-      });
-      // 增量游标：只在行真正落盘后推进。首个历史行（或写失败后的自愈行）
-      // 是整轮快照，其余边界只追加新增消息；失败不清游标，下一边界用全量
-      // 快照重写覆盖缺口。串行链保证每步的快照/增量决策看到上一步结果。
-      let persistCursor = historyStart;
-      let historyRowWritten = false;
-      let persistBroken = false;
-      let persistSeq = 0;
-      let flushChain: Promise<void> = Promise.resolve();
-      const enqueueFlush = (completion?: TurnCompletion): Promise<void> => {
-        const run = async (): Promise<void> => {
-          // 切片与提交长度必须取自同一快照：await 落盘期间历史仍会增长，
-          // 若游标推进到「落盘后」的当前长度，就会跳过这段未持久化的增长。
-          const historyNow = agent.history;
-          if (!historyRowWritten || persistBroken) {
-            const messages = historyNow.slice(historyStart);
-            if (messages.length === 0) return;
-            const committed = historyNow.length;
-            const written = await persistTurn(persistence, {
-              sessionId: request.sessionId,
-              turnId: request.messageId,
-              routeId,
-              messages,
-              ...(completion !== undefined ? { completion } : {}),
-            });
-            historyRowWritten = historyRowWritten || written;
-            persistBroken = !written;
-            if (written) persistCursor = committed;
-            return;
-          }
-          const appended = historyNow.slice(persistCursor);
-          if (appended.length === 0 && completion === undefined) return;
-          const committed = historyNow.length;
-          const written = await persistTurnDelta(persistence, {
-            sessionId: request.sessionId,
-            turnId: request.messageId,
-            routeId,
-            seq: persistSeq++,
-            appended,
-            ...(completion !== undefined ? { completion } : {}),
-          });
-          persistBroken = !written;
-          if (written) persistCursor = committed;
-        };
-        flushChain = flushChain.then(run, run);
-        return flushChain;
-      };
+      await writes.prompt();
+      if (this.cache.peek(key)?.session !== agent) throw sessionDisposedError(key);
       const unsubscribe = agent.on((event) => {
         if (event.type === "error" && event.fatal) fatalError = event.message;
         if (event.type === "done") doneCompletion = event.completion;
         if (event.type === "toolCall" || event.type === "toolResult") {
-          void enqueueFlush().catch(() => {
+          void writes.enqueue().catch(() => {
             // Best-effort snapshots: the final row remains the authority.
           });
         }
@@ -217,7 +165,7 @@ export class HarnessRuntime {
           // 计量仅主路由采纳：富化（会话级缓存累计 + contextWindow）后落盘
           // 并进钩子；事件本身仍按原样走 forwardHarnessEvent。
           const enriched = this.enrichContextUsage(request.sessionId, event.snapshot);
-          void persistContextUsage(persistence, { sessionId: request.sessionId, snapshot: enriched }).catch(() => {});
+          writes.meter(enriched);
           this.options.hooks.onContextUsage?.(request.sessionId, enriched);
         }
         // 权限回执由专用回调转发，流式订阅跳过以免重复投递。
@@ -242,7 +190,7 @@ export class HarnessRuntime {
       const completion = fatalError
         ? { ...completionBase, finishReason: "error" as const, aborted: false }
         : completionBase;
-      await enqueueFlush(completion);
+      await writes.enqueue(completion);
       routeTrace?.complete(completion);
       this.options.hooks.onCompleted(request.sessionId, request.messageId, completion);
       if (fatalError) {
@@ -260,6 +208,10 @@ export class HarnessRuntime {
         error,
       );
     } finally {
+      if (writer) {
+        await writer.finish();
+        this.turnWrites.delete(key);
+      }
       // endRun + the queue/steer continuation live in ONE outer finally:
       // a build failure (agentFor throw) reaches here too, so the busy face
       // never pins a dead route, and advanceRoute's startRun lands in the
@@ -390,13 +342,22 @@ export class HarnessRuntime {
    * send on a disposed route gets) so its host-side placeholder never hangs.
    */
   async dispose(sessionId: string, routeId?: string): Promise<void> {
-    if (routeId === undefined) {
-      this.dropRouteIntents(routeKeyPrefix(sessionId));
-      await this.cache.disposeSession(sessionId);
-    } else {
-      const key = routeCacheKey(sessionId, routeId || DEFAULT_ROUTE_ID);
-      this.dropRouteIntents(key, true);
-      await this.cache.dispose(key);
+    const scope = { sessionId, routeId: routeId === "" ? DEFAULT_ROUTE_ID : routeId };
+    this.closing.add(scope);
+    try {
+      if (scope.routeId === undefined) {
+        const prefix = routeKeyPrefix(sessionId);
+        this.dropRouteIntents(prefix);
+        await this.cache.disposeSession(sessionId);
+        await Promise.all([...this.turnWrites].filter(([key]) => key.startsWith(prefix)).map(([, done]) => done));
+      } else {
+        const key = routeCacheKey(sessionId, scope.routeId);
+        this.dropRouteIntents(key, true);
+        await this.cache.dispose(key);
+        await this.turnWrites.get(key);
+      }
+    } finally {
+      this.closing.delete(scope);
     }
   }
 
@@ -404,6 +365,7 @@ export class HarnessRuntime {
   async disposeAll(): Promise<void> {
     this.dropRouteIntents("");
     await this.cache.disposeAll();
+    await Promise.all(this.turnWrites.values());
   }
 
   private async settleDispose(key: string, session: AgentSession): Promise<void> {

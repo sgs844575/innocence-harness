@@ -1,8 +1,7 @@
 // 会话聊天流：按激活会话装载消息 + 订阅流式事件进 reducer。
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef } from "react";
 import type {
   AttachmentPart,
-  ChatMessage,
   ChatQuestionResponse,
   PermissionChoice,
   PermissionResponseOptions,
@@ -12,6 +11,7 @@ import type {
 import { attachmentPartsOf } from "../../../shared/ipc";
 import { api, hasBridge } from "../lib/ipc";
 import { initialChatStreamState, reduceChatStream, type ChatStreamState } from "./chatStream";
+import { useChatHistory, type HistoryRecovery } from "./useChatHistory";
 import {
   respondPermissionWithOwner,
   usePermissionRequestLifecycle,
@@ -20,6 +20,7 @@ import {
 
 export interface ChatStreamController extends ChatStreamState {
   historyLoading: boolean;
+  historyRecovery?: HistoryRecovery;
   send: (text: string, attachments?: AttachmentPart[]) => Promise<void>;
   /** 编辑重发（替换语义）：乐观截断被编辑消息起的历史并重发新文本；
    *  失败时回读存储恢复截断前的真态。 */
@@ -58,8 +59,7 @@ export function useChatStream({
   const owner = permissionLifecycle ?? localLifecycle;
   const [stream, dispatch] = useReducer(reduceChatStream, initialChatStreamState);
   // 恢复的消息编号可能跨会话重复。目标历史返回前不能用来源消息执行编辑或分叉。
-  const [historyId, setHistoryId] = useState<string | null>(null);
-  const historyLoading = activeId !== null && historyId !== activeId;
+  const { historyLoading, historyRecovery, restoreAfterResend, receiveUsage } = useChatHistory(activeId, dispatch);
   const state = historyLoading ? initialChatStreamState : stream;
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
@@ -81,24 +81,12 @@ export function useChatStream({
     if (sessionId === activeIdRef.current) syncPermissions(sessionId);
   }), [owner, syncPermissions]);
 
-  // 切会话：重载消息；随后回放该会话仍挂起的问题卡与权限请求。
+  // 切会话时回放仍挂起的问题卡与权限请求，历史消息由独立的读取流程恢复。
   // 权限补卡失败时保留当前同会话队列，避免瞬时 IPC 失败误清有效请求。
   useEffect(() => {
     if (!hasBridge()) return;
-    setHistoryId(null);
-    dispatch({ type: "reset" });
     if (activeId === null) return;
     let cancelled = false;
-    void api
-      .listMessages(activeId)
-      .then((messages: ChatMessage[]) => {
-        if (cancelled) return;
-        dispatch({ type: "load-history", messages });
-        setHistoryId(activeId);
-      })
-      .catch(() => {
-        if (!cancelled) setHistoryId(activeId);
-      });
     void api
       .listPendingQuestions(activeId)
       .then((events) => {
@@ -113,12 +101,6 @@ export function useChatStream({
     void owner.restore(activeId, loadPermissions).then(() => {
       if (!cancelled) syncPermissions(activeId);
     });
-    void api
-      .queryContextUsage(activeId)
-      .then((snapshot) => {
-        if (!cancelled) dispatch({ type: "context-usage", snapshot: snapshot ?? null });
-      })
-      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -145,7 +127,7 @@ export function useChatStream({
         if (forActive(e.sessionId)) dispatch({ type: "error", messageId: e.messageId, error: e.error });
       }),
       api.onChatContextUsage((e) => {
-        if (forActive(e.sessionId)) dispatch({ type: "context-usage", snapshot: e.snapshot });
+        if (forActive(e.sessionId)) receiveUsage(e.snapshot);
       }),
       api.onChatPermission((e) => {
         if (!forActive(e.sessionId)) return;
@@ -161,10 +143,11 @@ export function useChatStream({
       }),
     ];
     return () => offs.forEach((off) => off());
-  }, [owner, syncPermissions]);
+  }, [owner, syncPermissions, receiveUsage]);
 
   const send = useCallback(
     async (text: string, attachments: AttachmentPart[] = []) => {
+      if (historyRecovery) return;
       const content = text.trim();
       // 附件-only 轮也是真实用户轮（文本可为空）。
       if (!content && attachments.length === 0) return;
@@ -198,7 +181,7 @@ export function useChatStream({
         throw error;
       }
     },
-    [ensureSessionForSend, onError],
+    [ensureSessionForSend, onError, historyRecovery],
   );
 
   const stop = useCallback(async () => {
@@ -213,13 +196,13 @@ export function useChatStream({
 
   const resend = useCallback(
     async (messageId: string, text: string) => {
+      if (historyRecovery) return;
       const content = text.trim();
       if (!content) return;
       // 编辑重发保留被编辑消息的附件（替换文本、保留图片）：乐观气泡与
       // 主进程落账同一形状（[text, ...attachments]）。
-      const attachments = attachmentPartsOf(
-        stateRef.current.messages.find((m) => m.id === messageId)?.parts ?? [],
-      );
+      const beforeResend = stateRef.current.messages;
+      const attachments = attachmentPartsOf(beforeResend.find((m) => m.id === messageId)?.parts ?? []);
       let sessionId: string;
       try {
         sessionId = await ensureSessionForSend();
@@ -245,12 +228,11 @@ export function useChatStream({
         // 恢复截断前的真态，避免乐观 UI 与存储分叉。
         onError("resendFailed");
         if (activeIdRef.current === sessionId) {
-          const messages = await api.listMessages(sessionId).catch(() => []);
-          if (activeIdRef.current === sessionId) dispatch({ type: "load", messages });
+          await restoreAfterResend(sessionId, beforeResend);
         }
       }
     },
-    [ensureSessionForSend, onError],
+    [ensureSessionForSend, onError, historyRecovery, restoreAfterResend],
   );
 
   const setPermissionNote = useCallback((requestId: string, note: string) => {
@@ -288,6 +270,7 @@ export function useChatStream({
   return {
     ...state,
     historyLoading,
+    historyRecovery,
     send,
     resend,
     stop,

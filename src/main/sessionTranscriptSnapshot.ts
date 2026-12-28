@@ -22,6 +22,21 @@ export function metaOf(record: SessionHeader): SessionHeader {
   };
 }
 
+/** 断电可能留下没有换行的尾行。仅在确有残片时补分隔，避免新标题被连带丢弃。 */
+export function appendSessionHeader(file: string, meta: SessionHeader): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const fd = fs.openSync(file, "a+", 0o600);
+  try {
+    const { size } = fs.fstatSync(fd);
+    const last = Buffer.alloc(1);
+    if (size && fs.readSync(fd, last, 0, 1, size - 1) !== 1) throw new Error("Session history unavailable");
+    const prefix = size && last[0] !== 10 ? "\n" : "";
+    fs.appendFileSync(fd, prefix + encodeSessionMeta(meta, new Date().toISOString()), "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** 连续回复必须分行，否则一个完成记录会覆盖另一个。分叉仅复制上下文，
  * 不带完成记录，普通历史仍可合并为一条种子行。 */
 function* snapshotRows(messages: readonly ChatMessage[], kind: SnapshotKind): Generator<string> {

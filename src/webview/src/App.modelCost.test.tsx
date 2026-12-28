@@ -251,6 +251,21 @@ afterEach(() => {
 });
 
 describe("App G-03a 接线", () => {
+  it("等待历史读取成功后再拉取费用，重试恢复空会话也触发查询", async () => {
+    binding.chat.historyLoading = true;
+    const view = renderSettings();
+    await switchToChat();
+    expect(bridge.getSessionCost).not.toHaveBeenCalled();
+    binding.chat.historyLoading = false;
+    binding.chat.historyRecovery = { pending: false, retry: vi.fn() };
+    view.rerender(<Harness />);
+    expect(bridge.getSessionCost).not.toHaveBeenCalled();
+    binding.chat.historyRecovery = undefined;
+    view.rerender(<Harness />);
+    await waitFor(() => expect(binding.latest.chat?.cost).toMatchObject({ totalTurns: 0 }));
+    expect(bridge.getSessionCost).toHaveBeenCalledExactlyOnceWith("session-a");
+  });
+
   it("测试连接使用独立传入的配置和模型，不改变会话选择", async () => {
     renderSettings();
     fireEvent.click(screen.getByRole("button", { name: "测试目标" }));
