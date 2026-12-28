@@ -10,9 +10,12 @@ import { ExternalLink } from "lucide-react";
 import type { AppInfo, HarnessSettings, ModelConnectionResult, ModelInfo, ModelPrices, ProviderProfile, ThemeMode } from "../../../shared/ipc";
 import logoUrl from "../../../../logo.svg";
 import type { AppUpdateController } from "../state/useAppUpdates";
+import type { SettingsController } from "../state/useSettings";
+import { SettingsContent } from "./settings/SettingsContent";
 import { GeneralPanel } from "./settings/GeneralPanel";
 import { PermissionsPanel } from "./settings/PermissionsPanel";
 import { ModelsPanel } from "./settings/ModelsPanel";
+import { useProviderEditor, type ProviderEditor } from "./settings/useProviderKeyDraft";
 import { BrowserPanel } from "./settings/BrowserPanel";
 import { ComputerPanel } from "./settings/ComputerPanel";
 import { MemoryPanel } from "./settings/MemoryPanel";
@@ -54,6 +57,9 @@ const groupDesc = "mt-0.5 mb-2.5 text-(--color-muted)";
 interface Props {
   t: (key: string) => string;
   settings: HarnessSettings | null;
+  readState?: SettingsController["readState"];
+  onRetryRead?: () => void;
+  providerEditor?: ProviderEditor;
   appInfo: AppInfo | null;
   updates?: AppUpdateController;
   /** 当前分区（由设置侧栏驱动）。 */
@@ -177,10 +183,17 @@ function CodePreviewCard({
   );
 }
 
-export function SettingsView({ t, settings, appInfo, updates, section, onPatchSettings, onPatchPermissionSettings, onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi, hooksApi, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace, sessionId = "", permissionWorkspace = "", onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onMatchModel, onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme }: Props): React.JSX.Element {
+export function SettingsView({
+  t, settings, readState, onRetryRead, providerEditor, appInfo, updates, section, onPatchSettings, onPatchPermissionSettings,
+  onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi,
+  hooksApi, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace, sessionId = "", permissionWorkspace = "",
+  onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onMatchModel,
+  onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme,
+}: Props): React.JSX.Element {
   const extension = usePluginClients().settings.find((slot) => section === "plugin:" + slot.key);
+  const editor = useProviderEditor(settings?.profiles, providerEditor);
   return (
-    <div className="scrollbar-thin h-full overflow-y-auto p-6">
+    <SettingsContent section={section} state={settings ? "ready" : readState ?? "loading"} onRetry={onRetryRead} t={t}>
       {extension && (
         <div className="mx-auto w-full max-w-[1000px]">
           <h1 className={`${pageTitle} wrap-anywhere`}>{t(extension.labelKey)}</h1>
@@ -314,23 +327,20 @@ export function SettingsView({ t, settings, appInfo, updates, section, onPatchSe
           </section>
         </div>
       )}
-      {section === "models" && (
+      {section === "models" && settings && (
         <div className="mx-auto w-full max-w-[1000px]">
           <h1 className={pageTitle}>{t("settings.section.models")}</h1>
-          {!settings ? (
-            <p className="text-(--color-muted)">{t("settings.models.empty")}</p>
-          ) : (
-            <ModelsPanel
-              t={t}
-              settings={settings}
-              onPatchSettings={onPatchSettings}
-              onSetApiKey={onSetApiKey}
-              onFetchModels={onFetchModels}
-              onTestConnection={onTestConnection}
-              onSaveModelRates={onSaveModelRates}
-              onMatchModel={onMatchModel}
-            />
-          )}
+          <ModelsPanel
+            t={t}
+            settings={settings}
+            providerEditor={editor}
+            onPatchSettings={onPatchSettings}
+            onSetApiKey={onSetApiKey}
+            onFetchModels={onFetchModels}
+            onTestConnection={onTestConnection}
+            onSaveModelRates={onSaveModelRates}
+            onMatchModel={onMatchModel}
+          />
         </div>
       )}
       {section === "about" && (
@@ -361,6 +371,6 @@ export function SettingsView({ t, settings, appInfo, updates, section, onPatchSe
           </div>
         </div>
       )}
-    </div>
+    </SettingsContent>
   );
 }

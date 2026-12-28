@@ -23,7 +23,6 @@ import {
   HarnessRuntime,
   DEFAULT_SETTINGS,
   listModels,
-  mergeSettings,
   resolvePresetMeta,
   type HarnessSettings as PkgSettings,
   type ModelInfo,
@@ -83,7 +82,9 @@ function workbenchFingerprint(note: WorkbenchDiagnostic): string {
 let lspService: LspService | undefined;
 function getLspService(): LspService {
   lspService ??= createLspService({
-    getPluginServers: (root) => sessionComposition.bundleLanguageServers(root, settings.pluginToggles),
+    getPluginServers: (root) => settingsRecovery.ready
+      ? sessionComposition.bundleLanguageServers(root, settings.pluginToggles)
+      : Promise.resolve([]),
     getSettings: () => settings,
     log: (level, message) => logger[level](`lsp ${message}`),
   });
@@ -139,9 +140,10 @@ export function handleWorkbenchFocusNotice(notice: {
     setWorkbenchFocus({ ...live, diagnostics: [...(live.diagnostics ?? []), ...fresh] });
   }).catch(() => {/* LSP 焦点失败静默：TS 诊断已就位 */});
 }
-import { hydrateCredentials, secureSettingsUpdate, setProfileCredential } from "./settingsCredentials";
+import { secureSettingsUpdate, setProfileCredential } from "./settingsCredentials";
 import { toPersistedSettings, toSettingsMirror } from "./settingsMirror";
 import { createSettingsMutationGate } from "./settingsMutationGate";
+import { assertProfileIds, createSettingsRecovery } from "./settingsRecovery";
 import { applySettingsPatch } from "./settingsPatchMutation";
 import type { HarnessSettingsPatch } from "../shared/settingsPatch";
 import { currentTestOverrides } from "./testOverrides";
@@ -155,6 +157,23 @@ import { reduceTask } from "@innocenceharness/task-core";
 
 let settings: PkgSettings = DEFAULT_SETTINGS;
 const settingsMutationGate = createSettingsMutationGate();
+const settingsRecovery = createSettingsRecovery({
+  gate: settingsMutationGate,
+  read: () => fs.readFile(settingsFile(), "utf8"),
+  credentials: credentialStore,
+  persist: persistSettings,
+  logError: (message) => logger.error(message),
+  publish: (snapshot) => { settings = snapshot; },
+  onRecovered() {
+    setTheme(settings.themeMode ?? "system");
+    applyHostSettingsSideEffects();
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) {
+      broadcastTheme(win);
+      win.webContents.send(IPC.pluginsChanged);
+    }
+  },
+});
 const pendingAsks: PendingPermissionRegistry = new Map();
 // 只接受会话实际绑定的项目，不能把全局工作区或临时目录当作授权目标。
 const permissionRoot = (sessionId: string) => sessions.getSession(sessionId)?.workspaceRoot || undefined;
@@ -383,6 +402,10 @@ export function triggerAutomation(input: Parameters<AutomationService["trigger"]
 
 function settingsFile(): string {
   return path.join(appDataRoot(), "harness-settings.json");
+}
+
+function persistSettings(snapshot: PkgSettings): Promise<void> {
+  return fs.writeFile(settingsFile(), JSON.stringify(toPersistedSettings(snapshot), null, 2), "utf8");
 }
 
 function credentialsDir(): string {
@@ -680,7 +703,7 @@ const runtime = new HarnessRuntime({
     // 路由与分叉路由皆命中；baseline 主路由两根相等不命中）。
     ...(await sessionComposition.composePlugins(
       context.workspaceRoot,
-      settings.pluginToggles,
+      committedSettings().pluginToggles,
       settings,
       // 会话身份（批次 4E）：team 工厂的队友端口绑定到当次构建的路由会话。
       {
@@ -716,59 +739,26 @@ const runtime = new HarnessRuntime({
  *  before the window exists, so applying the theme needs no broadcast —
  *  the renderer pulls the resolved theme on load. */
 export async function initHarness(): Promise<void> {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(await fs.readFile(settingsFile(), "utf8"));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      settings = DEFAULT_SETTINGS;
-    } else {
-      logger.error("settings load failed");
-      settings = DEFAULT_SETTINGS;
-    }
-    setTheme(settings.themeMode ?? "system");
-    logger.info("harness initialized", { activeProfile: settings.activeProfileId });
-    return;
-  }
-
-  const merged = mergeSettings(raw);
-  settings = merged;
-  try {
-    const hydrated = await hydrateCredentials(merged, await credentialStore());
-    settings = hydrated.settings;
-    for (const error of hydrated.errors) logger.error(error);
-    if (hydrated.migrated && hydrated.errors.length === 0) {
-      try {
-        await fs.writeFile(settingsFile(), JSON.stringify(toPersistedSettings(settings), null, 2), "utf8");
-      } catch (error) {
-        const store = await credentialStore();
-        await Promise.all(hydrated.createdRefs.map(async (ref) => {
-          try { await store.delete(ref); } catch { /* best-effort rollback */ }
-        }));
-        settings = merged;
-        throw error;
-      }
-      const store = await credentialStore();
-      await Promise.all(hydrated.obsoleteRefs.map(async (ref) => {
-        try { await store.delete(ref); } catch { /* stale cleanup is best effort */ }
-      }));
-    }
-  } catch {
-    // Keep the normalized settings and all non-credential data when migration
-    // or its persistence fails. The next launch can retry migration safely.
-    logger.error("credential migration failed");
-  }
+  await settingsRecovery.initialize();
   setTheme(settings.themeMode ?? "system");
   logger.info("harness initialized", { activeProfile: settings.activeProfileId });
 }
+
+export const assertSettingsReady = settingsRecovery.assertReady;
 
 export function getHarnessSettings() {
   return toSettingsMirror(settings);
 }
 
 /** Serializes IPC reads behind pending mutations without recursively queuing from a mutation. */
-export function getCommittedHarnessSettings() {
-  return settingsMutationGate.read(() => toSettingsMirror(settings));
+export async function getCommittedHarnessSettings(options?: { recover: boolean }) {
+  if (options?.recover && !settingsRecovery.ready) await settingsRecovery.retry();
+  return settingsMutationGate.read(() => toSettingsMirror(committedSettings()));
+}
+
+function committedSettings(): PkgSettings {
+  settingsRecovery.assertReady();
+  return settings;
 }
 
 /** 插件清单投影（IPC plugins:list）：按当前 settings 现算——工作区取
@@ -776,6 +766,7 @@ export function getCommittedHarnessSettings() {
  *  解析，设置写入后的重拉立即反映新状态。 */
 export async function getPluginInventory(): Promise<PluginInventory> {
   await settingsMutationGate.waitForPending();
+  settingsRecovery.assertReady();
   const inventory = await sessionComposition.pluginInventory({
     workspaceRoot: settings.workspaceRoot || undefined,
     userToggles: settings.pluginToggles,
@@ -807,14 +798,18 @@ export function activeModelVision(): boolean | undefined {
   return model?.vision;
 }
 
-export function setHarnessSettings(next: HarnessSettingsPatch) {
+export async function setHarnessSettings(next: HarnessSettingsPatch) {
+  // 在排队前判断，避免用读取失败期间生成的补丁覆盖刚刚恢复的设置。
+  settingsRecovery.assertReady();
   return settingsMutationGate.enqueue(async () => {
     const previous = settings;
     const candidate = applySettingsPatch(settings, next);
-    const committed = await secureSettingsUpdate(previous, candidate, await credentialStore(), async (durable) => {
-      await fs.writeFile(settingsFile(), JSON.stringify(toPersistedSettings(durable), null, 2), "utf8");
-    });
-    settings = committed;
+    assertProfileIds(candidate);
+    try {
+      settings = await secureSettingsUpdate(previous, candidate, await credentialStore(), persistSettings);
+    } catch {
+      throw new Error("Could not save settings");
+    }
     const prevTheme = previous.themeMode ?? "system";
     const nextTheme = settings.themeMode ?? "system";
     if (nextTheme !== prevTheme) {
@@ -849,12 +844,14 @@ export function isSessionRunning(sessionId: string): boolean {
 }
 
 /** Stores a key in host storage and returns the complete settings projection. */
-export function updateProviderApiKey(profileId: string, apiKey: string) {
+export async function updateProviderApiKey(profileId: string, apiKey: string) {
+  settingsRecovery.assertReady();
   return settingsMutationGate.enqueue(async () => {
-    const committed = await setProfileCredential(settings, profileId, apiKey, await credentialStore(), async (durable) => {
-      await fs.writeFile(settingsFile(), JSON.stringify(toPersistedSettings(durable), null, 2), "utf8");
-    });
-    settings = committed;
+    try {
+      settings = await setProfileCredential(settings, profileId, apiKey, await credentialStore(), persistSettings);
+    } catch {
+      throw new Error("Could not save provider key");
+    }
     return toSettingsMirror(settings);
   });
 }
@@ -1037,6 +1034,7 @@ export function cancelSubagentRun(sessionId: string, childId: string): boolean {
  * assistant message id.
  */
 export function resendChatTurn(sessionId: string, fromMessageId: string, text: string, newMessageId?: string): string {
+  assertSettingsReady();
   if (runtime.isRouteRunning(sessionId)) throw new Error("session is streaming");
   if (sessionTaskRoutes.has(sessionId)) throw new Error("task-bound session cannot rewind");
   const trimmed = text.trim();

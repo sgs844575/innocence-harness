@@ -18,12 +18,13 @@ import { ModelRatesDialog } from "./ModelRatesDialog";
 import { ModelConnectionSection } from "./ModelConnectionSection";
 import { ModelRateList } from "./ModelRateList";
 import { ProviderColumn, ProviderDetails } from "./ProviderDetails";
-import { useProviderKeyDraft, type SaveProviderKey } from "./useProviderKeyDraft";
+import { useProviderEditor, useProviderKeyDraft, useSelectedProvider, type ProviderEditor, type SaveProviderKey } from "./useProviderKeyDraft";
 import { useModelConnectionRequest, type ModelConnectionView } from "./modelConnectionView";
 
 interface Props {
   t: (key: string) => string;
   settings: HarnessSettings;
+  providerEditor?: ProviderEditor;
   onPatchSettings: (patch: HarnessSettingsPatch) => void;
   /** 保存供应商 API 密钥；缺省 = 不支持。 */
   onSetApiKey?: SaveProviderKey;
@@ -37,10 +38,10 @@ interface Props {
   onMatchModel?: (profile: ProviderProfile, modelId: string) => Promise<ModelInfo | null>;
 }
 
-export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onMatchModel }: Props): React.JSX.Element {
+export function ModelsPanel({ t, settings, providerEditor, onPatchSettings, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onMatchModel }: Props): React.JSX.Element {
   const profiles = settings.profiles;
-  const [selectedId, setSelectedId] = useState<string | null>(settings.activeProfileId || profiles[0]?.id || null);
-  const selected = profiles.find((profile) => profile.id === selectedId) ?? profiles[0] ?? null;
+  const editor = useProviderEditor(profiles, providerEditor);
+  const selected = useSelectedProvider(editor, profiles, settings.activeProfileId);
   const [addingProvider, setAddingProvider] = useState(false);
   const [addingModel, setAddingModel] = useState(false);
   const [fetching, setFetching] = useState(false);
@@ -58,7 +59,7 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
   useEffect(() => () => { fetchSequence.current += 1; }, []);
   const connection = useModelConnectionRequest();
   const testButton = useRef<HTMLButtonElement>(null);
-  const keyDraft = useProviderKeyDraft(selected, onSetApiKey);
+  const keyDraft = useProviderKeyDraft(editor, selected, onSetApiKey);
   const requestBlocked = Boolean(keyDraft.state) || connection.pending || fetching;
   const [testModelId, setTestModelId] = useState<string>(() => settings.activeModel || selected?.models[0]?.id || "");
   const [ratesModel, setRatesModel] = useState<ModelInfo | null>(null);
@@ -112,7 +113,7 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
   const selectProfile = (id: string): void => {
     if (selected?.id === id) return;
     fetchReset();
-    setSelectedId(id);
+    editor.select(id);
   };
 
   const addProvider = (preset: (typeof PROVIDER_PRESET_MIRROR)[number] | null): void => {
@@ -151,7 +152,7 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
       next.activeModel = remaining[0]?.models[0]?.id ?? "";
     }
     commit(next);
-    if (selectedId === id) setSelectedId(remaining[0]?.id ?? null);
+    if (selected?.id === id) editor.select(remaining[0]?.id);
   };
 
   const addModel = (model: ModelInfo): void => {
@@ -262,7 +263,7 @@ export function ModelsPanel({ t, settings, onPatchSettings, onSetApiKey, onFetch
                 type="button"
                 disabled={keyDraft.saving}
                 onClick={() => deleteProvider(selected.id)}
-                className="flex h-8 items-center gap-1.5 rounded-md border border-(--color-tool-err)/40 px-3 text-(--color-tool-err) hover:bg-(--color-tool-err)/10"
+                className="flex h-8 items-center gap-1.5 rounded-md border border-(--color-tool-err)/40 px-3 text-(--color-tool-err) enabled:hover:bg-(--color-tool-err)/10 disabled:cursor-not-allowed disabled:opacity-(--state-disabled-opacity)"
               >
                 <Trash2 size={13} />
                 {t("settings.models.deleteProvider")}

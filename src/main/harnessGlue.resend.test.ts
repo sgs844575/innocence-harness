@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { HarnessRuntime } from "@innocenceharness/harness-electron";
-import { resendChatTurn } from "./harnessGlue";
+import { initHarness, resendChatTurn } from "./harnessGlue";
 import { appendMessage, createSession, getSessionTranscriptPath, initSessionStore, listMessages } from "./sessions";
 
 const host = vi.hoisted(() => ({ root: "" }));
 vi.mock("./appDataRoot", () => ({ appDataRoot: () => host.root }));
 vi.mock("./appWindow", () => ({ getMainWindow: () => undefined }));
+vi.mock("./theme", () => ({ setTheme: vi.fn() }));
 vi.mock("./logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("electron", () => ({
   app: { isPackaged: false, getLocale: () => "en-US", getName: () => "test" },
@@ -16,10 +17,11 @@ vi.mock("electron", () => ({
   powerMonitor: { getSystemIdleTime: () => 0, on: vi.fn(), removeListener: vi.fn() },
 }));
 
-it("转录写入中断时不回退运行时、不发新消息，也不留下临时文件", () => {
+it("转录写入中断时不回退运行时、不发新消息，也不留下临时文件", async () => {
   host.root = fs.mkdtempSync(path.join(tmpdir(), "resend-failure-"));
   try {
     initSessionStore(host.root);
+    await initHarness();
     const { id } = createSession();
     appendMessage(id, { id: "original", role: "user", parts: [{ type: "text", text: "原问题" }], createdAt: 1 });
     const file = getSessionTranscriptPath(id)!;

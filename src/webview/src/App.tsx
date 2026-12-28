@@ -15,6 +15,7 @@ import { Sidebar } from "./components/Sidebar";
 import { Landing } from "./components/Landing";
 import { ChatView } from "./components/ChatView";
 import { SettingsView, type SettingsSection } from "./components/SettingsView";
+import { useProviderEditor } from "./components/settings/useProviderKeyDraft";
 import { SettingsSidebar } from "./components/SettingsSidebar";
 import { AutomationView } from "./components/AutomationView";
 import { WorkbenchView } from "./components/workbench/WorkbenchView";
@@ -106,7 +107,8 @@ function mergeReviewFiles(
 export function App(): React.JSX.Element {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [resolvedTheme, setResolvedTheme] = useState<"dark" | "light">("dark");
-  const { settings, patch, saveApiKey } = useSettings();
+  const { settings, readState, retryRead, patch, saveApiKey } = useSettings();
+  const providerEditor = useProviderEditor(settings?.profiles);
   const sessions = useSessions();
   const sidebar = useSidebarState();
   // 外壳视图随 uiState 持久化——重启后回到上次关闭时所在视图。
@@ -1087,6 +1089,9 @@ export function App(): React.JSX.Element {
             <SettingsView
               t={t}
               settings={settings}
+              readState={readState}
+              onRetryRead={retryRead}
+              providerEditor={providerEditor}
               appInfo={appInfo}
               updates={updates}
               section={settingsSection}

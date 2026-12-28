@@ -26,6 +26,7 @@ import { estimateSessionCost } from "@innocenceharness/harness-electron";
 import {
   getAgentModes,
   getCommittedHarnessSettings,
+  assertSettingsReady,
   getHarnessSettings,
   getPluginInventory,
   generateAutomationCandidate,
@@ -321,6 +322,7 @@ export function registerIpcHandlers(): void {
 
   ipcMain.handle(IPC.chatSend, (_e, sessionId: string, text: string, userMessageId?: string, attachments?: AttachmentPart[]) => {
     needWindow();
+    assertSettingsReady();
     const trimmed = text.trim();
     const parts = Array.isArray(attachments) ? attachments : [];
     if (!trimmed && parts.length === 0) throw new Error("empty message");
@@ -521,7 +523,7 @@ export function registerIpcHandlers(): void {
     logPath: currentLogFile(),
   }));
 
-  ipcMain.handle(IPC.settingsGet, () => getCommittedHarnessSettings());
+  ipcMain.handle(IPC.settingsGet, () => getCommittedHarnessSettings({ recover: true }));
   ipcMain.handle(IPC.settingsSet, (_e, next: HarnessSettingsPatch) => setHarnessSettings(next));
   ipcMain.handle(IPC.settingsApiKeySet, (_e, profileId: string, apiKey: string) =>
     updateProviderApiKey(profileId, apiKey),

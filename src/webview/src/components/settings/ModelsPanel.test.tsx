@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HarnessSettings, ModelConnectionResult, ModelInfo } from "../../../../shared/ipc";
 import { ModelsPanel } from "./ModelsPanel";
+import { useProviderEditor } from "./useProviderKeyDraft";
 
 afterEach(cleanup);
 
@@ -432,6 +433,24 @@ describe("ModelsPanel G-03a", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("宿主确认删除后，同编号的新供应商不会继承旧草稿或迟到的保存失败", async () => {
+    const pending = deferred<void>();
+    const props = { t, onPatchSettings: vi.fn(), onSetApiKey: () => pending.promise, onTestConnection: vi.fn() };
+    const { rerender } = renderPanel(props);
+    const input = () => screen.getByLabelText("settings.models.apiKey");
+    fireEvent.change(input(), { target: { value: "draft-old" } });
+    fireEvent.click(screen.getByRole("button", { name: "settings.models.save" }));
+    rerender(<ModelsPanel {...props} settings={{ ...baseSettings, profiles: [] }} />);
+    expect(screen.queryByLabelText("settings.models.apiKey")).toBeNull();
+    rerender(<ModelsPanel {...props} settings={baseSettings} />);
+    expect(input()).toHaveValue(baseSettings.profiles[0]!.apiKey);
+    expect(input()).toBeEnabled();
+    fireEvent.change(input(), { target: { value: "draft-new" } });
+    await act(async () => pending.reject(new Error("late")));
+    expect(input()).toHaveValue("draft-new");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("拉取模型失败显示通用本地化提示，不暴露宿主错误且允许重试", async () => {
     const onFetchModels = vi.fn()
       .mockRejectedValueOnce(new Error("secret=current-complete-key upstream details"))
@@ -578,6 +597,150 @@ describe("ModelsPanel G-03a", () => {
     expect(screen.getByRole("button", { name: "Model A" })).toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: "settings.models.import.title" })).toBeNull();
     expect(onPatchSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe("模型设置跨页恢复", () => {
+  const settings = { ...baseSettings, profiles: [
+    baseSettings.profiles[0]!,
+    { ...baseSettings.profiles[0]!, id: "p2", name: "Provider B", apiKey: "b-key" },
+  ] };
+  const input = () => screen.getByLabelText("settings.models.apiKey");
+  const button = (id: string) => screen.getByRole("button", { name: "settings.models." + id });
+  const selectSecond = () => fireEvent.click(screen.getByRole("button", { name: /Provider B/ }));
+  const edit = (value: string) => fireEvent.change(input(), { target: { value } });
+  const openEditor = (onSetApiKey = vi.fn()) => {
+    const renders = vi.fn();
+    const owner = renderHook((profiles: HarnessSettings["profiles"]) => {
+      renders();
+      return useProviderEditor(profiles);
+    }, { initialProps: settings.profiles });
+    const onPatchSettings = vi.fn();
+    const open = (current = settings) => renderPanel({
+      settings: current, onSetApiKey, onPatchSettings, providerEditor: owner.result.current,
+      onTestConnection: vi.fn(), onFetchModels: vi.fn(),
+    });
+    return { owner, open, renders, onPatchSettings };
+  };
+
+  it("离开后恢复原选中项和各自的草稿，编辑不触发上层渲染或提交设置", () => {
+    const { open, renders, onPatchSettings } = openEditor();
+    const first = open();
+    const initial = renders.mock.calls.length;
+    edit("first-draft");
+    selectSecond();
+    edit("");
+    expect(renders).toHaveBeenCalledTimes(initial);
+    first.unmount();
+    const second = open();
+    expect(input()).toHaveValue("");
+    expect(screen.getByText("settings.models.key.unsaved")).toBeInTheDocument();
+    expect(button("test")).toBeDisabled();
+    expect(button("fetch")).toBeDisabled();
+    edit("b-key");
+    expect(button("test")).toBeEnabled();
+    fireEvent.click(within(screen.getByTestId("model-provider-list")).getAllByRole("button")[0]!);
+    expect(input()).toHaveValue("first-draft");
+    expect(onPatchSettings).not.toHaveBeenCalled();
+    second.unmount();
+    openEditor().open();
+    expect(input()).toHaveValue(settings.profiles[0]!.apiKey);
+  });
+
+  it("跨页保持保存互斥，离页时失败仍能重试，成功后仅展示宿主确认值", async () => {
+    const first = deferred<void>();
+    const retry = deferred<void>();
+    const commit = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise);
+    const { open } = openEditor(commit);
+    const editing = open();
+    selectSecond();
+    edit("sample-draft");
+    fireEvent.click(button("save"));
+    editing.unmount();
+    const pending = open();
+    expect(input()).toHaveValue("sample-draft");
+    expect(input()).toBeDisabled();
+    expect(button("deleteProvider")).toBeDisabled();
+    expect(button("fetch")).toBeDisabled();
+    expect(button("test")).toBeDisabled();
+    fireEvent.click(button("key.saving"));
+    expect(commit).toHaveBeenCalledTimes(1);
+    pending.unmount();
+    await act(async () => first.reject(new Error("private failure")));
+    const failed = open();
+    expect(screen.getByRole("alert")).toHaveTextContent("settings.models.key.failed");
+    expect(document.body.textContent).not.toMatch(/private failure|sample-draft/);
+    expect(input()).toHaveValue("sample-draft");
+    expect(button("fetch")).toBeDisabled();
+    fireEvent.click(button("save"));
+    expect(commit).toHaveBeenNthCalledWith(2, "p2", "sample-draft");
+    failed.unmount();
+    const committed = { ...settings, profiles: [settings.profiles[0]!, { ...settings.profiles[1]!, apiKey: "confirmed" }] };
+    open(committed);
+    const name = screen.getByLabelText("settings.models.name");
+    name.focus();
+    await act(async () => retry.resolve());
+    expect(name).toHaveFocus();
+    expect(input()).toHaveValue("confirmed");
+    expect(button("test")).toBeEnabled();
+    expect(button("fetch")).toBeEnabled();
+  });
+
+  it("新供应商创建中，先返回的其他设置回执不能重置目标选择", () => {
+    const { owner, open, onPatchSettings } = openEditor();
+    const panel = open();
+    fireEvent.click(button("addProvider"));
+    fireEvent.click(button("customProvider"));
+    const added = onPatchSettings.mock.calls[0]![0].providerProfiles.updates[0].create;
+    owner.rerender([...settings.profiles]);
+    panel.unmount();
+    const confirmed = { ...settings, profiles: [...settings.profiles, added] };
+    owner.rerender(confirmed.profiles);
+    open(confirmed);
+    expect(screen.getByLabelText("settings.models.name")).toHaveValue(added.name);
+  });
+
+  it("离开设置后确认删除配置，旧回执不能清除同编号新配置的编辑", async () => {
+    const save = deferred<void>();
+    const { owner, open } = openEditor(vi.fn(() => save.promise));
+    const editing = open();
+    selectSecond();
+    edit("old-draft");
+    fireEvent.click(button("save"));
+    editing.unmount();
+    owner.rerender([settings.profiles[0]!]);
+    owner.rerender(settings.profiles);
+    open();
+    expect(input()).toHaveValue(settings.profiles[0]!.apiKey);
+    selectSecond();
+    expect(input()).toHaveValue("b-key");
+    edit("new-draft");
+    await act(async () => save.resolve());
+    expect(input()).toHaveValue("new-draft");
+    expect(button("test")).toBeDisabled();
+  });
+
+  it("同一事件内重复保存只提交一次，不同配置可并行，窗口关闭后清空状态", async () => {
+    const { owner } = openEditor();
+    const editor = owner.result.current;
+    const primary = settings.profiles[0]!;
+    const secondary = settings.profiles[1]!;
+    const a = deferred<void>();
+    const b = deferred<void>();
+    const commit = vi.fn((id: string) => id === primary.id ? a.promise : b.promise);
+    editor.edit(primary, "draft-a");
+    editor.edit(secondary, "draft-b");
+    const saves = [editor.save(primary, commit), editor.save(primary, commit), editor.save(secondary, commit)];
+    expect(commit.mock.calls).toEqual([[primary.id, "draft-a"], [secondary.id, "draft-b"]]);
+    b.reject(new Error("failed"));
+    await saves[2];
+    expect(editor.draft(secondary.id)?.state).toBe("failed");
+    expect(editor.draft(primary.id)?.state).toBe("saving");
+    owner.unmount();
+    a.reject(new Error("late"));
+    await Promise.all(saves);
+    expect(editor.draft(primary.id)).toBeUndefined();
+    expect(editor.draft(secondary.id)).toBeUndefined();
   });
 });
 
