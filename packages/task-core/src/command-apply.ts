@@ -12,6 +12,7 @@ import type { TaskApplyConflict, TaskApplyJournalHook, TaskCommandStore } from "
 import { TaskCommandError } from "./command-ports";
 import type { TaskCommandDeps } from "./command-types";
 import { appendDurable, assertVersion, patchesOf, statusedHunks } from "./command-shared";
+import { prepareRestore } from "./restore-hunk";
 
 /**
  * Store-backed durable apply-journal hook: journals land in the task's
@@ -31,7 +32,7 @@ export function storeBackedApplyJournal(
   };
 }
 
-/** restore(): reverts one hunk's file to the checkpoint state (version-guarded, journaled). */
+/** 租约内重新定位所选区块，将修改后的完整字节交给持久事务。 */
 export async function restoreHunk(
   deps: TaskCommandDeps,
   clock: TaskIdClock,
@@ -49,18 +50,11 @@ export async function restoreHunk(
     throw new TaskCommandError("route-not-found", `route not found: ${request.routeId} in task ${request.taskId}`);
   }
   const patches = await patchesOf(deps, request.taskId, context.state, route);
-  const patch = patches.find((candidate) => candidate.hunks.some((hunk) => hunk.ref === request.hunkRef));
-  if (patch === undefined) {
-    throw new TaskCommandError("hunk-not-found", `hunk not found: ${request.hunkRef}`);
-  }
+  const file = await prepareRestore(deps, request, route.workspaceRoot, patches, context.events);
   const result = await deps.git.applyAccepted({
     mode: "baseline",
     root: route.workspaceRoot,
-    files: [{
-      path: patch.path,
-      expectedHash: patch.after.hash,
-      restoreHash: patch.before.hash,
-    }],
+    files: [file],
     readContent: (hash) => deps.store.getObject(request.taskId, hash),
     // Journaled: restore reverts user-workspace bytes; a mid-batch death
     // must leave a rollback record the recovery engine can replay.
@@ -68,6 +62,9 @@ export async function restoreHunk(
   });
   if (result.conflicts.length > 0) {
     throw new TaskCommandError("apply-conflict", `restore conflict at ${result.conflicts[0]!.path}`, result.conflicts);
+  }
+  if (!result.applied.includes(file.path)) {
+    throw new TaskCommandError("apply-conflict", `restore did not apply: ${file.path}`);
   }
   await appendDurable(deps, request.taskId, [
     hunkReviewedEvent({ routeId: request.routeId, hunkRef: request.hunkRef, status: "restored", clock }),

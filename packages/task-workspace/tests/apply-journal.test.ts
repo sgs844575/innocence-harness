@@ -7,7 +7,7 @@ import { createContentStore, sha256Bytes } from "../src/content-store.ts";
 import { scanWorkspace } from "../src/scanner.ts";
 import { createPatchEngine } from "../src/diff.ts";
 import { APPLY_CRASH_SENTINEL } from "../src/apply.ts";
-import { listJournals } from "../src/apply-journal.ts";
+import { listJournals, writeJournal } from "../src/apply-journal.ts";
 
 let base: string;
 
@@ -166,7 +166,7 @@ describe("apply journal crash simulation and recovery", () => {
     expect(await listJournals(storage)).toEqual([]);
   });
 
-  it("keeps hashes authoritative: a corrupted desired file is NOT completed", async () => {
+  it("恢复中断事务时只回滚仍是本次写入的路径，保留崩溃后的外部编辑", async () => {
     const { root, storage, objects, patches } = await threeFileTransaction();
     await expect(
       createPatchEngine({ storage, contentStore: objects }).applyReverse({ root, patches, crashAfterFiles: 3 }),
@@ -176,11 +176,46 @@ describe("apply journal crash simulation and recovery", () => {
 
     const report = await createPatchEngine({ storage, contentStore: objects }).recoverApplyJournals();
     expect(report.completed).toEqual([]);
-    // all three applied entries rolled back to pre-transaction bytes
-    expect([...report.rolledBack].sort()).toEqual(["a.txt", "b.txt", "c.txt"]);
-    for (const name of ["a.txt", "b.txt", "c.txt"]) {
+    expect(report.preserved).toEqual(["c.txt"]);
+    expect(await readFileText(root, "c.txt")).toBe("sabotage\n");
+    expect([...report.rolledBack].sort()).toEqual(["a.txt", "b.txt"]);
+    for (const name of ["a.txt", "b.txt"]) {
       expect(await readFileText(root, name)).toBe(`${name.slice(0, 1)}=2\n`);
     }
+  });
+
+  it("单区块写入后中断，用户先删除文件时不把旧文件重新写回", async () => {
+    const { root, engine, patches } = await threeFileTransaction();
+    await expect(engine.applyReverse({ root, patches: [patches[0]!], crashAfterFiles: 1 }))
+      .rejects.toThrowError(APPLY_CRASH_SENTINEL);
+    await fs.rm(path.join(root, "a.txt"));
+    expect(await engine.recoverApplyJournals()).toMatchObject({ rolledBack: [], preserved: ["a.txt"] });
+    await expect(readFileText(root, "a.txt")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("备份内容与原始哈希不一致时保留日志和现有文件", async () => {
+    const { root, storage, objects, engine, patches } = await threeFileTransaction();
+    await expect(engine.applyReverse({ root, patches, crashAfterFiles: 1 })).rejects.toThrowError(APPLY_CRASH_SENTINEL);
+    const before = await readFileText(root, "a.txt");
+    const damaged = { ...objects, get: async () => encoder.encode("damaged") };
+    await expect(createPatchEngine({ storage, contentStore: damaged }).recoverApplyJournals()).rejects.toThrow(/backup/i);
+    expect(await readFileText(root, "a.txt")).toBe(before);
+    expect(await listJournals(storage)).toHaveLength(1);
+  });
+
+  it("恢复中发现父目录已被链接替换时停止，保留事务且不触碰指向的目录", async () => {
+    const { root, storage, objects, engine } = await threeFileTransaction();
+    const outside = await fs.mkdtemp(path.join(base, "separate-"));
+    await fs.symlink(outside, path.join(root, "nested"), process.platform === "win32" ? "junction" : "dir");
+    const backup = await objects.put(encoder.encode("previous"));
+    await writeJournal(storage, {
+      transactionId: "58e8fdec-a16e-4044-9269-678f2b014067",
+      root, createdAt: new Date().toISOString(), committed: false,
+      entries: [{ path: "nested/removed", beforeHash: backup.key, backupRef: backup.key, desiredHash: null, applied: false }],
+    });
+    await expect(engine.recoverApplyJournals()).rejects.toThrow(/unsafe/i);
+    expect(await listJournals(storage)).toHaveLength(1);
+    expect(await fs.readdir(outside)).toEqual([]);
   });
 
   it("leaves no journal behind after a clean committed apply", async () => {

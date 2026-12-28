@@ -6,6 +6,7 @@ export interface HunkFingerprintInput {
   before: string;
   after: string;
   context: string[];
+  location?: Hunk["location"];
 }
 
 /** Normalizes line endings and trailing newlines of hunk content. */
@@ -27,12 +28,17 @@ function normalizeContext(context: string[]): string[] {
 }
 
 /**
- * Stable SHA-256 hex fingerprint over the canonical serialization of
- * { path, before, after, context[] }. Same input in any process yields
- * the same hash; only path/patch/context participate — never `ref` or
- * review status.
+ * 检查点中的位置和原始字节唯一确定一个区块。前面的独立编辑会移动工作区偏移，
+ * 但不应影响它的身份。无定位信息的展示区块沿用原有规范化指纹。
  */
 export function fingerprintHunk(input: HunkFingerprintInput): string {
+  if (input.location) {
+    const { baseHash, beforeOffset, afterExists, encoding } = input.location;
+    // 撤回别处的非法字节可能改变整份文件的解码方式，区块只按原始字节识别。
+    const bytes = (text: string) => Buffer.from(text, encoding).toString("base64");
+    const identity = [input.path, baseHash, beforeOffset, afterExists, bytes(input.before), bytes(input.after)];
+    return createHash("sha256").update(JSON.stringify(identity), "utf8").digest("hex");
+  }
   const canonical = JSON.stringify({
     after: normalizeContent(input.after),
     before: normalizeContent(input.before),

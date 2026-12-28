@@ -80,6 +80,15 @@ export interface Hunk {
   path: string;
   before: string;
   after: string;
+  /** 检查点差异的字节位置。仅用于本次重扫，不能直接信任客户端传入的位置。 */
+  location?: {
+    baseHash: string | null;
+    beforeOffset: number;
+    afterOffset: number;
+    afterExists: boolean;
+    /** 无法用 UTF-8 解码时，以一字节一个码位保存差异。 */
+    encoding?: "latin1";
+  };
   context: string[];
   status: ReviewStatus;
 }

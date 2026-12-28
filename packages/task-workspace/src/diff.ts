@@ -11,6 +11,7 @@ import fs from "node:fs/promises";
 import type { SecureStorage } from "@innocenceharness/secure-storage-node";
 import type { FileSnapshotRef, Hunk } from "@innocenceharness/task-core";
 import type { ContentStore } from "./content-store.ts";
+import { sha256Bytes } from "./content-store.ts";
 import { buildTextHunks } from "./hunks.ts";
 import { readWorkspaceBytes } from "./scanner.ts";
 import {
@@ -68,6 +69,8 @@ export interface PatchEngineRuntime extends PatchEngine {
 }
 
 const decoder = new TextDecoder("utf-8", { fatal: false });
+// 保留开头的字节顺序标记。非法序列不能经替换字符写回。
+const exactDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function absentRef(relativePath: string): FileSnapshotRef {
   return { path: relativePath, exists: false, hash: null, mode: null, binary: false };
@@ -184,14 +187,28 @@ export async function diffCheckpointToWorkspace(
         beforeBytes = await input.before.readContent(beforeRef.hash);
       }
       const afterBytes = await readWorkspaceBytes(input.after.root, relativePath);
+      if ((beforeBytes === null ? null : sha256Bytes(beforeBytes)) !== beforeRef.hash ||
+          (afterBytes === null ? null : sha256Bytes(afterBytes)) !== afterRef.hash) {
+        throw new Error(`Checkpoint diff content changed: ${relativePath}`);
+      }
       const beforeSize = beforeBytes?.length ?? 0;
       const afterSize = afterBytes?.length ?? 0;
       if (beforeSize <= maxTextBytes && afterSize <= maxTextBytes && (beforeBytes !== null || afterBytes !== null)) {
-        hunks = buildTextHunks(
-          relativePath,
-          beforeBytes === null ? "" : decoder.decode(beforeBytes),
-          afterBytes === null ? "" : decoder.decode(afterBytes),
-        );
+        let beforeText: string;
+        let afterText: string;
+        let encoding: "latin1" | undefined;
+        try {
+          beforeText = beforeBytes === null ? "" : exactDecoder.decode(beforeBytes);
+          afterText = afterBytes === null ? "" : exactDecoder.decode(afterBytes);
+        } catch {
+          // 不推断旧编码。逐字节保留两边内容，按行审查和还原仍能无损往返。
+          encoding = "latin1";
+          beforeText = beforeBytes === null ? "" : Buffer.from(beforeBytes).toString(encoding);
+          afterText = afterBytes === null ? "" : Buffer.from(afterBytes).toString(encoding);
+        }
+        hunks = buildTextHunks(relativePath, beforeText, afterText, {
+          baseHash: beforeRef.hash, afterExists: afterRef.exists, ...(encoding && { encoding }),
+        });
       }
     }
     patches.push({ path: relativePath, before: beforeRef, after: afterRef, binary, hunks });

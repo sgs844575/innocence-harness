@@ -10,7 +10,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { FileSnapshotRef } from "@innocenceharness/task-core";
-import { isSafeRelativePath } from "@innocenceharness/secure-storage-node";
+import { checkedFilePath, isSafeRelativePath } from "@innocenceharness/secure-storage-node";
 import { sha256Bytes } from "./content-store.ts";
 
 export { isSafeRelativePath } from "@innocenceharness/secure-storage-node";
@@ -50,7 +50,7 @@ export function resolveWorkspaceFile(root: string, relativePath: string): string
 /** Reads workspace bytes; null when the file does not exist. */
 export async function readWorkspaceBytes(root: string, relativePath: string): Promise<Uint8Array | null> {
   try {
-    return new Uint8Array(await fs.readFile(resolveWorkspaceFile(root, relativePath)));
+    return new Uint8Array(await fs.readFile(await checkedFilePath(root, relativePath)));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return null;

@@ -11,8 +11,8 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
-import { createGitAdapter } from "../src/index.ts";
+import { describe, expect, it, vi } from "vitest";
+import { createGitAdapter, type ApplyJournalDto } from "../src/index.ts";
 import {
   createGitFixture,
   fileExists,
@@ -193,6 +193,150 @@ describe("isolated mode apply", () => {
 });
 
 describe("baseline mode reverse apply", () => {
+  it("原子替换失败后关闭未落盘的单文件事务，避免重启误回滚", async () => {
+    const root = trackDir(await tempDir());
+    await fs.writeFile(path.join(root, "a.txt"), "current");
+    await fs.chmod(path.join(root, "a.txt"), 0o444);
+    const records: ApplyJournalDto[] = [];
+    const rename = vi.spyOn(fs, "rename").mockRejectedValueOnce(Object.assign(new Error("write failed"), { code: "EIO" }));
+    try {
+      await expect(createGitAdapter().applyAccepted({
+        mode: "baseline", root,
+        files: [{ path: "a.txt", expectedHash: sha256("current"), restoreHash: sha256("old") }],
+        readContent: async () => enc("old"),
+        journal: {
+          backup: async (_file, bytes) => sha256(bytes),
+          write: async (record) => { records.push(structuredClone(record)); },
+        },
+      })).rejects.toThrow("write failed");
+      expect((await fs.stat(path.join(root, "a.txt"))).mode & 0o222).toBe(0);
+    } finally {
+      rename.mockRestore();
+      await fs.chmod(path.join(root, "a.txt"), 0o666);
+    }
+    expect(await readRepoFile(root, "a.txt")).toBe("current");
+    expect(records.at(-1)).toMatchObject({ committed: true, entries: [] });
+  });
+
+  it("已删除文件的父目录被替换为目录链接时拒绝还原", async () => {
+    const root = trackDir(await tempDir());
+    const outside = trackDir(await tempDir());
+    await fs.symlink(outside, path.join(root, "sub"), process.platform === "win32" ? "junction" : "dir");
+    await expect(createGitAdapter().applyAccepted({
+      mode: "baseline", root,
+      files: [{ path: "sub/gone.txt", expectedHash: null, restoreHash: sha256("previous") }],
+      readContent: async () => enc("previous"),
+    })).rejects.toThrow(/unsafe/i);
+    expect(await fs.readdir(outside)).toEqual([]);
+  });
+  it("以子目录工作区为预检、还原和日志的共同根，仓库顶层的同名文件不变", async () => {
+    const { root } = track(await createGitFixture({
+      untracked: { "a.txt": "change", "sub/a.txt": "change" },
+    }));
+    const sub = path.join(root, "sub");
+    const records: ApplyJournalDto[] = [];
+    const input = {
+      mode: "baseline" as const,
+      root: sub,
+      files: [{ path: "a.txt", expectedHash: sha256("change"), restoreHash: sha256("old") }],
+      readContent: async () => enc("old"),
+      journal: {
+        backup: async (_file: string, bytes: Uint8Array) => sha256(bytes),
+        write: async (record: ApplyJournalDto) => { records.push(structuredClone(record)); },
+      },
+    };
+    const adapter = createGitAdapter();
+    expect(await adapter.applyAccepted(input)).toEqual({ applied: ["a.txt"], conflicts: [] });
+    expect(await readRepoFile(sub, "a.txt")).toBe("old");
+    expect(await readRepoFile(root, "a.txt")).toBe("change");
+    expect(records.at(-1)).toMatchObject({ root: await fs.realpath(sub), committed: true });
+    expect(await adapter.preflightApply(input)).toEqual({
+      clean: false,
+      conflicts: [{ path: "a.txt", expected: sha256("change"), actual: sha256("old") }],
+    });
+  }, 60_000);
+
+  it.each([
+    { step: "read", before: "change", desired: "old", external: "edit" },
+    { step: "read", before: "change", desired: "old", external: null },
+    { step: "backup", before: "change", desired: "old", external: "edit" },
+    { step: "journal", before: "change", desired: "old", external: "edit" },
+    { step: "journal", before: "change", desired: "old", external: "old" },
+    { step: "journal", before: null, desired: "old", external: "created" },
+    { step: "journal", before: "new", desired: null, external: "edit" },
+    { step: "journal", before: "new", desired: null, external: null },
+  ])("还原在 $step 期间检测到外部修改 $before → $external 后，拒绝写入 $desired", async ({
+    step, before, desired, external,
+  }) => {
+    const { root } = track(await createGitFixture({ staged: { "staged.txt": "keep" } }));
+    const target = path.join(root, "a.txt");
+    if (before !== null) await fs.writeFile(target, before);
+    const index = await fs.readFile(path.join(root, ".git", "index"));
+    const records: ApplyJournalDto[] = [];
+    const edit = async () => {
+      if (external === null) await fs.unlink(target);
+      else await fs.writeFile(target, external);
+    };
+    const expectedHash = before === null ? null : sha256(before);
+    const restoreHash = desired === null ? null : sha256(desired);
+    const result = await createGitAdapter().applyAccepted({
+      mode: "baseline",
+      root,
+      files: [{ path: "a.txt", expectedHash, restoreHash }],
+      readContent: async () => {
+        if (step === "read") await edit();
+        return enc(desired!);
+      },
+      journal: {
+        backup: async (_file, bytes) => {
+          expect(sha256(bytes)).toBe(expectedHash);
+          if (step === "backup") await edit();
+          return sha256(bytes);
+        },
+        write: async (record) => {
+          records.push(structuredClone(record));
+          if (step === "journal" && records.length === 1) await edit();
+        },
+      },
+    });
+    expect(result).toEqual({
+      applied: [],
+      conflicts: [{ path: "a.txt", expected: expectedHash, actual: external === null ? null : sha256(external) }],
+    });
+    if (external === null) expect(await fileExists(target)).toBe(false);
+    else expect(await readRepoFile(root, "a.txt")).toBe(external);
+    if (records.length > 0) {
+      expect(records.at(-1)).toMatchObject({ transactionId: records[0]!.transactionId, committed: true, entries: [] });
+    }
+    expect(await fs.readFile(path.join(root, ".git", "index"))).toEqual(index);
+    expect((await fs.readdir(root)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  }, 60_000);
+
+  it("重试原子替换前仍会复查文件，保留占用期间的外部修改", async () => {
+    const { root } = track(await createGitFixture({ untracked: { "a.txt": "change" } }));
+    const target = path.join(root, "a.txt");
+    const rename = vi.spyOn(fs, "rename").mockImplementationOnce(async () => {
+      await fs.writeFile(target, "late edit");
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    });
+    try {
+      const result = await createGitAdapter().applyAccepted({
+        mode: "baseline",
+        root,
+        files: [{ path: "a.txt", expectedHash: sha256("change"), restoreHash: sha256("old") }],
+        readContent: async () => enc("old"),
+      });
+      expect(rename).toHaveBeenCalledTimes(1);
+      expect(result).toEqual({
+        applied: [],
+        conflicts: [{ path: "a.txt", expected: sha256("change"), actual: sha256("late edit") }],
+      });
+      expect(await readRepoFile(root, "a.txt")).toBe("late edit");
+    } finally {
+      rename.mockRestore();
+    }
+  }, 60_000);
+
   it("restores task increments to the checkpoint state after verifying expected hashes", async () => {
     const fixture = track(await createGitFixture({ committed: { "a.txt": "checkpoint\n" } }));
     const before = await indexSnapshot(fixture.root);

@@ -17,7 +17,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 // Reused (not redefined) so the whole workspace agrees on one containment policy.
-import { isSafeRelativePath } from "@innocenceharness/secure-storage-node";
+import { checkedFilePath, isSafeRelativePath } from "@innocenceharness/secure-storage-node";
 import type { GitRunner } from "./git-process.ts";
 import { detectGit, readGitStatus, type PorcelainChangeEntry } from "./status.ts";
 
@@ -175,9 +175,11 @@ function sleep(ms: number): Promise<void> {
  * Renames temp -> target, retrying briefly on transient Windows file locks
  * (scanner/indexer or a handle not yet released after close) before giving up.
  */
-async function renameWithRetry(temp: string, target: string): Promise<void> {
+async function renameWithRetry(temp: string, target: string, checkTarget?: () => Promise<void>): Promise<void> {
   let delay = 25;
   for (let attempt = 0; ; attempt++) {
+    // 等待占用解除期间，工作区文件可能又被编辑。
+    if (attempt > 0 && checkTarget) await checkTarget();
     try {
       await fs.rename(temp, target);
       return;
@@ -203,23 +205,40 @@ export async function writeGitFile(
   relativePath: string,
   content: Uint8Array,
   mode: number | null,
+  checkTarget?: () => Promise<void>,
 ): Promise<void> {
   assertWritableGitPath(relativePath);
-  const target = joinRepoPath(root, relativePath);
+  const target = await checkedFilePath(root, relativePath);
   await fs.mkdir(path.dirname(target), { recursive: true });
+  await checkedFilePath(root, relativePath);
   const temp = `${target}.${randomUUID().slice(0, 8)}.tmp`;
+  const handle = await fs.open(temp, "wx");
+  let readOnly: import("node:fs").Stats | undefined;
   try {
-    const handle = await fs.open(temp, "w");
     try {
       await handle.writeFile(content);
       await handle.sync();
     } finally {
       await handle.close();
     }
-    // Clear a readonly target before the rename (ENOENT when absent is fine).
-    await fs.chmod(target, 0o666).catch(() => undefined);
-    await renameWithRetry(temp, target);
+    // 先落稳临时文件，尽量缩短核对原件与原子替换之间的间隔。
+    if (checkTarget) await checkTarget();
+    if (process.platform === "win32" && (!checkTarget || (mode !== null && !(mode & 0o200)))) {
+      const original = await fs.lstat(target).catch(() => undefined);
+      if (original?.isFile() && !(original.mode & 0o200)) {
+        await fs.chmod(target, (original.mode & 0o7777) | 0o200);
+        readOnly = original;
+      }
+    }
+    await renameWithRetry(temp, target, checkTarget);
   } catch (error) {
+    if (readOnly) {
+      // 替换失败只能恢复原件属性，不能把用户后来替换的文件设为只读。
+      const current = await fs.lstat(target).catch(() => undefined);
+      if (current?.isFile() && current.dev === readOnly.dev && current.ino === readOnly.ino) {
+        await fs.chmod(target, readOnly.mode & 0o7777).catch(() => undefined);
+      }
+    }
     await fs.rm(temp, { force: true });
     throw error;
   }

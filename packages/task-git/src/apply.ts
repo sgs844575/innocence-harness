@@ -1,32 +1,12 @@
 /**
- * Three-way preflight and apply for the ORIGINAL workspace.
- *
- * baseline (default) mode: before reverse-applying task increments, verify
- * that every affected file still holds its expected hash; any mismatch
- * writes nothing (all-or-nothing).
- *
- * isolated mode: before writing an accepted patch into the original
- * workspace, compare base/current/incoming hashes per file. A file is clean
- * when it still matches the base (applyable) or already matches the incoming
- * content (no-op); anything else conflicts and NOTHING is written.
- *
- * Writes are plain file operations (never git index operations): after a
- * successful apply, `git ls-files -s` and `git diff --cached` are
- * byte-identical. All content is materialized and hash-verified through the
- * injected reader BEFORE the first byte lands, so a bad port cannot leave a
- * half-written batch behind.
- *
- * DURABLE JOURNAL: when the caller injects a `journal` hook, the multi-file
- * write loop runs under the durable apply journal (the transaction shape is
- * structurally identical to task-workspace's ApplyJournal; recovery runs
- * through that package's recoverApplyJournals engine over the same storage).
- * The journal persists before the first byte lands, flips per entry after
- * each file, and commits after the batch — a process death at any point
- * leaves an on-disk record the recovery engine completes or rolls back.
+ * 基线还原检查预期字节，隔离写回只接受仍为基线或已等于目标的文件。
+ * 写入前先核对整批路径与内容哈希，任何预检冲突均不落盘。全程保留暂存区。
+ * 日志在首次写入前持久化，逐项记录后再提交，供 recoverApplyJournals 恢复。
  */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { checkedFilePath } from "@innocenceharness/secure-storage-node";
 import type { GitRunner } from "./git-process.ts";
 import { assertWritableGitPath, sha256, writeGitFile } from "./baseline.ts";
 import { detectGit } from "./status.ts";
@@ -139,15 +119,36 @@ function desiredWrites(input: ApplyAcceptedInput): DesiredWrite[] {
   return input.files.map((file) => ({ path: file.path, hash: file.incomingHash }));
 }
 
-async function diskHash(root: string, relativePath: string): Promise<string | null> {
+async function currentBytes(root: string, relativePath: string): Promise<Uint8Array | null> {
   try {
-    const bytes = await fs.readFile(path.join(root, ...relativePath.split("/")));
-    return sha256(new Uint8Array(bytes));
+    return await fs.readFile(await checkedFilePath(root, relativePath));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return null;
     }
     throw error;
+  }
+}
+
+async function diskHash(root: string, relativePath: string): Promise<string | null> {
+  const bytes = await currentBytes(root, relativePath);
+  return bytes === null ? null : sha256(bytes);
+}
+
+async function applyRoot(git: GitRunner, input: ApplyAcceptedInput): Promise<string> {
+  // 基线检查点按实际目录记录，允许普通目录和仓库子目录。隔离写回仍要求仓库。
+  if (input.mode === "baseline") {
+    if (!(await fs.lstat(input.root)).isDirectory()) throw new Error("unsafe workspace root");
+    return fs.realpath(input.root);
+  }
+  return (await detectGit(git, input.root)).root;
+}
+
+class RestoreConflict extends Error {
+  readonly conflict: FileConflict;
+  constructor(file: BaselineApplyFile, actual: string | null) {
+    super(`restore conflict: ${file.path}`);
+    this.conflict = { path: file.path, expected: file.expectedHash, actual };
   }
 }
 
@@ -182,8 +183,7 @@ async function collectConflicts(
 
 /** Three-way preflight: reports conflicts without touching any file. */
 export async function preflightApply(git: GitRunner, input: ApplyAcceptedInput): Promise<ConflictReport> {
-  const info = await detectGit(git, input.root);
-  const { conflicts } = await collectConflicts(info.root, input);
+  const { conflicts } = await collectConflicts(await applyRoot(git, input), input);
   return { conflicts, clean: conflicts.length === 0 };
 }
 
@@ -197,15 +197,10 @@ async function existingMode(root: string, relativePath: string): Promise<number 
   }
 }
 
-/**
- * Applies (or reverse-applies) after a clean preflight. Any conflict writes
- * nothing; on success every file is written atomically and the applied paths
- * are returned. With an injected journal hook the multi-file write loop runs
- * under the durable apply journal (module header).
- */
+/** 预检通过后逐文件原子写入。单文件还原在真正删除或替换前复查用户改动。 */
 export async function applyAccepted(git: GitRunner, input: ApplyAcceptedInput): Promise<ApplyResult> {
-  const info = await detectGit(git, input.root);
-  const { conflicts, actualByPath } = await collectConflicts(info.root, input);
+  const root = await applyRoot(git, input);
+  const { conflicts, actualByPath } = await collectConflicts(root, input);
   if (conflicts.length > 0) {
     return { applied: [], conflicts };
   }
@@ -241,8 +236,12 @@ export async function applyAccepted(git: GitRunner, input: ApplyAcceptedInput): 
       const beforeHash = actualByPath.get(write.path) ?? null;
       let backupRef: string | null = null;
       if (beforeHash !== null) {
-        const current = await fs.readFile(path.join(info.root, ...write.path.split("/")));
-        backupRef = await journalHook.backup(write.path, new Uint8Array(current));
+        const current = await currentBytes(root, write.path);
+        const actual = current === null ? null : sha256(current);
+        if (current === null || actual !== beforeHash) {
+          return { applied: [], conflicts: [{ path: write.path, expected: beforeHash, actual }] };
+        }
+        backupRef = await journalHook.backup(write.path, current);
       }
       entries.push({
         path: write.path,
@@ -255,7 +254,7 @@ export async function applyAccepted(git: GitRunner, input: ApplyAcceptedInput): 
     journal = {
       transactionId: randomUUID(),
       createdAt: new Date().toISOString(),
-      root: info.root,
+      root,
       committed: false,
       entries,
     };
@@ -263,12 +262,25 @@ export async function applyAccepted(git: GitRunner, input: ApplyAcceptedInput): 
   }
 
   const applied: string[] = [];
+  const restore = input.mode === "baseline" && input.files.length === 1 ? input.files[0] : undefined;
+  const checkTarget = restore && (async () => {
+    const actual = await diskHash(root, restore.path);
+    if (actual !== restore.expectedHash) throw new RestoreConflict(restore, actual);
+  });
   for (let index = 0; index < writes.length; index += 1) {
     const write = writes[index]!;
-    if (write.content === null) {
-      await fs.rm(path.join(info.root, ...write.path.split("/")), { force: true });
-    } else {
-      await writeGitFile(info.root, write.path, write.content, await existingMode(info.root, write.path));
+    try {
+      if (write.content === null) {
+        if (checkTarget) await checkTarget();
+        await fs.rm(await checkedFilePath(root, write.path), { force: true });
+      } else {
+        await writeGitFile(root, write.path, write.content, await existingMode(root, write.path), checkTarget);
+      }
+    } catch (error) {
+      // 单文件删除或替换失败。关闭空事务，避免恢复时误回滚用户随后写出的同样内容。
+      if (restore && journal && journalHook) await journalHook.write({ ...journal, committed: true, entries: [] });
+      if (!(error instanceof RestoreConflict)) throw error;
+      return { applied: [], conflicts: [error.conflict] };
     }
     applied.push(write.path);
     if (journal !== undefined && journalHook !== undefined) {

@@ -86,10 +86,12 @@ export async function statusedHunks(
     decisions.filter((decision) => decision.status === "conflict" || decision.status === "attribution-pending" || decision.status === "candidate")
       .map((decision) => decision.path),
   );
-  const reviewed = new Map<string, "accepted" | "restored">();
+  const accepted = new Set<string>();
   for (const event of events) {
     if (event.type === "hunkReviewed" && event.routeId === route.routeId) {
-      reviewed.set(event.hunkRef, event.status);
+      // 真正还原后该区块已消失。相同修改再次出现应重新审查。
+      if (event.status === "restored") accepted.delete(event.hunkRef);
+      else accepted.add(event.hunkRef);
     }
   }
   return patches.flatMap((patch) =>
@@ -97,7 +99,7 @@ export async function statusedHunks(
       ...hunk,
       status: conflictedPaths.has(hunk.path)
         ? ("conflict" as const)
-        : reviewed.get(hunk.ref) ?? hunk.status,
+        : accepted.has(hunk.ref) ? "accepted" as const : hunk.status,
     })),
   );
 }

@@ -6,13 +6,13 @@
  * one by one updating the journal after each, and finally flips
  * `committed` to true. A process death at any point leaves a journal on
  * disk that exactly describes the interrupted transaction; recovery either
- * completes a provably-finished commit or rolls every applied file back to
- * its pre-transaction bytes from the backup refs.
+ * completes a provably-finished commit or rolls back paths still matching
+ * the transaction. Edits made after interruption are preserved.
  */
 import fs from "node:fs/promises";
-import type { SecureStorage } from "@innocenceharness/secure-storage-node";
-import type { ContentStore } from "./content-store.ts";
-import { diskHash, resolveWorkspaceFile } from "./scanner.ts";
+import { checkedFilePath, type SecureStorage } from "@innocenceharness/secure-storage-node";
+import { sha256Bytes, type ContentStore } from "./content-store.ts";
+import { diskHash } from "./scanner.ts";
 
 export interface ApplyJournalEntry {
   /** Workspace-relative path. */
@@ -41,6 +41,8 @@ export interface RecoveryReport {
   completed: string[];
   /** Workspace paths rolled back to pre-transaction bytes. */
   rolledBack: string[];
+  /** 事务中断后用户又修改过的路径，保留当前内容。 */
+  preserved?: string[];
 }
 
 const JOURNAL_DIR = "apply-journal";
@@ -100,26 +102,30 @@ export async function listJournals(storage: SecureStorage): Promise<ApplyJournal
   return journals;
 }
 
-async function restoreBackup(root: string, entry: ApplyJournalEntry, contentStore: ContentStore): Promise<void> {
-  const target = resolveWorkspaceFile(root, entry.path);
+async function restoreBackup(root: string, entry: ApplyJournalEntry, contentStore: ContentStore): Promise<boolean> {
+  const target = await checkedFilePath(root, entry.path);
+  if (entry.backupRef !== entry.beforeHash) throw new Error("Invalid backup reference");
   if (entry.backupRef === null) {
+    if (await diskHash(root, entry.path) !== entry.desiredHash) return false;
     await fs.rm(target, { force: true });
-    return;
+    return true;
   }
   const backup = await contentStore.get(entry.backupRef);
+  if (sha256Bytes(backup) !== entry.beforeHash) throw new Error("Backup content mismatch");
   const temp = `${target}.rollback-${Math.random().toString(36).slice(2)}.tmp`;
-  const handle = await fs.open(temp, "w");
+  const handle = await fs.open(temp, "wx");
   try {
-    await handle.writeFile(backup);
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  try {
+    try {
+      await handle.writeFile(backup);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    if (await diskHash(root, entry.path) !== entry.desiredHash) return false;
     await fs.rename(temp, target);
-  } catch (error) {
+    return true;
+  } finally {
     await fs.rm(temp, { force: true });
-    throw error;
   }
 }
 
@@ -130,8 +136,8 @@ async function restoreBackup(root: string, entry: ApplyJournalEntry, contentStor
  * - an uncommitted journal whose entries are ALL applied and whose files ALL
  *   match their desired hashes is proven complete: the committed marker is
  *   backfilled and the journal removed;
- * - anything else is rolled back: every APPLIED path is restored from its
- *   backup ref (or deleted when it had no pre-transaction content). Entries
+ * - only paths still matching the interrupted write are restored from their
+ *   backup refs (or deleted when they had no pre-transaction content). Entries
  *   that were never RECORDED as applied are rolled back too when the disk
  *   content is conclusively the desired content — the process died between
  *   the atomic rename and the journal write, and desired content on disk is
@@ -168,18 +174,13 @@ export async function recoverApplyJournals(
     }
 
     for (const entry of [...journal.entries].reverse()) {
-      if (!entry.applied) {
-        // Unrecorded-replacement window: the rename/unlink landed but the
-        // journal write did not. diskHash === desiredHash (and differs from
-        // beforeHash) proves the file is NOT at its pre-transaction bytes,
-        // so it must be rolled back like any applied entry.
-        const current = await diskHash(journal.root, entry.path);
-        const replacedUnrecorded = current !== entry.beforeHash && current === entry.desiredHash;
-        if (!replacedUnrecorded) {
-          continue; // untouched: still at pre-transaction bytes
-        }
+      const current = await diskHash(journal.root, entry.path);
+      if (current === entry.beforeHash) continue;
+      // 已写标记只能证明曾经写过，无法证明重启时仍可覆盖。
+      if (current !== entry.desiredHash || !await restoreBackup(journal.root, entry, contentStore)) {
+        (report.preserved ??= []).push(entry.path);
+        continue;
       }
-      await restoreBackup(journal.root, entry, contentStore);
       report.rolledBack.push(entry.path);
     }
     await deleteJournal(storage, journal.transactionId);
