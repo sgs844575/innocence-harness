@@ -6,9 +6,8 @@
  * - POSIX: directories 0700, files 0600 (explicit chmod after create, so a
  *   restrictive umask can never widen access and a permissive one can never
  *   leak through).
- * - Windows: the root directory (and every directory segment this package
- *   creates) is restricted to the current user via `icacls /inheritance:r`
- *   plus an explicit grant for the current SID; files inherit that ACL.
+ * - Windows: replace the root DACL on every open. New directories are
+ *   protected as they are created, and files inherit the restricted ACL.
  *
  * The package is deliberately generic (path management and file primitives
  * only) so P2/P3 can reuse it without task-domain knowledge.
@@ -25,11 +24,12 @@ const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 
 /** Runs a command and returns its stdout/stderr; injectable for tests. */
-export type ExecRunner = (file: string, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>;
+export type ExecRunner = (
+  file: string, args: readonly string[], env?: Readonly<Record<string, string>>,
+) => Promise<{ stdout: string; stderr: string }>;
 
-async function defaultExecFile(file: string, args: readonly string[]): Promise<{ stdout: string; stderr: string }> {
-  return promisifiedExecFile(file, args as string[]);
-}
+const defaultExecFile: ExecRunner = (file, args, env) =>
+  promisifiedExecFile(file, args, { windowsHide: true, env: env ? { ...process.env, ...env } : process.env });
 
 /**
  * Canonical subpaths this package knows how to create. The fixed P1 task
@@ -55,7 +55,7 @@ export interface SecureStorageOptions {
   dirs?: readonly string[];
   /** Overrides process.platform; used by unit tests to pin a branch. */
   platform?: string;
-  /** Injectable command runner (icacls/whoami) for unit tests. */
+  /** Injectable command runner for access-control operations. */
   execFile?: ExecRunner;
   /** Pre-resolved current-user SID; skips the `whoami` lookup when provided. */
   windowsSid?: string;
@@ -146,12 +146,28 @@ function assertSafe(relativePath: string): string {
   return relativePath;
 }
 
+// 禁用继承不会清掉已有的显式授权。一次替换根目录的访问控制列表，保留所有者和审计设置。
+// 脚本固定不变。路径和账号标识仅作为环境数据传入，不能参与命令解析。
+const restrictRoot = [
+  "$ErrorActionPreference = 'Stop'",
+  "$sid = [System.Security.Principal.SecurityIdentifier]::new($env:IH_STORAGE_SID)",
+  "$acl = [System.Security.AccessControl.DirectorySecurity]::new()",
+  "$acl.SetAccessRuleProtection($true, $false)",
+  "$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))",
+  "[System.IO.Directory]::SetAccessControl($env:IH_STORAGE_ROOT, $acl)",
+].join("\n");
+
 /** Restricts a freshly created (or just-opened root) directory to the current user. */
 async function hardenDirectory(context: StorageContext, absolutePath: string): Promise<void> {
   if (context.platform === "win32") {
     const sid = context.windowsSid ?? (await currentProcessSid(context.exec));
-    // Remove inherited ACEs, then grant the current user alone full control,
-    // propagating to everything created below this directory.
+    if (absolutePath === context.root) {
+      const shell = path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      await context.exec(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", restrictRoot], {
+        IH_STORAGE_ROOT: absolutePath, IH_STORAGE_SID: sid,
+      });
+      return;
+    }
     await context.exec("icacls", [absolutePath, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)(F)`]);
     return;
   }

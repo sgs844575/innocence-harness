@@ -158,10 +158,10 @@ describe("secure storage file primitives", () => {
 });
 
 describe("platform hardening branches", () => {
-  it("win32 branch runs icacls with inheritance removal and a current-user-only grant", async () => {
-    const calls: Array<{ file: string; args: readonly string[] }> = [];
-    const fakeExec: ExecRunner = async (file, args) => {
-      calls.push({ file, args });
+  it("passes root and identity as data, then protects newly created children", async () => {
+    const calls: Array<{ file: string; args: readonly string[]; env?: Readonly<Record<string, string>> }> = [];
+    const fakeExec: ExecRunner = async (file, args, env) => {
+      calls.push({ file, args, env });
       return { stdout: "", stderr: "" };
     };
     const storage = await openSecureStorage(uniqueRoot(), {
@@ -171,6 +171,10 @@ describe("platform hardening branches", () => {
       windowsSid: "S-1-5-21-test",
     });
     await storage.ensureDir("extra");
+    expect(calls[0].env).toEqual({ IH_STORAGE_ROOT: storage.root, IH_STORAGE_SID: "S-1-5-21-test" });
+    expect(calls[0].args).toContain("-NonInteractive");
+    expect(calls[0].args.join(" ")).not.toContain(storage.root);
+    expect(calls[0].args.join(" ")).not.toContain("S-1-5-21-test");
     const icaclsCalls = calls.filter((call) => call.file === "icacls");
     expect(icaclsCalls.length).toBeGreaterThan(0);
     for (const call of icaclsCalls) {
@@ -179,6 +183,16 @@ describe("platform hardening branches", () => {
     }
     // whoami must not run when the SID was injected
     expect(calls.some((call) => call.file === "whoami")).toBe(false);
+  });
+
+  it("stops before creating children if root protection fails", async () => {
+    const root = uniqueRoot();
+    const error = new Error("access denied");
+    await expect(openSecureStorage(root, {
+      platform: "win32", windowsSid: "S-1-5-21-test", dirs: ["keys"],
+      execFile: async () => { throw error; },
+    })).rejects.toBe(error);
+    await expect(fs.stat(path.join(root, "keys"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("posix branch never shells out and keeps modes where the OS supports them", async () => {
@@ -204,6 +218,30 @@ describe("platform hardening branches", () => {
 });
 
 describe.runIf(process.platform === "win32")("real Windows ACL hardening", () => {
+  it("removes unrelated explicit grants on reopen and keeps existing content", async () => {
+    const root = uniqueRoot() + " [存储] & 'private'";
+    await fs.mkdir(root);
+    const sid = (await exec("whoami", ["/user", "/fo", "csv", "/nh"])).stdout.match(/S-1-\d+(?:-\d+)*/)?.[0];
+    expect(sid).toBeTruthy();
+    const aclFile = uniqueRoot() + ".acl";
+    const access = async (directory: string) => {
+      await exec("icacls", [directory, "/save", aclFile]);
+      return (await fs.readFile(aclFile, "utf16le")).split(/\r?\n/)[1];
+    };
+    await exec("icacls", [root, "/grant", "*S-1-5-18:(OI)(CI)(F)", "*S-1-5-32-544:(OI)(CI)(F)"]);
+    expect(await access(root)).toContain(";;;BA)");
+    const storage = await openSecureStorage(root, { dirs: ["objects"] });
+    await storage.writeFile("objects/data", "kept");
+    const expected = new RegExp(`^D:P(?:AI)?\\(A;OICI;FA;;;${sid}\\)$`);
+    expect(await access(root)).toMatch(expected);
+    expect(await access(storage.resolve("objects"))).toMatch(expected);
+    await exec("icacls", [root, "/grant", "*S-1-5-32-545:(OI)(CI)(R)"]);
+    expect(await access(root)).toContain(";;;BU)");
+    const reopened = await openSecureStorage(root, { dirs: [] });
+    expect(await access(root)).toMatch(expected);
+    expect(await reopened.readTextFile("objects/data")).toBe("kept");
+  });
+
   it("restricts the storage root to the current user only", async () => {
     const root = uniqueRoot();
     const storage = await openSecureStorage(root, { dirs: ["objects"] });
