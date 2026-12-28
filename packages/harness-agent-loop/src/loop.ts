@@ -1,4 +1,4 @@
-import { ContextManager } from "@innocenceharness/harness-session";
+import { ContextManager, requestOverhead } from "@innocenceharness/harness-session";
 import { createExecutionScope, nextInvocationId, type ExecutionScopeIdentity } from "@innocenceharness/harness-tools";
 import type { HarnessEventListener } from "@innocenceharness/harness-session";
 import { PermissionEngine } from "@innocenceharness/harness-permissions";
@@ -6,7 +6,6 @@ import type { PermissionOrigin, PermissionRequest, PermissionResource } from "@i
 import type {
   FinishReason,
   Provider,
-  ProviderModel,
   ToolSpec,
   TurnCompletion,
   TurnMetadata,
@@ -21,7 +20,7 @@ import {
 import type { Message, MessagePart, ToolCallPart, ToolResultPart } from "@innocenceharness/harness-session";
 import type { Tool, ToolContext, ToolResult, ToolsService } from "@innocenceharness/harness-tools";
 import { bindSubagentSpawner, type SubagentSpawner } from "@innocenceharness/harness-agent";
-import { classifyModelRequestError, formatUnknownError, streamOneHarnessStep, type AttachmentResolver, type TraceAdapter } from "@innocenceharness/harness-ai-runtime";
+import { formatUnknownError, type AttachmentResolver, type TraceAdapter } from "@innocenceharness/harness-ai-runtime";
 import {
   breakdownFromRequest,
   calibrate,
@@ -29,6 +28,8 @@ import {
 } from "@innocenceharness/harness-context-meter";
 import type { PendingInputMailbox } from "./pending-inputs";
 import { TurnUsage, type StepUsage } from "./turn-usage";
+import { providerForCompaction, runModelStep } from "./model-step";
+import { modelForStep, requestPolicy } from "./request-policy";
 
 export interface LoopOptions {
   provider: Provider;
@@ -84,218 +85,6 @@ export interface LoopResult {
 
 export const DEFAULT_TOOL_TIMEOUT_MS = 120_000;
 
-interface ModelStep {
-  parts: MessagePart[];
-  metadata?: TurnMetadata;
-  aborted: boolean;
-  error?: string;
-}
-
-interface ModelStepRequest {
-  usage: StepUsage;
-  provider: Provider;
-  system: string;
-  messages: Message[];
-  tools: ToolSpec[];
-  signal?: AbortSignal;
-  onEvent?: HarnessEventListener;
-  telemetry?: TraceAdapter;
-  resolveAttachment?: AttachmentResolver;
-}
-
-/** 旧提供方直接读取消息，剥离宿主关联字段，保留模型原编号以及同名的工具参数。 */
-function legacyProviderHistory(messages: Message[]): Message[] {
-  return messages.map(({ role, parts }) => ({
-    role,
-    parts: parts.map((part) => {
-      if (part.type !== "toolCall" && part.type !== "toolResult") return part;
-      const { invocationId: _invocationId, ...modelPart } = part;
-      return modelPart;
-    }),
-  }));
-}
-
-/**
- * Streams exactly one model step. An opaque model carrier is preferred for
- * production execution; deterministic and legacy providers retain their
- * canonical chat path. Both paths return the same canonical parts so all
- * persistence, permission, and execution policy stays below this boundary.
- */
-async function runModelStep(request: ModelStepRequest): Promise<ModelStep> {
-  const emitToken = (text: string): void => {
-    request.onEvent?.({ type: "token", text });
-  };
-  const model = providerModel(request.provider);
-  const trace = model
-    ? request.telemetry?.startModelStep({
-        providerId: model.providerId,
-        modelId: model.modelId,
-      })
-    : undefined;
-  const completeTrace = (metadata: TurnMetadata | undefined, aborted: boolean, error?: string) => {
-    if (!trace || !model) return;
-    trace.complete({
-      providerId: model.providerId,
-      modelId: model.modelId,
-      ...(metadata?.usage ? { usage: metadata.usage } : {}),
-      finishReason: aborted ? "aborted" : error !== undefined ? "error" : metadata?.finishReason ?? "other",
-      aborted,
-      ...(metadata?.responseId ? { responseId: metadata.responseId } : {}),
-    });
-  };
-  const parts: MessagePart[] = [];
-
-  if (!model) {
-    try {
-      for await (const delta of request.provider.chat({
-        system: request.system,
-        messages: legacyProviderHistory(request.messages),
-        tools: request.tools,
-        signal: request.signal,
-      })) {
-        if (delta.type === "text") {
-          if (delta.text) {
-            parts.push({ type: "text", text: delta.text });
-            emitToken(delta.text);
-          }
-        } else if (delta.type === "thinking") {
-          if (delta.text) {
-            parts.push({ type: "thinking", text: delta.text });
-            request.onEvent?.({ type: "thinking", text: delta.text });
-          }
-        } else if (delta.type === "toolCall") {
-          parts.push({
-            type: "toolCall",
-            id: delta.id,
-            toolName: delta.toolName,
-            args: delta.args,
-          });
-        } else if (delta.type === "usage") {
-          request.usage.reported = delta;
-        }
-      }
-    } catch (_error) {
-      return request.signal?.aborted
-        ? { parts, aborted: true }
-        : { parts, aborted: false, error: classifyModelRequestError(_error) };
-    }
-    return { parts, aborted: request.signal?.aborted === true };
-  }
-
-  let metadata: TurnMetadata | undefined;
-  let error: string | undefined;
-  for await (const event of streamOneHarnessStep({
-    model,
-    system: request.system,
-    messages: request.messages,
-    tools: request.tools,
-    signal: request.signal,
-    resolveAttachment: request.resolveAttachment,
-  })) {
-    switch (event.type) {
-      case "text":
-        if (event.text) {
-          parts.push({ type: "text", text: event.text });
-          emitToken(event.text);
-        }
-        break;
-      case "reasoning":
-        if (event.text) {
-          parts.push({ type: "thinking", text: event.text });
-          request.onEvent?.({ type: "thinking", text: event.text });
-        }
-        break;
-      case "toolCall":
-        parts.push({
-          type: "toolCall",
-          id: event.id,
-          toolName: event.toolName,
-          args: event.args,
-        });
-        break;
-      case "finish":
-        metadata = event.metadata;
-        request.usage.metadata = metadata;
-        break;
-      case "abort":
-        completeTrace(metadata, true);
-        return { parts, metadata, aborted: true };
-      case "error":
-        error = event.error.message;
-        break;
-      case "usage":
-        request.usage.reported = event.usage;
-        break;
-      case "toolResult":
-        // Tool definitions are schema-only. Result events have no execution
-        // meaning at this boundary and cannot bypass the Harness executor.
-        break;
-    }
-  }
-  completeTrace(metadata, request.signal?.aborted === true, error);
-  return { parts, metadata, aborted: request.signal?.aborted === true, ...(error ? { error } : {}) };
-}
-
-/** Narrows the optional opaque-model extension without changing legacy providers. */
-function providerModel(provider: Provider): ProviderModel | undefined {
-  const candidate = provider as Provider & { model?: unknown };
-  const model = candidate.model;
-  if (!model || typeof model !== "object") return undefined;
-  const value = model as Partial<ProviderModel>;
-  return typeof value.providerId === "string" && typeof value.modelId === "string"
-    ? value as ProviderModel
-    : undefined;
-}
-
-/** Best-effort model id probe for meter metadata (absent on legacy providers). */
-function providerModelId(provider: Provider): string | undefined {
-  return providerModel(provider)?.modelId;
-}
-
-/**
- * Context compaction still accepts the legacy provider contract. When a model
- * carrier is present, adapt one controlled model step to that contract rather
- * than falling through to a handwritten transport.
- */
-function providerForCompaction(provider: Provider, usage: TurnUsage, telemetry?: TraceAdapter): Provider {
-  const legacy = !providerModel(provider);
-  return {
-    id: provider.id,
-    async *chat(request) {
-      const observed = usage.beginStep();
-      if (legacy) {
-        for await (const delta of provider.chat(request)) {
-          if (delta.type === "usage") observed.reported = delta;
-          yield delta;
-        }
-        return;
-      }
-      const step = await runModelStep({
-        usage: observed,
-        provider,
-        system: request.system,
-        messages: request.messages,
-        tools: request.tools,
-        signal: request.signal,
-        telemetry,
-      });
-      if (step.aborted) return;
-      for (const part of step.parts) {
-        if (part.type === "text") yield { type: "text", text: part.text };
-        else if (part.type === "thinking") yield { type: "thinking", text: part.text };
-        else if (part.type === "toolCall") {
-          yield {
-            type: "toolCall",
-            id: part.id,
-            toolName: part.toolName,
-            args: part.args,
-          };
-        }
-      }
-    },
-  };
-}
-
 /**
  * The readable agent loop: stream one model step, gate every tool call
  * through the permission engine (one ask at a time, in call order), execute
@@ -345,11 +134,13 @@ export async function runLoop(
   /** Transcript block appended by the fatal-error path; diagnostic chrome,
    *  stripped from finalText (the model's own answer text). */
   let terminalBlock: string | undefined;
-  const compactionProvider = providerForCompaction(provider, turnUsage, telemetry);
+  const policy = requestPolicy(provider, compactor);
+  const manager = compactor ?? (policy.limits && new ContextManager());
+  const compactionProvider = providerForCompaction(provider, policy, turnUsage, telemetry);
 
   // 计量构造（主循环与收尾步共用，仅工具清单实参不同）：技能索引段缺省并入
   // 系统提示词类（LoopOptions.systemSegments 未提供该段时）。
-  const measure = (toolSpecs: ToolSpec[]): RawBreakdown =>
+  const measure = (toolSpecs: ToolSpec[], messages: Message[]): RawBreakdown =>
     breakdownFromRequest({
       systemSegments: {
         prompt: systemPrompt,
@@ -359,7 +150,7 @@ export async function runLoop(
         name: spec.name,
         schemaText: `${spec.description}\n${JSON.stringify(spec.parameters ?? {})}`,
       })),
-      messages: history,
+      messages,
     });
 
   try {
@@ -378,21 +169,27 @@ export async function runLoop(
       // 持久化监听器须在压缩替换历史前捕获所有已入账的引导消息。
       onEvent({ type: "turnStart", turn });
 
-      const specs = tools.specs();
-      if (compactor) {
-        const before = history.length;
-        const overhead = Math.ceil((systemPrompt.length + JSON.stringify(specs).length) / 4);
-        const compacted = await compactor.maybeCompact(history, compactionProvider, signal, overhead);
-        if (compacted) onEvent({ type: "compaction", removedMessages: before - history.length + 1 });
-      }
+      lastPrimary = undefined;
+      const specs = policy.tools ? tools.specs() : [];
+      const overhead = requestOverhead(systemPrompt, specs);
+      // 带硬限制的请求还须在附件转换后校验，成功前不替换会话历史。
+      const before = history.length;
+      const messages = policy.limits ? [...history] : history;
+      const compacted = await manager?.maybeCompact(messages, compactionProvider, signal, overhead, policy.limits);
+      const removedMessages = before - messages.length + 1;
+      if (compacted && messages === history) onEvent({ type: "compaction", removedMessages });
 
-      const rawBreakdown = measure(specs);
+      if (signal?.aborted) break;
+      const model = modelForStep(policy, messages, overhead);
+      const rawBreakdown = measure(specs, messages);
       lastPrimary = turnUsage.beginStep();
       const step = await runModelStep({
         usage: lastPrimary,
         provider,
+        model,
+        allowTools: policy.tools,
         system: systemPrompt,
-        messages: history,
+        messages,
         tools: specs,
         signal,
         onEvent,
@@ -402,8 +199,9 @@ export async function runLoop(
       if (step.metadata?.usage && step.metadata.usage.inputTokens !== undefined) {
         onEvent({
           type: "contextUsage",
+          ...(model && { providerId: model.providerId, contextWindow: policy.limits?.contextWindow }),
           snapshot: calibrate(rawBreakdown, step.metadata.usage.inputTokens, {
-            modelId: providerModelId(provider),
+            modelId: model?.modelId,
             cachedInputTokens: step.metadata.usage.cachedInputTokens,
           }),
         });
@@ -418,6 +216,10 @@ export async function runLoop(
         terminalBlock = appendTerminalError(history, step.parts, step.error, onEvent, isChildRun);
         onEvent({ type: "error", message: step.error, fatal: true });
         break;
+      }
+      if (compacted && messages !== history) {
+        history.splice(0, before, ...messages);
+        onEvent({ type: "compaction", removedMessages });
       }
 
       const parts = step.parts;
@@ -633,10 +435,9 @@ export async function runLoop(
             : toolTimeoutMs;
         // 写类（非只读且非 none/delegated 副作用）独占执行：等所有在飞的
         // 共享调用落定再启动，等待期间停止则失败关闭（停止不得再开新工具）。
-        const exclusive =
-          !item.tool.readOnly &&
-          item.tool.sideEffect !== "none" &&
-          item.tool.sideEffect !== "delegated";
+        const exclusive = !policy.parallel || (
+          !item.tool.readOnly && item.tool.sideEffect !== "none" && item.tool.sideEffect !== "delegated"
+        );
         if (exclusive) {
           await Promise.allSettled(inflight.splice(0));
           if (signal?.aborted) {
@@ -712,12 +513,9 @@ export async function runLoop(
       : lastText;
   // 末次请求若中断，可沿用已知的计量归属，但不能借用上一步的响应编号或结束原因。
   const finalStep = lastPrimary?.metadata;
-  const attribution = finalStep ?? stepMetadata.at(-1);
   const finishReason = finalStep?.finishReason;
-  const accounting = turnUsage.summary();
+  const accounting = turnUsage.summary(finalStep ?? stepMetadata.at(-1));
   const completion: TurnCompletion = {
-    ...(attribution?.providerId ? { providerId: attribution.providerId } : {}),
-    ...(attribution?.modelId ? { modelId: attribution.modelId } : {}),
     ...accounting,
     finishReason: aborted ? "aborted" : terminalError ? "error" : finishReason ?? "stop",
     aborted,

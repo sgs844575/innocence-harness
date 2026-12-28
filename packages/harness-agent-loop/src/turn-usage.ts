@@ -11,6 +11,11 @@ function tokenCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+function hasIdentity(metadata?: TurnMetadata): metadata is TurnMetadata {
+  return typeof metadata?.providerId === "string" && metadata.providerId.trim().length > 0
+    && typeof metadata.modelId === "string" && metadata.modelId.trim().length > 0;
+}
+
 /** 每次发起请求即登记。未到达完成事件的请求也占一步，不能被其他步骤的用量补齐。 */
 export class TurnUsage {
   private readonly steps: StepUsage[] = [];
@@ -21,15 +26,14 @@ export class TurnUsage {
     return step;
   }
 
-  summary(): Pick<TurnCompletion, "usage" | "usageIncomplete"> {
+  summary(primary?: TurnMetadata): Pick<TurnCompletion, "providerId" | "modelId" | "usage" | "usageIncomplete"> {
     const usage: UsageMetadata = {};
     let identity: TurnMetadata | undefined;
     let incomplete = false;
     let reportedNumber = false;
     for (const step of this.steps) {
       const { metadata } = step;
-      if (typeof metadata?.providerId !== "string" || !metadata.providerId.trim()
-        || typeof metadata.modelId !== "string" || !metadata.modelId.trim()) {
+      if (!hasIdentity(metadata)) {
         incomplete = true;
       } else {
         identity ??= metadata;
@@ -52,7 +56,10 @@ export class TurnUsage {
         else if (key !== "totalTokens" && key !== "reasoningTokens") incomplete = true;
       }
     }
+    // 主请求未发出时，摘要也可能已计费。仅沿用同一步的完整计量身份。
+    const source = hasIdentity(primary) ? primary : reportedNumber ? identity : undefined;
     return {
+      ...(source ? { providerId: source.providerId, modelId: source.modelId } : {}),
       ...(Object.keys(usage).length ? { usage } : {}),
       ...(reportedNumber && incomplete ? { usageIncomplete: true } : {}),
     };

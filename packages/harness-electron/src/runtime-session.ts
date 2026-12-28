@@ -26,6 +26,8 @@ export interface RouteBuildContext {
   taskId: string;
   messageId: string;
   origin?: PermissionOrigin;
+  /** 老提供方没有随请求带回窗口时，只能按本次构建时的服务与模型回填。 */
+  meter?: { providerId: string; modelId: string; window?: number; unambiguous: boolean };
 }
 
 export interface RuntimeSessionBuildHost {
@@ -97,6 +99,20 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
   const isolatedWorktree = (await host.options.isolatedWorktreeFor?.(route)) ?? false;
   if (cached && host.cache.isDisposing(key)) throw sessionDisposedError(key);
   const settings = host.options.settings();
+  const profiles = settings.profiles.filter((profile) => profile.id === settings.activeProfileId);
+  const matches = profiles.length === 1 ? profiles[0].models.filter((model) => model.id === settings.activeModel) : [];
+  const model = matches.length === 1 ? matches[0] : undefined;
+  if (model) {
+    context.meter = {
+      providerId: settings.activeProfileId, modelId: model.id, window: model.contextWindow,
+      unambiguous: !settings.profiles.some((other) => other !== profiles[0] && other.models.some((entry) => entry.id === model.id)),
+    };
+  }
+  const compaction = {
+    contextWindow: model?.contextWindow,
+    ...(model?.maxInput !== undefined && { maxInput: model.maxInput }),
+    ...(model?.maxOutput !== undefined && { maxOutput: model.maxOutput }),
+  };
   const workspaceRoot = routeRoot || settings.workspaceRoot || process.cwd();
   const settingsKey = JSON.stringify([
     executionSettings(settings), host.options.configurationKey?.(), workspaceRoot, isolatedWorktree, taskId,
@@ -165,10 +181,7 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
         ...(host.options.sessionSpine ? { requireInjectedSpine: true } : {}),
         workspaceRoot,
         systemPrompt: BUILTIN_FALLBACK_PROMPT,
-        compaction: {
-          contextWindow: settings.profiles.find((profile) => profile.id === settings.activeProfileId)
-            ?.models.find((model) => model.id === settings.activeModel)?.contextWindow,
-        },
+        compaction,
         agentMode: settings.activeAgentMode ?? "default",
         traits,
         ...(isolatedWorktree ? { isolatedWorktree: true } : {}),

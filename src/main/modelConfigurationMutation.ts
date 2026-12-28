@@ -6,7 +6,7 @@ import type { HarnessSettingsPatch, ModelConfigurationChanges, ModelConfiguratio
 
 const prices = ["priceInput", "priceCachedInput", "priceOutput"] as const;
 const editable = new Set<string>([
-  "name", "group", "contextWindow", "maxInput", "maxOutput", ...prices,
+  "name", "group", "contextWindow", "maxInput", "maxOutput", "selectedReasoningEffort", ...prices,
   "inputModalities", "outputModalities", "capabilities", "nativeCapabilities", "customParameters",
   "reasoningEfforts", "defaultReasoningEffort", "reasoningParamMap", "reasoningTokenBudget",
   "vision", "audio", "video", "pdf", "tools", "parallelTools", "reasoning", "structuredOutput",
@@ -57,6 +57,9 @@ function editModel(previous: ModelInfo, changes: ModelConfigurationChanges, expe
   // 按显式组同步旧布尔标志。旧字段单独变更时也要反映到现有组中。
   const candidate = mergeModelCapabilities(previous, fields);
   checkModel(candidate);
+  if (fields.selectedReasoningEffort && candidate.reasoningEfforts &&
+      !candidate.reasoningEfforts.includes(fields.selectedReasoningEffort)) invalid();
+  if (Object.keys(changes).every((key) => key === "selectedReasoningEffort")) return candidate;
   return { ...candidate, dirty: true };
 }
 

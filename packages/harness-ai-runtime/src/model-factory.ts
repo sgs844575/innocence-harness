@@ -2,8 +2,8 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import type { ModelRequestOptions, ProviderModel } from "@innocenceharness/harness-providers";
-import { registerModelProtocol } from "./request-options";
+import { pickModelRequestOptions, type ModelRequestOptions, type ProviderModel } from "@innocenceharness/harness-providers";
+import { modelRequestFetch } from "./model-parameters-transport";
 import { resolveModelFetch } from "./proxy-fetch";
 
 export type ProviderProtocol = "responses" | "openai" | "openai-compatible" | "anthropic" | "google";
@@ -87,16 +87,17 @@ export function createModelFactory(dependencies: ModelFactoryDependencies = {}):
       const credential = profile.credential?.trim();
       if (!credential) throw new Error("Provider credential is required");
 
-      // Transport selection: injected fetch wins, env-declared proxies get the
-      // env-aware dispatcher, otherwise no fetch override is attached.
+      const protocol = toSupportedProtocol(profile.protocol);
+      const requestOptions = profile.requestOptions && pickModelRequestOptions(profile.requestOptions);
+      const capabilities = profile.capabilities && { ...profile.capabilities };
       const transport = resolveModelFetch({ fetchImpl: profile.fetchImpl });
+      const requestFetch = modelRequestFetch(transport.fetch, protocol, requestOptions, capabilities);
       const options = {
         apiKey: credential,
         ...(profile.baseURL ? { baseURL: profile.baseURL } : {}),
-        ...(transport.fetch ? { fetch: transport.fetch } : {}),
+        ...(requestFetch ? { fetch: requestFetch } : {}),
         name: profile.providerId,
       };
-      const protocol = toSupportedProtocol(profile.protocol);
       let value: unknown;
       switch (protocol) {
         case "responses": {
@@ -120,13 +121,14 @@ export function createModelFactory(dependencies: ModelFactoryDependencies = {}):
           break;
       }
 
-      registerModelProtocol(value, protocol);
       return {
         value,
         providerId: profile.providerId,
         modelId: profile.modelId,
-        ...(profile.requestOptions ? { requestOptions: profile.requestOptions } : {}),
-        ...(profile.capabilities ? { capabilities: profile.capabilities } : {}),
+        apiFormat: protocol === "anthropic" ? "messages" : protocol === "google" ? "native-generative" :
+          protocol === "responses" ? "responses" : "chat-completions",
+        ...(requestOptions ? { requestOptions } : {}),
+        ...(capabilities ? { capabilities } : {}),
       };
     },
   };

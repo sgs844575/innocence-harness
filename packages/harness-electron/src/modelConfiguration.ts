@@ -74,7 +74,7 @@ function isRecord(raw: unknown): raw is Record<string, unknown> {
   return raw !== null && typeof raw === "object" && !Array.isArray(raw);
 }
 
-function level(raw: unknown): string | undefined {
+export function reasoningLevel(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const value = raw.trim();
   return value && value.length <= 128 && !/[\u0000-\u001f\u007f]/.test(value) &&
@@ -83,7 +83,7 @@ function level(raw: unknown): string | undefined {
 
 export function normalizeReasoningEfforts(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
-  const list = [...new Set(raw.map(level).filter((value): value is string => value !== undefined))];
+  const list = [...new Set(raw.map(reasoningLevel).filter((value): value is string => value !== undefined))];
   return list.length || !raw.length ? list : undefined;
 }
 
@@ -91,8 +91,8 @@ export function normalizeReasoningParamMap(raw: unknown): Record<string, string>
   if (!isRecord(raw)) return undefined;
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(raw)) {
-    const name = level(key);
-    const param = level(value);
+    const name = reasoningLevel(key);
+    const param = reasoningLevel(value);
     if (!name || !param || Object.hasOwn(out, name)) return undefined;
     out[name] = param;
   }
@@ -121,7 +121,7 @@ export function normalizeModelConfiguration(raw: unknown): ModelConfiguration {
   for (const key of ["audio", "parallelTools"] as const) {
     if (typeof raw[key] === "boolean") result[key] = raw[key];
   }
-  const effort = level(raw.defaultReasoningEffort);
+  const effort = reasoningLevel(raw.defaultReasoningEffort);
   const supported = normalizeReasoningEfforts(raw.reasoningEfforts);
   if (effort && (!supported || supported.includes(effort))) result.defaultReasoningEffort = effort;
   const window = tokenCount(raw.contextWindow);
@@ -161,7 +161,9 @@ export function validateModelConfiguration(raw: unknown): ModelConfigurationIssu
     return invalid("reasoningEfforts");
   }
   if (raw.reasoningParamMap !== undefined && !normalizeReasoningParamMap(raw.reasoningParamMap)) return invalid("reasoningParamMap");
-  const defaultLevel = level(raw.defaultReasoningEffort);
+  const defaultLevel = reasoningLevel(raw.defaultReasoningEffort);
+  if (raw.selectedReasoningEffort !== undefined && raw.selectedReasoningEffort !== "" &&
+      !reasoningLevel(raw.selectedReasoningEffort)) return invalid("selectedReasoningEffort");
   if (raw.defaultReasoningEffort !== undefined && (!defaultLevel || (levels && !levels.includes(defaultLevel)))) {
     return invalid("defaultReasoningEffort", "unsupported");
   }

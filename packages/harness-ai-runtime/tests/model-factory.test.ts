@@ -53,6 +53,7 @@ describe("createModelFactory", () => {
     expect(result).toEqual({
       value: model,
       providerId: "gateway",
+      apiFormat: "chat-completions",
       modelId: "custom-model",
       capabilities: { tools: true },
     });

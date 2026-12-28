@@ -622,6 +622,7 @@ export interface ModelInfo extends ModelPrices {
   audio?: boolean;
   parallelTools?: boolean;
   defaultReasoningEffort?: string;
+  selectedReasoningEffort?: string;
   reasoningTokenBudget?: number;
   customParameters?: Record<string, ModelParameterValue>;
   vision?: boolean;

@@ -136,6 +136,24 @@ describe("按服务和模型保存配置", () => {
   const add = (models: ModelInfo[]) => ({
     modelConfiguration: { op: "add" as const, profileId: "p1", models },
   });
+  it("只切换当前模型的思考档位，保留预设来源、其他服务与旧设置", () => {
+    const current = settings();
+    current.reasoningEffort = "max";
+    const model: ModelInfo = { id: "m1", source: "preset", reasoning: true, reasoningEfforts: ["low", "high"] };
+    for (const profile of current.profiles) profile.models = [{ ...model }];
+    const changed = applySettingsPatch(current, edit({ selectedReasoningEffort: "high" }, { selectedReasoningEffort: null }));
+    expect(changed.profiles[0].models[0]).toMatchObject({ ...model, selectedReasoningEffort: "high" });
+    expect(changed.profiles[0].models[0].dirty).toBeUndefined();
+    expect(changed.profiles[1].models[0].selectedReasoningEffort).toBeUndefined();
+    expect(changed.reasoningEffort).toBe("max");
+    expect(() => applySettingsPatch(changed, edit({ selectedReasoningEffort: "max" }))).toThrow("Invalid model configuration");
+    expect(() => applySettingsPatch(changed, edit({ selectedReasoningEffort: "low" }, { selectedReasoningEffort: null })))
+      .toThrow("Model configuration changed");
+    const reset = applySettingsPatch(changed, edit({ selectedReasoningEffort: "" }));
+    expect(mergeSettings(JSON.parse(JSON.stringify(reset))).profiles[0].models[0].selectedReasoningEffort).toBe("");
+    const removed = applySettingsPatch(changed, edit({ reasoningEfforts: ["low"] }));
+    expect(removed.profiles[0].models[0].selectedReasoningEffort).toBe("");
+  });
   it("导入时按最终继承的上限和档位校验，重启不再改变有效配置", () => {
     const current = settings();
     const [service, id, preset] = Object.entries(PRESET_MODELS)

@@ -155,6 +155,7 @@ export class HarnessRuntime {
         throw new Error("Session prompt could not be saved");
       }
       if (this.cache.peek(key)?.session !== agent) throw sessionDisposedError(key);
+      const meter = this.buildContexts.get(key)?.meter;
       const unsubscribe = agent.on((event) => {
         if (event.type === "turnStart") writes.capture();
         if (event.type === "compaction") writes.compacted(event.removedMessages);
@@ -168,7 +169,10 @@ export class HarnessRuntime {
         if (event.type === "contextUsage" && routeId === DEFAULT_ROUTE_ID) {
           // 计量仅主路由采纳：富化（会话级缓存累计 + contextWindow）后落盘
           // 并进钩子；事件本身仍按原样走 forwardHarnessEvent。
-          const enriched = this.enrichContextUsage(request.sessionId, event.snapshot);
+          const sameModel = meter && meter.modelId === event.snapshot.modelId &&
+            (meter.providerId === event.providerId || meter.unambiguous);
+          const contextWindow = event.contextWindow ?? (sameModel ? meter.window : undefined);
+          const enriched = this.enrichContextUsage(request.sessionId, event.snapshot, contextWindow);
           writes.meter(enriched);
           this.options.hooks.onContextUsage?.(request.sessionId, enriched);
         }
@@ -239,12 +243,13 @@ export class HarnessRuntime {
    * Enriches one step-level meter snapshot into the session-level face: the
    * event's cache fields are step-local, so they accumulate onto the
    * session's running totals (seeded once from contextUsageBaseFor for
-   * restart recovery, else zero-based), and the model catalog supplies the
-   * context window for the step's model id when it knows one.
+   * restart recovery, else zero-based). Use the request's own window even
+   * if the active model changed while the step was in flight.
    */
   private enrichContextUsage(
     sessionId: string,
     snapshot: ContextUsageSnapshot,
+    contextWindow?: number,
   ): ContextUsageSnapshot & { contextWindow?: number } {
     const base =
       this.options.contextUsageBaseFor?.(sessionId) ??
@@ -254,16 +259,6 @@ export class HarnessRuntime {
     acc.inputTokens += snapshot.cache.inputTokens;
     acc.cachedInputTokens += snapshot.cache.cachedInputTokens;
     this.contextUsageCache.set(sessionId, acc);
-    let contextWindow: number | undefined;
-    if (snapshot.modelId) {
-      for (const profile of this.options.settings().profiles) {
-        const hit = profile.models.find((m) => m.id === snapshot.modelId);
-        if (hit?.contextWindow !== undefined) {
-          contextWindow = hit.contextWindow;
-          break;
-        }
-      }
-    }
     // cache 传快照拷贝：钩子/落盘载荷是时点值，不得与内部累计对象别名。
     return { ...snapshot, cache: { ...acc }, ...(contextWindow !== undefined ? { contextWindow } : {}) };
   }

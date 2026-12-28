@@ -2,10 +2,17 @@ import { resolvePresetMeta, type ModelInfo } from "./modelPresets";
 import type { ApiFormat } from "@innocenceharness/harness-providers";
 import {
   mergeModelCapabilities, normalizeModelConfiguration, normalizeReasoningEfforts,
-  normalizeReasoningParamMap, syncModelCapabilities, tokenCount,
+  normalizeReasoningParamMap, reasoningLevel, syncModelCapabilities, tokenCount,
 } from "./modelConfiguration";
 
 const flag = (value: unknown) => typeof value === "boolean" ? value : undefined;
+
+function withSelection(model: ModelInfo, selected: unknown): ModelInfo {
+  if (selected === undefined) return model;
+  const level = reasoningLevel(selected);
+  return { ...model, selectedReasoningEffort: level && (!model.reasoningEfforts || model.reasoningEfforts.includes(level))
+    ? level : "" };
+}
 
 /** 旧版字符串按当前预设迁移。已手改的模型保留清空状态，禁止用自动匹配覆盖。 */
 export function normalizeModel(raw: unknown, providerName: string, apiFormat?: ApiFormat): ModelInfo | null {
@@ -60,8 +67,8 @@ export function normalizeModel(raw: unknown, providerName: string, apiFormat?: A
         const fallback = preset.defaultReasoningEffort;
         result.defaultReasoningEffort = fallback && result.reasoningEfforts.includes(fallback) ? fallback : undefined;
       }
-      return result;
+      return withSelection(result, src.selectedReasoningEffort);
     }
   }
-  return syncModelCapabilities(normalized);
+  return withSelection(syncModelCapabilities(normalized), src.selectedReasoningEffort);
 }

@@ -101,6 +101,8 @@ describe("createAttachmentResolver", () => {
 
     const visionPieces = await createAttachmentResolver(() => true)(imageDraft.part);
     expect(visionPieces[0]).toMatchObject({ type: "image", mediaType: "image/png" });
+    expect((await createAttachmentResolver(() => false)(imageDraft.part, true))[0]).toMatchObject({ type: "image" });
+    expect((await createAttachmentResolver(() => true)(imageDraft.part, false))[0]).toMatchObject({ type: "text" });
 
     const blindPieces = await createAttachmentResolver(() => undefined)(imageDraft.part);
     expect(blindPieces[0]).toMatchObject({ type: "text" });

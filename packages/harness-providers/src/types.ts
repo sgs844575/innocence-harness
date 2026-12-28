@@ -1,5 +1,7 @@
 // Canonical, provider-agnostic message model. Providers translate this to
 // their own wire formats; the kernel only ever sees these types.
+import type { ModelParameters } from "./model-parameters";
+import type { ApiFormat } from "./apiFormat";
 
 /** Loose alias for JSON Schema objects supplied by tools. */
 export interface JsonSchema {
@@ -9,9 +11,16 @@ export interface JsonSchema {
 /** Neutral request defaults retained with an opaque model carrier. */
 export interface ModelRequestOptions {
   temperature?: number;
+  /** 最大输出（含思考），最大输入和上下文窗口相互独立。 */
   maxTokens?: number;
+  maxInput?: number;
+  contextWindow?: number;
   reasoningEffort?: string;
+  reasoningEffortMapped?: boolean;
   reasoningTokenBudget?: number;
+  /** 提供方从档位换算预算时的最低值。用户明确填写的预算不可自动缩小。 */
+  minimumReasoningTokens?: number;
+  customParameters?: ModelParameters;
 }
 
 /** Opaque carrier for a model owned by a runtime adapter. */
@@ -19,6 +28,8 @@ export interface ProviderModel {
   readonly value: unknown;
   readonly providerId: string;
   readonly modelId: string;
+  /** 工厂和调用方可来自不同运行时副本，服务显示名称不用于推断接口格式。 */
+  readonly apiFormat?: ApiFormat;
   readonly requestOptions?: ModelRequestOptions;
   readonly capabilities?: Readonly<Record<string, boolean | "unknown">>;
 }

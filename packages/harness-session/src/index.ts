@@ -20,6 +20,7 @@ export {
   type MessageProcessorContext,
 } from "./processor";
 export type { HarnessEvent, HarnessEventListener } from "./events";
+export { estimateInputTokens, inputLimit, positiveLimit, requestOverhead, type RequestLimits } from "./request-budget";
 export {
   ContextManager,
   COMPACTION_DISCLOSURE,

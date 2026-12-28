@@ -76,8 +76,24 @@ describe("connection target resolution", () => {
     expect(target.ok).toBe(true);
   });
 
-  it("rejects a model that declares streaming unsupported", () => {
+  it("允许只提供一次性文本回复的模型使用同一连接测试", () => {
     const target = resolveConnectionTarget(settings({ profiles: [profile({ models: [{ id: "selected", source: "manual", streaming: false }] })] }), "p1", "selected");
-    expect(target).toEqual({ ok: false, code: "unsupported" });
+    expect(target.ok).toBe(true);
+  });
+
+  it.each<Partial<ProviderProfile["models"][number]>>([{ inputModalities: ["image"] }, { outputModalities: ["vector"] }, { outputModalities: [] }])(
+    "拒绝不支持文字探测的输入或输出 %#", (fields) => {
+      const model: ProviderProfile["models"][number] = { id: "selected", source: "manual", ...fields };
+      const target = resolveConnectionTarget(settings({ profiles: [profile({ models: [model] })] }), "p1", "selected");
+      expect(target).toEqual({ ok: false, code: "unsupported" });
+    },
+  );
+
+  it("兼容接口不接收没有协议字段的思考预算", () => {
+    const profileWithBudget = profile({
+      apiFormat: "chat-completions", models: [{ id: "selected", source: "manual", reasoning: true, reasoningTokenBudget: 1500 }],
+    });
+    expect(resolveConnectionTarget(settings({ profiles: [profileWithBudget] }), "p1", "selected"))
+      .toEqual({ ok: false, code: "unsupported" });
   });
 });

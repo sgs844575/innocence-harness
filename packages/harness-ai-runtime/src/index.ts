@@ -6,6 +6,7 @@ export {
   type ProviderProtocol,
 } from "./model-factory";
 export { toSdkMessages, type AttachmentResolver, type ResolvedAttachmentPiece } from "./message-mapping";
+export { ModelInputError } from "./step-input";
 export {
   resolveModelFetch,
   resetModelProxyDispatcher,

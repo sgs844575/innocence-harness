@@ -12,6 +12,7 @@ describe("请求体附加参数", () => {
     "thinkingConfig", "system_instruction", "response_schema", "parallel.tool.calls", "credentials", "headers",
     "conversation", "previous_response_id", "user", "enable_thinking", "x-api-key", "x-service-api-key", "auth_token",
     "client_secret", "session_id", "safety_identifier", "extra_body",
+    "cachedContent", "mcp_servers", "web_search_options", "output_config", "text.format", "candidateCount", "n", "modalities",
   ])("保留字段 %s 不能经任意层覆盖", (key) => {
     expect(isModelParameters({ [key]: true })).toBe(false);
     expect(isModelParameters({ options: [{ generationConfig: { [key]: true } }] })).toBe(false);

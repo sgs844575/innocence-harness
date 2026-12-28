@@ -27,3 +27,4 @@ export {
 
 export { apiFormatKind, normalizeApiFormat, type ApiFormat } from "./apiFormat";
 export { isModelParameters, type JsonValue, type ModelParameters } from "./model-parameters";
+export { pickModelRequestOptions, reasoningOptionIssue } from "./model-request-options";

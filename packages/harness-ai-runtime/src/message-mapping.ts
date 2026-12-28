@@ -11,7 +11,7 @@ export type ResolvedAttachmentPiece =
  * 表示仅视觉模型可送（false/unknown 时宿主自行给替代文本说明）。无解析器
  * 时附件以显式省略注记送达（结构化输出等旁路请求不静默丢引用）。
  */
-export type AttachmentResolver = (part: AttachmentPart) => Promise<ResolvedAttachmentPiece[]>;
+export type AttachmentResolver = (part: AttachmentPart, inputImage?: boolean) => Promise<ResolvedAttachmentPiece[]>;
 
 function validImageRef(ref: ContentRef): boolean {
   return !!ref && typeof ref.key === "string" && /^sha256:[0-9a-f]{64}$/.test(ref.key)
@@ -20,10 +20,15 @@ function validImageRef(ref: ContentRef): boolean {
 }
 
 /** 仅组装模型请求时解析图片。工具结果在历史中仍然属于本轮，不增加用户轮次。 */
-async function toolImagePieces(parts: readonly ToolResultPart[], resolve?: AttachmentResolver) {
+async function toolImagePieces(parts: readonly ToolResultPart[], resolve?: AttachmentResolver, inputImage?: boolean) {
   const pieces: ResolvedAttachmentPiece[] = [];
   for (const part of parts) {
     const ref = part.previewRef;
+    if (inputImage === false && ((typeof ref?.mediaType === "string" && ref.mediaType.startsWith("image/")) ||
+        (ref === undefined && part.images?.length))) {
+      pieces.push({ type: "text", text: `[Image from tool call ${part.toolCallId} omitted: image input is disabled.]` });
+      continue;
+    }
     if (ref !== undefined) {
       // 引用优先。失败或损坏的引用不能借由旧版内联图片绕过解析器。
       if (part.isError || ref?.mediaType === "application/vnd.innocenceharness.preview+json") continue;
@@ -60,8 +65,15 @@ async function toolImagePieces(parts: readonly ToolResultPart[], resolve?: Attac
 export async function toSdkMessages(
   messages: readonly Message[],
   resolveAttachment?: AttachmentResolver,
+  inputImage?: boolean,
 ): Promise<ModelMessage[]> {
   const mapped: ModelMessage[] = [];
+  const resolve: AttachmentResolver | undefined = resolveAttachment && inputImage !== undefined
+    ? async (part) => (await resolveAttachment(part, inputImage)).map((piece) =>
+        piece.type === "image" && !inputImage
+          ? { type: "text", text: `[Image attachment "${part.name}" omitted: image input is disabled.]` }
+          : piece)
+    : resolveAttachment;
   // 旧历史可能把同一步的结果拆成多条消息。先发完整的工具块，再送图像和用户内容。
   let calls: ToolCallPart[] = [];
   let rows: MessagePart[][] = [];
@@ -71,14 +83,14 @@ export async function toSdkMessages(
     for (const group of step) {
       mapped.push({ role: "tool", content: group.map(modelToolResult) });
     }
-    const images = await toolImagePieces(step.flatMap((group) => group.map(({ result }) => result)), resolveAttachment);
+    const images = await toolImagePieces(step.flatMap((group) => group.map(({ result }) => result)), resolve, inputImage);
     if (images.length > 0) {
       if (images.some((piece) => piece.type === "image")) {
         images.push({ type: "text", text: "The image(s) above were returned by the tool calls in this turn." });
       }
       mapped.push({ role: "user", content: images });
     }
-    for (const parts of rows) await appendUserContent(mapped, parts, resolveAttachment);
+    for (const parts of rows) await appendUserContent(mapped, parts, resolve);
     calls = [];
     rows = [];
   };
@@ -98,7 +110,7 @@ export async function toSdkMessages(
     }
     if (!message.parts.some((part) => part.type === "text" || part.type === "attachment")) continue;
     await closeStep();
-    await appendUserContent(mapped, message.parts, resolveAttachment);
+    await appendUserContent(mapped, message.parts, resolve);
   }
 
   await closeStep();

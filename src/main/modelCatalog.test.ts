@@ -1,11 +1,41 @@
 // 模型清单宿主适配测试：净化（不可信插件输出）、boot 装载降级、cherry +
 // 清单按字段合并。
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import { mergeSettings, modelRequestSettings } from "@innocenceharness/harness-electron";
+import { applySettingsPatch } from "./settingsPatchMutation";
 import { matchModelCatalog, mergeModelMeta, resolveCatalogModel, sanitizeCatalogMeta } from "./modelCatalog";
 import services from "../../packages/harness-electron/src/presets/provider-models.json";
 import { MODEL_CATALOG, matchCatalogEntry, type CatalogModelMeta } from "@innocenceharness/plugin-model-catalog";
 
 describe("按服务接口补齐模型元数据", () => {
+  it("改价和改名不让固定思考档位的接口继承全局选择", () => {
+    let checked = 0;
+    for (const entry of services.overrides) {
+      for (const [protocol, contract] of Object.entries(entry.reasoningContracts ?? {})) {
+        if (contract?.support?.controls?.length !== 0) continue;
+        const apiFormat = protocol.endsWith("-messages") ? "messages" :
+          protocol.endsWith("-responses") ? "responses" : "chat-completions";
+        const modelId = entry.apiModelId ?? entry.modelId;
+        const model = resolveCatalogModel(entry.providerId, modelId, apiFormat);
+        if (!model.reasoning) continue;
+        const profileId = "configured";
+        const original = mergeSettings({
+          activeProfileId: profileId, activeModel: modelId, reasoningEffort: "high",
+          profiles: [{ id: profileId, name: entry.providerId, apiFormat, enabled: true, models: [model] }],
+        });
+        const priced = applySettingsPatch(original, { modelRates: { profileId, modelId, prices: { priceInput: 1 } } });
+        const renamed = applySettingsPatch(priced, { modelConfiguration: {
+          op: "edit", profileId, modelId, changes: { name: "Custom" },
+        } });
+        for (const snapshot of [original, priced, renamed, mergeSettings(JSON.parse(JSON.stringify(renamed)))]) {
+          expect(modelRequestSettings(snapshot.profiles[0], modelId, snapshot.reasoningEffort).reasoningEffort).toBeUndefined();
+        }
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
+
   it("服务未提供可调档位时，家族匹配不能重新放开档位", () => {
     let count = 0;
     for (const entry of services.overrides) {

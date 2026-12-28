@@ -35,6 +35,8 @@ export type ModelSource = "preset" | "fetch" | "manual";
 
 export interface ModelInfo extends PresetModelMeta {
   id: string;
+  /** 输入框针对当前模型的选择，空串恢复模型默认。 */
+  selectedReasoningEffort?: string;
   /** 每百万 token 的单价；0 是合法价格，缺失表示未配置。 */
   priceInput?: number;
   priceCachedInput?: number;

@@ -1,4 +1,6 @@
-import { MOCK_MODEL, MOCK_PROFILE_ID, type HarnessSettings, type ProviderProfile } from "@innocenceharness/harness-electron";
+import {
+  MOCK_MODEL, MOCK_PROFILE_ID, modelRequestSettings, unsupportedModelRequest, type HarnessSettings, type ProviderProfile,
+} from "@innocenceharness/harness-electron";
 import type { ModelConnectionFailureCode } from "../shared/ipc";
 
 export type ConnectionTarget =
@@ -29,7 +31,7 @@ export function resolveConnectionTarget(snapshot: HarnessSettings, profileId: st
     }
     if (endpoint.protocol !== "http:" && endpoint.protocol !== "https:") return failure("noUrl");
   }
-  if (models[0].streaming === false) return failure("unsupported");
+  if (unsupportedModelRequest(profile, modelRequestSettings(profile, modelId, snapshot.reasoningEffort))) return failure("unsupported");
   return { ok: true, profile, modelId };
 }
 

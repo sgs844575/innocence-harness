@@ -87,7 +87,7 @@ export interface RuntimeHooks {
   /** Optional host-neutral child-agent lifecycle sink. */
   onSubagentLifecycle?(event: SubagentLifecycleEvent): void;
   /** 主路由上下文计量快照（已富化：会话级缓存累计 + contextWindow）。 */
-  onContextUsage?(sessionId: string, snapshot: ContextUsageSnapshot): void;
+  onContextUsage?(sessionId: string, snapshot: ContextUsageSnapshot & { contextWindow?: number }): void;
   /** Ask the user about a tool call; resolves with their choice. */
   askPermission(sessionId: string, messageId: string, ask: PermissionAsk): Promise<AskResponse | AskDecision>;
   /** Permission receipt for one tool call; excludes reason text and private notes. */

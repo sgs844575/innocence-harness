@@ -12,6 +12,8 @@ const reserved = new Set([
   "accountid", "clientid", "clientsecret", "identity", "safetyidentifier", "cachekey", "promptcachekey", "store",
   "cookie", "cookies", "extrabody", "extraheaders", "requestoptions", "requestinit", "fetch",
   "tools", "toolchoice", "toolconfig", "paralleltoolcalls", "functions", "functioncall", "functioncallingconfig",
+  "cachedcontent", "mcpservers", "websearchoptions", "websearch", "toolresources", "tooluse", "toolconfiguration",
+  "outputconfig", "textformat", "text", "candidatecount", "n", "bestof", "modalities", "audio", "prediction",
   "contextwindow", "maxinput", "maxoutput", "maxtokens", "maxcompletiontokens", "maxinputtokens", "maxoutputtokens",
   "reasoning", "reasoningeffort", "reasoningtokenbudget", "thinking", "thinkingbudget", "thinkingconfig", "thinkinglevel",
   "enablereasoning", "enablethinking", "reasoningbudget", "thinkingbudgettokens", "thinkingtype", "includethoughts",

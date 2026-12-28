@@ -15,7 +15,9 @@ import {
 } from "@innocenceharness/harness-permissions";
 import { projectRulesPlugin } from "./projectRules";
 import { createProviderPlugin } from "@innocenceharness/harness-providers";
-import { createMockProvider } from "@innocenceharness/provider-mock";
+import { buildProviderFromSettings } from "./modelProvider";
+export { buildProviderFromSettings, resolveStagedProvider, type NativeProviderProfile } from "./modelProvider";
+export { wireReasoningEffort } from "@innocenceharness/harness-electron";
 import type { UsageMetadata } from "@innocenceharness/harness-providers";
 import {
   capabilityPrefixFragment,
@@ -51,13 +53,10 @@ import type { McpAuthorizationOutcome } from "../accountAuth";
 import {
   DEFAULT_SETTINGS,
   DEFAULT_ROUTE_ID,
-  selectMockGreeting,
-  resolveActive,
   type HarnessSettings,
   type SessionPlugin,
   type SessionLoaderPlugin,
 } from "@innocenceharness/harness-electron";
-import type { Provider } from "@innocenceharness/harness-providers";
 import type { Context, ObjectPlugin } from "@innocenceharness/kernel";
 import { createWorktreeFencePlugin } from "@innocenceharness/tools-worktree";
 import {
@@ -374,120 +373,6 @@ export function workbenchFocusPlugin(
       });
     },
   };
-}
-
-/** Provider instance created from a staged opaque model. */
-type ModelBackedProvider = Provider & { readonly model: import("@innocenceharness/harness-providers").ProviderModel };
-
-type ModelFactoryConfig = {
-  apiFormat?: import("@innocenceharness/harness-providers").ApiFormat;
-  id?: string;
-  apiKey?: string;
-  baseURL?: string;
-  model: string;
-  reasoningEffort?: string;
-};
-
-type StagedModelFactory = (config: ModelFactoryConfig) => import("@innocenceharness/harness-providers").ProviderModel;
-
-export type NativeProviderProfile = {
-  apiFormat?: import("@innocenceharness/harness-providers").ApiFormat;
-  id: string;
-  kind: "openai" | "anthropic" | "google";
-  apiKey: string;
-  baseURL: string;
-  model: string;
-};
-
-function asStagedModelFactory(value: unknown, id: string): StagedModelFactory {
-  if (typeof value !== "function") {
-    throw new Error(`provider factory "${id}" did not export a callable model factory`);
-  }
-  return value as StagedModelFactory;
-}
-
-function modelBackedProvider(model: import("@innocenceharness/harness-providers").ProviderModel): ModelBackedProvider {
-  return {
-    id: model.providerId,
-    model,
-    async *chat() {
-      // The later runtime-loop task is the only owner of model execution.
-      throw new Error("Model execution is unavailable");
-    },
-  };
-}
-
-/** Resolves one staged native profile to a fail-closed model carrier provider. */
-export async function resolveStagedProvider(
-  boot: Pick<PluginBoot, "importPlugin">,
-  profile: NativeProviderProfile,
-  reasoningEffort?: string,
-): Promise<ModelBackedProvider> {
-  const factoryId: Record<NativeProviderProfile["kind"], string> = {
-    openai: "provider-openai",
-    anthropic: "provider-anthropic",
-    google: "provider-google",
-  };
-  const id = factoryId[profile.kind];
-  const factory = asStagedModelFactory(await boot.importPlugin(id), id);
-  return modelBackedProvider(factory({
-    id: profile.id,
-    apiKey: profile.apiKey || undefined,
-    baseURL: profile.baseURL || undefined,
-    model: profile.model,
-    ...(profile.apiFormat ? { apiFormat: profile.apiFormat } : {}),
-    reasoningEffort,
-  }));
-}
-
-/**
- * Resolves current settings through the boot's dual-root staged resolver.
- * Legacy compatible profiles retain kind "openai" and therefore continue through
- * the compatible factory. The later runtime-loop task owns execution;
- * the carrier provider fails closed until then.
- */
-export async function buildProviderFromSettings(
-  boot: Pick<PluginBoot, "importPlugin">,
-  settings: HarnessSettings,
-  options?: { systemLocale?: string },
-): Promise<ModelBackedProvider | Provider> {
-  const active = resolveActive(settings);
-  const mockProvider = () =>
-    createMockProvider({
-      id: "mock",
-      turns: [],
-      exhaustedText: selectMockGreeting(settings.locale ?? "", options?.systemLocale),
-    });
-  if (active.kind === "mock") {
-    return mockProvider();
-  }
-  const profile = settings.profiles.find((candidate) => candidate.id === settings.activeProfileId);
-  if (!profile) {
-    return mockProvider();
-  }
-  return resolveStagedProvider(boot, {
-    id: profile.id,
-    kind: active.kind,
-    ...(profile.apiFormat ? { apiFormat: profile.apiFormat } : {}),
-    apiKey: active.apiKey,
-    baseURL: active.baseURL,
-    model: active.model,
-  }, wireReasoningEffort(profile.models, settings.activeModel, settings.reasoningEffort));
-}
-
-/**
- * 思考档位接线：当前模型声明了 reasoningParamMap 且全局档位是其键时，映射
- * 为接口参数值（如 {"max": "xhigh"}）；未声明或档位不在映射内时透传原档位
- * （"max"/自定义值由各协议的 request-options 分支自行归置）。
- */
-export function wireReasoningEffort(
-  models: readonly { id: string; reasoningParamMap?: Record<string, string> }[],
-  activeModel: string,
-  effort: string | undefined,
-): string | undefined {
-  if (!effort) return undefined;
-  const mapped = models.find((model) => model.id === activeModel)?.reasoningParamMap?.[effort];
-  return mapped ?? effort;
 }
 
 /** Resolve a host-only factory lazily at the loader entry boundary. */

@@ -1,9 +1,10 @@
 import type { Message, ProviderModel, TurnMetadata } from "@innocenceharness/harness-providers";
-import { generateObject, NoObjectGeneratedError, RetryError, type LanguageModel } from "ai";
+import { generateObject, NoObjectGeneratedError, RetryError } from "ai";
 import { JSONParseError, TypeValidationError, UnsupportedFunctionalityError } from "@ai-sdk/provider";
 import { z } from "zod";
-import { toSdkMessages } from "./message-mapping";
 import { toUsageMetadata } from "./metadata";
+import { modelProtocolOf } from "./request-options";
+import { prepareModelInput, supportsText } from "./step-input";
 
 export interface StructuredOutputRequest<T> {
   model: ProviderModel;
@@ -126,20 +127,24 @@ export function createStructuredOutputPort(): StructuredOutputPort {
   return {
     async generate<T>(input: StructuredOutputRequest<T>): Promise<StructuredOutputResult<T>> {
       if (input.signal?.aborted) throw new StructuredOutputError("aborted");
-      if (input.model.capabilities?.structuredOutput === false) {
+      if (input.model.capabilities?.structuredOutput === false || !supportsText(input.model)) {
         throw new StructuredOutputError("provider-unsupported");
       }
       const instruction = schemaInstruction(input.schema);
       const system = systemWithInstruction(input.system, instruction);
       try {
+        const options = await prepareModelInput({
+          model: input.model, system,
+          messages: messagesWithInstruction(input.messages, instruction),
+          signal: input.signal,
+        }, true);
+        input.signal?.throwIfAborted();
         const result = await generateObject({
-          model: input.model.value as LanguageModel,
-          ...(system !== undefined ? { system } : {}),
-          messages: await toSdkMessages(messagesWithInstruction(input.messages, instruction)),
-          abortSignal: input.signal,
+          ...options,
           schema: input.schema,
           experimental_repairText: repairJsonText,
         });
+        input.signal?.throwIfAborted();
         if (result.finishReason === "length") {
           throw new StructuredOutputError("partial-output");
         }
@@ -148,13 +153,15 @@ export function createStructuredOutputPort(): StructuredOutputPort {
           metadata: {
             providerId: input.model.providerId,
             modelId: input.model.modelId,
-            usage: toUsageMetadata(result.usage),
+            usage: toUsageMetadata(result.usage, modelProtocolOf(input.model)),
             finishReason: result.finishReason,
             ...(result.response.id ? { responseId: result.response.id } : {}),
           },
         };
       } catch (error) {
-        throw classifyStructuredOutputError(error, input.signal);
+        const classified = classifyStructuredOutputError(error, input.signal);
+        // 原因链也可能带请求体，敏感配置只保留枚举错误。
+        throw input.model.requestOptions?.customParameters === undefined ? classified : new StructuredOutputError(classified.code);
       }
     },
   };

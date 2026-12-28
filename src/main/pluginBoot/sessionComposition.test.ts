@@ -75,6 +75,7 @@ describe("buildProviderFromSettings", () => {
       apiKey: "secret",
       baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
       model: "gemini-2.5-pro",
+      capabilities: { inputImage: false },
       reasoningEffort: undefined,
     });
     if (!("model" in provider)) throw new Error("expected a staged model provider");
@@ -105,6 +106,7 @@ describe("buildProviderFromSettings", () => {
       apiKey: "secret",
       baseURL: "https://mirror.example.invalid/v1beta",
       model: "native-model",
+      capabilities: { inputImage: false },
       reasoningEffort: undefined,
     });
     if (!("model" in provider)) throw new Error("expected a staged model provider");

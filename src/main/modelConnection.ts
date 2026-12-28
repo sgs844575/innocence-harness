@@ -13,7 +13,7 @@ import {
   UnsupportedFunctionalityError,
 } from "@ai-sdk/provider";
 import { NoOutputGeneratedError } from "ai";
-import { streamOneHarnessStep, type HarnessStepEvent, type StreamOneHarnessStepRequest } from "@innocenceharness/harness-ai-runtime";
+import { ModelInputError, streamOneHarnessStep, type HarnessStepEvent, type StreamOneHarnessStepRequest } from "@innocenceharness/harness-ai-runtime";
 import type { ProviderModel } from "@innocenceharness/harness-providers";
 import type { ModelConnectionFailureCode, ModelConnectionResult } from "../shared/ipc";
 
@@ -92,7 +92,7 @@ export function classifyModelConnectionError(
   if (chain.some((shape) => JSONParseError.isInstance(shape) || TypeValidationError.isInstance(shape)
     || InvalidResponseDataError.isInstance(shape) || EmptyResponseBodyError.isInstance(shape)
     || NoOutputGeneratedError.isInstance(shape))) return "format";
-  if (chain.some((shape) => UnsupportedFunctionalityError.isInstance(shape))) return "unsupported";
+  if (chain.some((shape) => shape instanceof ModelInputError || UnsupportedFunctionalityError.isInstance(shape))) return "unsupported";
   if (chain.some((shape) => shape.code === "ERR_INVALID_URL" || shape.code === "ERR_INVALID_ARG_TYPE")) return "noUrl";
   if (chain.some((shape) => typeof shape.code === "string" && NETWORK_CODES.has(shape.code))) return "unreachable";
   if (chain.some((shape) => InvalidArgumentError.isInstance(shape) || InvalidPromptError.isInstance(shape) || LoadSettingError.isInstance(shape))) {
@@ -126,7 +126,9 @@ function sanitizeCarrier(model: ProviderModel): ProviderModel {
     providerId: model.providerId,
     modelId: model.modelId,
     value: model.value,
-    capabilities: { ...model.capabilities, streaming: true },
+    ...(model.apiFormat && { apiFormat: model.apiFormat }),
+    ...(model.requestOptions && { requestOptions: model.requestOptions }),
+    capabilities: { ...model.capabilities, tools: false, parallelTools: false },
   };
 }
 

@@ -45,6 +45,6 @@ export type HarnessEvent =
   | { type: "error"; message: string; fatal: boolean }
   | { type: "done"; turns: number; completion?: TurnCompletion }
   /** 每个模型步（含收尾步）之后的上下文容量快照；无 usage 的步不发。 */
-  | { type: "contextUsage"; snapshot: ContextUsageSnapshot };
+  | { type: "contextUsage"; snapshot: ContextUsageSnapshot; providerId?: string; contextWindow?: number };
 
 export type HarnessEventListener = (event: HarnessEvent) => void;

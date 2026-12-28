@@ -1,3 +1,6 @@
+/** 没有像素估值的内联图按一张约 1280×1200 的截图预留，不按传输编码长度推算。 */
+export const DEFAULT_IMAGE_TOKENS = 2048;
+
 /** 估算启发式：CJK 码点 ≈1 token/字，其余 ≈4 字符/token，向上取整。
  *  只决定占比形状；系统性偏差由 calibrate 按真实用量吸收。 */
 export function estimateTokens(text: string): number {

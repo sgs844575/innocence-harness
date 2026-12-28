@@ -1,16 +1,15 @@
-import type { ProviderModel } from "@innocenceharness/harness-providers";
+import {
+  pickModelRequestOptions, reasoningOptionIssue, type ModelRequestOptions, type ProviderModel,
+} from "@innocenceharness/harness-providers";
 import { createModelFactory, type ModelFactory } from "@innocenceharness/harness-ai-runtime";
 
-export interface OpenAIProviderConfig {
+export interface OpenAIProviderConfig extends ModelRequestOptions {
   apiKey?: string;
   apiFormat?: import("@innocenceharness/harness-providers").ApiFormat;
   /** Override for OpenAI-compatible endpoints (Ollama, vLLM, gateways...). */
   baseURL?: string;
   model: string;
-  maxTokens?: number;
-  temperature?: number;
-  /** 思考档位（"low"|"medium"|"high"…，"off"/undefined 不带参数）。 */
-  reasoningEffort?: string;
+  capabilities?: ProviderModel["capabilities"];
   /** Provider id for the registry; default "openai". */
   id?: string;
   /** Injectable only for model-factory tests. */
@@ -34,6 +33,11 @@ export function createOpenAIProvider(
     throw new Error("缺少 OpenAI API key（config.apiKey 或环境变量 OPENAI_API_KEY）");
   }
 
+  const requestOptions = pickModelRequestOptions(config);
+  const format = config.apiFormat === "responses" ? "responses" : "chat-completions";
+  if (requestOptions && config.capabilities?.reasoning !== false && reasoningOptionIssue(format, requestOptions)) {
+    throw new Error("The selected protocol does not support a reasoning token budget");
+  }
   return factory.create({
     providerId: config.id ?? "openai",
     protocol: config.apiFormat === "responses" ? "responses" : config.baseURL ? "openai-compatible" : "openai",
@@ -41,18 +45,9 @@ export function createOpenAIProvider(
     credential: apiKey,
     ...(config.baseURL ? { baseURL: config.baseURL } : {}),
     ...(config.fetchImpl ? { fetchImpl: config.fetchImpl } : {}),
-    ...(hasRequestOptions(config) ? {
-      requestOptions: {
-        ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
-        ...(config.maxTokens !== undefined ? { maxTokens: config.maxTokens } : {}),
-        ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
-      },
-    } : {}),
+    ...(config.capabilities ? { capabilities: config.capabilities } : {}),
+    ...(requestOptions ? { requestOptions } : {}),
   });
-}
-
-function hasRequestOptions(config: OpenAIProviderConfig): boolean {
-  return config.temperature !== undefined || config.maxTokens !== undefined || Boolean(config.reasoningEffort);
 }
 
 /** Dynamic staging entry: a host resolves this factory from approved plugin roots. */

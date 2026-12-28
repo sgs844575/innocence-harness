@@ -1,22 +1,16 @@
 import type { SharedV3ProviderOptions } from "@ai-sdk/provider";
-import type { ModelRequestOptions, ProviderModel } from "@innocenceharness/harness-providers";
+import { reasoningOptionIssue, type ModelRequestOptions, type ProviderModel } from "@innocenceharness/harness-providers";
 import type { ProviderProtocol } from "./model-factory";
 
-const protocolByModel = new WeakMap<object, ProviderProtocol>();
-
-export function registerModelProtocol(value: unknown, protocol: ProviderProtocol): void {
-  if (value && typeof value === "object") protocolByModel.set(value, protocol);
-}
-
-/**
- * Reads the provider protocol for an opaque model value: the protocol
- * registered by the runtime model factory, falling back to the model's
- * provider identifier. Returns undefined for values that never passed
- * through the factory and expose no recognizable provider.
- */
-export function modelProtocolOf(value: unknown): ProviderProtocol | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  return protocolByModel.get(value) ?? protocolFor(value);
+/** 老载体可借助接口库自带的标识。新载体由工厂声明格式，跨加载器保持一致。 */
+export function modelProtocolOf(model: ProviderModel): ProviderProtocol | undefined {
+  switch (model.apiFormat) {
+    case "messages": return "anthropic";
+    case "native-generative": return "google";
+    case "responses": return "responses";
+    case "chat-completions": return "openai";
+    default: return protocolFor(model.value);
+  }
 }
 
 export function toSdkRequestOptions(model: ProviderModel): {
@@ -24,16 +18,36 @@ export function toSdkRequestOptions(model: ProviderModel): {
   maxOutputTokens?: number;
   providerOptions?: SharedV3ProviderOptions;
 } {
-  const options = model.requestOptions;
-  if (!options) return {};
+  if (!model.requestOptions && model.capabilities?.tools !== false) return {};
+  let options = model.capabilities?.reasoning === false
+    ? { ...model.requestOptions, reasoningEffort: undefined, reasoningTokenBudget: undefined }
+    : model.requestOptions ?? {};
 
-  const protocol = modelProtocolOf(model.value);
+  const protocol = modelProtocolOf(model);
+  let maxOutputTokens = options.maxTokens;
+  if (protocol === "anthropic" || protocol === "google") {
+    const minimum = options.minimumReasoningTokens;
+    const budget = thinkingBudget(options);
+    if (protocol === "anthropic" && minimum !== undefined && budget !== undefined && maxOutputTokens !== undefined) {
+      // 仅档位换算的预算可以随剩余窗口收紧；不修改后续请求的模型设置。
+      options = { ...options, reasoningTokenBudget: Math.min(budget, Math.max(minimum, maxOutputTokens - minimum)) };
+    }
+    const issue = reasoningOptionIssue(protocol === "anthropic" ? "messages" : "native-generative", options);
+    if (issue === "effortUnsupported") throw new Error("Unsupported reasoning effort for the selected protocol");
+    if (issue) throw new Error("Invalid reasoning budget for the output limit");
+    // 消息协议会在序列化时把思考预算加回上限，原生协议则以总量为准。
+    if (protocol === "anthropic" && maxOutputTokens !== undefined) maxOutputTokens -= thinkingBudget(options) ?? 0;
+  }
   // providerOptions 键必须等于工厂创建模型时用的 name（即 providerId），
   // 自定义命名的档案用字面协议名作键会被 SDK 静默丢弃。
-  const providerOptions = protocol ? toProviderOptions(protocol, options, model.providerId) : undefined;
+  let providerOptions = protocol ? toProviderOptions(protocol, options, model.providerId) : undefined;
+  if (protocol === "anthropic" && model.capabilities?.tools === false) {
+    // 不允许接口为未知模型自动合成提取结构化结果的函数。
+    providerOptions = { anthropic: { ...providerOptions?.anthropic, structuredOutputMode: "outputFormat" } };
+  }
   return {
     ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
-    ...(options.maxTokens !== undefined ? { maxOutputTokens: options.maxTokens } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     ...(providerOptions ? { providerOptions } : {}),
   };
 }
@@ -68,15 +82,25 @@ function toProviderOptions(
   }
 }
 
+export function compatibleEffort(options: ModelRequestOptions): string | undefined {
+  if (!options.reasoningEffort || options.reasoningEffort === "off") return undefined;
+  return options.reasoningEffort === "max" && !options.reasoningEffortMapped ? "xhigh" : options.reasoningEffort;
+}
+
 function optionsForCompatibleProtocol(options: ModelRequestOptions, providerId: string): SharedV3ProviderOptions | undefined {
-  const reasoningEffort = options.reasoningEffort === "max" ? "xhigh" : options.reasoningEffort;
-  return reasoningEffort && reasoningEffort !== "off"
+  const reasoningEffort = compatibleEffort(options);
+  return reasoningEffort
     ? { [providerId]: { reasoningEffort } }
     : undefined;
 }
 
+function thinkingBudget(options: ModelRequestOptions): number | undefined {
+  return options.reasoningEffort === "off" || options.reasoningEffort === "none" ? undefined : options.reasoningTokenBudget;
+}
+
 function optionsForMessagesProtocol(options: ModelRequestOptions): SharedV3ProviderOptions | undefined {
-  if (options.reasoningEffort === "off") return undefined;
+  const effort = options.reasoningEffort;
+  if (effort === "off" || effort === "none") return undefined;
   if (options.reasoningTokenBudget !== undefined) {
     return {
       anthropic: {
@@ -84,29 +108,16 @@ function optionsForMessagesProtocol(options: ModelRequestOptions): SharedV3Provi
       },
     };
   }
-  return options.reasoningEffort ? { anthropic: { effort: options.reasoningEffort } } : undefined;
+  if (effort === "auto") return { anthropic: { thinking: { type: "adaptive" } } };
+  return effort ? { anthropic: { effort } } : undefined;
 }
 
 function optionsForNativeProtocol(options: ModelRequestOptions): SharedV3ProviderOptions | undefined {
-  if (options.reasoningEffort === "off") return undefined;
-  const thinkingConfig = {
-    ...(options.reasoningTokenBudget !== undefined
-      ? { thinkingBudget: options.reasoningTokenBudget }
-      : {}),
-    ...(toThinkingLevel(options.reasoningEffort) ? { thinkingLevel: toThinkingLevel(options.reasoningEffort) } : {}),
-  };
-  return Object.keys(thinkingConfig).length > 0 ? { google: { thinkingConfig } } : undefined;
-}
-
-function toThinkingLevel(effort: string | undefined): "low" | "medium" | "high" | undefined {
-  switch (effort) {
-    case "low":
-    case "medium":
-    case "high":
-      return effort;
-    case "max":
-      return "high";
-    default:
-      return undefined;
+  const effort = options.reasoningEffort;
+  if (effort === "off" || effort === "none") return undefined;
+  if (options.reasoningTokenBudget !== undefined) {
+    return { google: { thinkingConfig: { thinkingBudget: options.reasoningTokenBudget } } };
   }
+  const level = !options.reasoningEffortMapped && (effort === "max" || effort === "xhigh") ? "high" : effort;
+  return level && level !== "auto" ? { google: { thinkingConfig: { thinkingLevel: level } } } : undefined;
 }

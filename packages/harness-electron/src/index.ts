@@ -53,6 +53,9 @@ export {
 export { modelFromPreset, resolvePresetMeta, presetEffortFixed, type ModelInfo, type ModelSource, type PresetModelMeta } from "./modelPresets";
 export { normalizeModel } from "./modelSettings";
 export {
+  modelRequestSettings, unsupportedModelRequest, wireReasoningEffort, type ModelInvocationOptions,
+} from "./modelRequestSettings";
+export {
   MODEL_CAPABILITY_FLAGS, mergeModelCapabilities, normalizeModelConfiguration, normalizeReasoningEfforts,
   normalizeReasoningParamMap, syncModelCapabilities, validateModelConfiguration,
   type ModelConfiguration, type ModelConfigurationIssue,
