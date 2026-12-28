@@ -46,23 +46,33 @@ export function renderRoutes(routes: readonly TaskRouteSummaryDto[]): TaskCliOut
   );
 }
 
+function fileLabel({ beforeHash, afterHash, reason }: NonNullable<Hunk["fileChange"]>): string {
+  const operation = beforeHash === null ? "added" : afterHash === null ? "deleted" : "modified";
+  return `whole-file ${operation}, ${reason}`;
+}
+
 export function renderChanges(changes: readonly TaskFilePatch[]): TaskCliOutputLine[] {
-  return changes.map((change) =>
-    line(
-      "change",
-      `${change.path}: ${shortHash(change.before.hash)} -> ${shortHash(change.after.hash)}${
-        change.binary ? " (binary)" : ` (${change.hunks.length} hunks)`
-      }`,
-    ),
-  );
+  return changes.map(({ path, before, after, binary, hunks }) => {
+    const file = hunks[0]?.fileChange;
+    const summary = file ? fileLabel(file) : binary ? "binary" : `${hunks.length} hunks`;
+    return line("change", `${path}: ${shortHash(before.hash)} -> ${shortHash(after.hash)} (${summary})`);
+  });
 }
 
 export function renderHunks(hunks: readonly Hunk[]): TaskCliOutputLine[] {
-  return hunks.flatMap((hunk) => [
-    line("hunk", `${hunk.path}  [${hunk.status}]  ref ${hunk.ref.slice(0, 12)}`),
-    ...hunk.before.split("\n").filter((part) => part !== "").map((part) => line("hunk", `  - ${part}`)),
-    ...hunk.after.split("\n").filter((part) => part !== "").map((part) => line("hunk", `  + ${part}`)),
-  ]);
+  return hunks.flatMap((hunk) => {
+    const header = `${hunk.path}  [${hunk.status}]`;
+    const file = hunk.fileChange;
+    if (file) {
+      const hashes = `${file.beforeHash ?? "-"} -> ${file.afterHash ?? "-"}`;
+      return [line("hunk", `${header}  (${fileLabel(file)})  ${hashes}  ref ${hunk.ref}`)];
+    }
+    return [
+      line("hunk", `${header}  ref ${hunk.ref.slice(0, 12)}`),
+      ...hunk.before.split("\n").filter((part) => part !== "").map((part) => line("hunk", `  - ${part}`)),
+      ...hunk.after.split("\n").filter((part) => part !== "").map((part) => line("hunk", `  + ${part}`)),
+    ];
+  });
 }
 
 export function renderConflicts(conflicts: readonly TaskApplyConflict[]): TaskCliOutputLine[] {

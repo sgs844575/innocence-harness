@@ -37,6 +37,7 @@ export interface FilePatch {
   after: FileSnapshotRef;
   /** True when either side's content sniffed as binary. */
   binary: boolean;
+  textLimitExceeded?: boolean;
   /**
    * Line hunks for in-budget text changes; empty (file-level patch) for
    * binary content, over-cap files, and deletions whose before-content is
@@ -95,6 +96,7 @@ export async function diffSnapshots(
     }
     const binary = beforeRef.binary || afterRef.binary;
     let hunks: Hunk[] = [];
+    let textLimitExceeded = false;
     if (!binary) {
       const beforeBytes = await readWorkspaceBytes(before.root, relativePath);
       const afterBytes = await readWorkspaceBytes(after.root, relativePath);
@@ -102,7 +104,8 @@ export async function diffSnapshots(
       const afterSize = afterBytes?.length ?? 0;
       // A deleted file's before content is gone from disk; over-cap text is
       // deliberately degraded — both stay file-level patches.
-      if (beforeSize <= maxTextBytes && afterSize <= maxTextBytes && (beforeBytes !== null || afterBytes !== null)) {
+      textLimitExceeded = beforeSize > maxTextBytes || afterSize > maxTextBytes;
+      if (!textLimitExceeded && (beforeBytes !== null || afterBytes !== null)) {
         hunks = buildTextHunks(
           relativePath,
           beforeBytes === null ? "" : decoder.decode(beforeBytes),
@@ -110,7 +113,10 @@ export async function diffSnapshots(
         );
       }
     }
-    patches.push({ path: relativePath, before: beforeRef, after: afterRef, binary, hunks });
+    patches.push({
+      path: relativePath, before: beforeRef, after: afterRef, binary, hunks,
+      ...(textLimitExceeded && { textLimitExceeded }),
+    });
   }
   return patches;
 }
@@ -181,6 +187,7 @@ export async function diffCheckpointToWorkspace(
     }
     const binary = beforeRef.binary || afterRef.binary;
     let hunks: Hunk[] = [];
+    let textLimitExceeded = false;
     if (!binary) {
       let beforeBytes: Uint8Array | null = null;
       if (beforeRef.hash !== null) {
@@ -193,7 +200,8 @@ export async function diffCheckpointToWorkspace(
       }
       const beforeSize = beforeBytes?.length ?? 0;
       const afterSize = afterBytes?.length ?? 0;
-      if (beforeSize <= maxTextBytes && afterSize <= maxTextBytes && (beforeBytes !== null || afterBytes !== null)) {
+      textLimitExceeded = beforeSize > maxTextBytes || afterSize > maxTextBytes;
+      if (!textLimitExceeded && (beforeBytes !== null || afterBytes !== null)) {
         let beforeText: string;
         let afterText: string;
         let encoding: "latin1" | undefined;
@@ -211,7 +219,10 @@ export async function diffCheckpointToWorkspace(
         });
       }
     }
-    patches.push({ path: relativePath, before: beforeRef, after: afterRef, binary, hunks });
+    patches.push({
+      path: relativePath, before: beforeRef, after: afterRef, binary, hunks,
+      ...(textLimitExceeded && { textLimitExceeded }),
+    });
   }
   return patches;
 }

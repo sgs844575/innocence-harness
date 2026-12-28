@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import url from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { foldAttributionDecisions, hasUnresolvedAttribution } from "@innocenceharness/plugin-task";
 import { openTaskRepository, sha256Bytes } from "@innocenceharness/task-workspace";
 import type { Checkpoint, TaskEvent } from "@innocenceharness/task-core";
@@ -172,6 +172,38 @@ describe("task CLI adapter (no Electron host)", { timeout: 20_000 }, () => {
     expect(await inspectPackageImports("packages/task-cli")).not.toEqual(expect.arrayContaining(["electron", "react"]));
   });
 
+  it("单次扫描渲染整文件决策，完整引用可直接审查，下一次渲染显示已接受", async () => {
+    const workspaceRoot = await tempDir("ic-cli-files-");
+    const storageDir = await tempDir("ic-cli-files-store-");
+    const taskRuntime = await createTaskCliRuntime({
+      storageDir,
+      agentWriter: async (task) => {
+        await fs.writeFile(path.join(task.workspaceRoot, "asset.bin"), "\0private-data", "utf8");
+        await fs.writeFile(path.join(task.workspaceRoot, "notes.txt"), "readable line\n", "utf8");
+      },
+    });
+    const output = collectStructuredOutput();
+    const cli = createTaskCliAdapter({ taskRuntime, output });
+    const { taskId, activeRouteId: routeId } = await cli.start({ workspaceRoot, mode: "baseline" });
+    const getChanges = vi.spyOn(taskRuntime.service, "getChanges");
+    const listHunks = vi.spyOn(taskRuntime.service, "listHunks");
+    const rendered = await cli.renderReview(taskId, routeId);
+    expect(getChanges).toHaveBeenCalledExactlyOnceWith(taskId, routeId);
+    expect(listHunks).not.toHaveBeenCalled();
+    expect(output.lines).toEqual(rendered);
+    expect(rendered.some((line) => line.text.includes("readable line"))).toBe(true);
+    expect(JSON.stringify(rendered)).not.toContain("private-data");
+    const fileLine = rendered.find((line) => line.kind === "hunk" && line.text.startsWith("asset.bin"));
+    expect(fileLine?.text).toContain("[pending]");
+    const hunkRef = fileLine?.text.match(/\bref ([0-9a-f]{64})\b/)?.[1];
+    expect(hunkRef).toBeDefined();
+    await cli.review({ taskId, routeId, hunkRef: hunkRef!, status: "accepted" });
+    const reviewed = await cli.renderReview(taskId, routeId);
+    expect(reviewed.find((line) => line.text.includes(hunkRef!))?.text).toContain("[accepted]");
+    expect(getChanges).toHaveBeenCalledTimes(2);
+    expect(listHunks).not.toHaveBeenCalled();
+  });
+
   // -----------------------------------------------------------------------
   // Closed-loop coverage (brief step 4)
   // -----------------------------------------------------------------------
@@ -318,6 +350,126 @@ describe("task CLI adapter (no Electron host)", { timeout: 20_000 }, () => {
       }),
     ).rejects.toMatchObject({ code: "session-scope" });
     void stateBefore;
+  });
+
+  it.each(["baseline", "isolated", "fork"] as const)("还原拒绝被换成目录链接的祖先 %s", async (scenario) => {
+    const repo = await createGitFixture({ "src/app/main.txt": "base" });
+    const storageDir = await tempDir("ic-cli-parent-");
+    const runtime = await createTaskCliRuntime({ storageDir });
+    const cli = createTaskCliAdapter({ taskRuntime: runtime, output: collectStructuredOutput() });
+    const task = await cli.start({
+      workspaceRoot: path.join(repo, "src/app"), mode: scenario === "isolated" ? "isolated" : "baseline",
+    });
+    const { taskId, sessionId } = task;
+    let routeId = task.activeRouteId;
+    let root = task.workspaceRoot;
+    let parent = path.dirname(root);
+    if (scenario === "fork") {
+      await seedAssistantTurn({ storageDir, taskId, files: { "main.txt": "base" }, prompt: "retry" });
+      const { route } = await cli.retryAssistant({
+        sessionId, taskId, sourceRouteId: routeId, sourceTurnId: "turn_a1", routeName: "fork",
+      });
+      routeId = route.routeId;
+      root = route.workspaceRoot!;
+      parent = path.join(storageDir, "worktrees", ".routes");
+    }
+    const item = path.join(root, "record.bin");
+    const outside = await tempDir("ic-cli-unrelated-");
+    const alternate = path.join(outside, path.relative(parent, item));
+    expect(path.relative(outside, alternate).startsWith("..")).toBe(false);
+    await fs.mkdir(path.dirname(alternate), { recursive: true });
+    await fs.writeFile(alternate, "\0added");
+    await fs.writeFile(item, "\0added");
+    const [hunk] = await cli.listHunks(taskId, routeId);
+    expect(hunk?.path).toBe("record.bin");
+    const expectedVersion = (await cli.getTask(taskId)).version!;
+    await fs.rename(parent, parent + "-original");
+    await fs.symlink(outside, parent, "junction");
+    try {
+      await expect(cli.restore({ taskId, routeId, hunkRef: hunk!.ref, expectedVersion }))
+        .rejects.toMatchObject({ code: "invalid-request" });
+      expect(await fileText(alternate)).toBe("\0added");
+    } finally {
+      await fs.unlink(parent);
+      await fs.rename(parent + "-original", parent);
+    }
+    await cli.restore({ taskId, routeId, hunkRef: hunk!.ref, expectedVersion });
+    expect(await fileText(item)).toBeNull();
+    await cli.delete(taskId);
+  }, 60_000);
+
+  it("普通任务的分叉在独立目录，接受后预检并真正写回原项目", async () => {
+    const repo = await createGitFixture({ "record.bin": "\0outside", "project/main.txt": "base" });
+    const project = path.join(repo, "project");
+    const storageDir = await tempDir("ic-cli-fork-project-");
+    const runtime = await createTaskCliRuntime({ storageDir });
+    const cli = createTaskCliAdapter({ taskRuntime: runtime, output: collectStructuredOutput() });
+    const task = await cli.start({ workspaceRoot: project, mode: "baseline" });
+    const { sessionId, taskId } = task;
+    await seedAssistantTurn({ storageDir, taskId, files: { "main.txt": "base" }, prompt: "retry" });
+    const { route } = await cli.retryAssistant({
+      sessionId, taskId, sourceRouteId: task.activeRouteId, sourceTurnId: "turn_a1", routeName: "retry",
+    });
+    const routeId = route.routeId;
+    await fs.writeFile(path.join(route.workspaceRoot!, "record.bin"), "\0inside", "utf8");
+    const [item] = await cli.listHunks(taskId, routeId);
+    expect(item?.path).toBe("record.bin");
+    await cli.review({ taskId, routeId, hunkRef: item!.ref, status: "accepted" });
+    const target = path.join(project, "record.bin");
+    expect(await cli.applyAccepted(taskId, routeId, { dryRun: true })).toEqual({ applied: [], conflicts: [] });
+    expect(await fileText(target)).toBeNull();
+    await fs.writeFile(target, "\0external", "utf8");
+    const conflict = await cli.applyAccepted(taskId, routeId);
+    expect(conflict).toMatchObject({ applied: [], conflicts: [{ path: "record.bin" }] });
+    expect(await fileText(target)).toBe("\0external");
+    await fs.unlink(target);
+    expect(await cli.applyAccepted(taskId, routeId)).toEqual({ applied: ["record.bin"], conflicts: [] });
+    expect(await fileText(target)).toBe("\0inside");
+    expect(await fileText(path.join(repo, "record.bin"))).toBe("\0outside");
+    await cli.delete(taskId);
+  }, 60_000);
+
+  it("子项目的隔离任务与分叉只在项目内审查、重放、写回，重启后可释放登记根", async () => {
+    const repo = await createGitFixture({
+      "asset.bin": "\0root", "src/project/asset.bin": "\0project", "src/project/main.txt": "base", "other.txt": "other",
+    });
+    const project = path.join(repo, "src/project");
+    await fs.writeFile(path.join(project, "local.txt"), "draft", "utf8");
+    await fs.writeFile(path.join(repo, "external.txt"), "external", "utf8");
+    const storageDir = await tempDir("ic-cli-project-");
+    const runtime = await createTaskCliRuntime({ storageDir });
+    const cli = createTaskCliAdapter({ taskRuntime: runtime, output: collectStructuredOutput() });
+    const task = await cli.start({ workspaceRoot: project, mode: "isolated" });
+    const { taskId, sessionId, activeRouteId: routeId } = task;
+    const registeredRoot = path.join(storageDir, "worktrees", taskId);
+    expect(task.workspaceRoot).toBe(path.join(registeredRoot, "src/project"));
+    const checkpoint = await cli.getCheckpoint(taskId, task.baselineCheckpointId);
+    expect(checkpoint?.files.map((file) => file.path).sort()).toEqual(["asset.bin", "local.txt", "main.txt"]);
+    expect(await fileText(path.join(registeredRoot, "external.txt"))).toBeNull();
+    await fs.writeFile(path.join(task.workspaceRoot, "asset.bin"), "\0updated", "utf8");
+    await fs.writeFile(path.join(registeredRoot, "outside.txt"), "out of scope", "utf8");
+    const changes = await cli.listHunks(taskId, routeId);
+    expect(changes.map((change) => change.path)).toEqual(["asset.bin"]);
+    await cli.review({ taskId, routeId, hunkRef: changes[0]!.ref, status: "accepted" });
+    expect(await cli.applyAccepted(taskId, routeId)).toEqual({ applied: ["asset.bin"], conflicts: [] });
+    expect(await fileText(path.join(project, "asset.bin"))).toBe("\0updated");
+    expect(await fileText(path.join(repo, "asset.bin"))).toBe("\0root");
+    expect(await fileText(path.join(repo, "outside.txt"))).toBeNull();
+
+    await seedAssistantTurn({ storageDir, taskId, files: { "main.txt": "checkpoint" }, prompt: "retry" });
+    const { route } = await cli.retryAssistant({
+      sessionId, taskId, sourceRouteId: routeId, sourceTurnId: "turn_a1", routeName: "retry",
+    });
+    expect(await fileText(path.join(route.workspaceRoot!, "main.txt"))).toBe("checkpoint");
+    const forkRoot = path.resolve(route.workspaceRoot!, "../..");
+    expect(path.relative(registeredRoot, forkRoot).startsWith("..")).toBe(true);
+    expect(await fileText(path.join(forkRoot, "main.txt"))).toBeNull();
+    const resumed = await createTaskCliRuntime({ storageDir });
+    await resumed.service.recover(taskId);
+    expect(await fileText(path.join(route.workspaceRoot!, "main.txt"))).toBe("checkpoint");
+    expect(await fileText(path.join(forkRoot, "asset.bin"))).toBe("\0root");
+    await resumed.service.delete(taskId);
+    expect((await gitExec(repo, ["worktree", "list", "--porcelain"])).match(/^worktree /gm)).toHaveLength(1);
   });
 
   it("a fresh service over the same storage reports recovery warnings, recovers the worktree and applies", async () => {

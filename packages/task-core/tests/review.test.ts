@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { fingerprintHunk, migrateReviewStatuses, type Hunk } from "../src/index";
+import { createHash } from "node:crypto";
+import { fingerprintHunk, migrateReviewStatuses, reviewItems, type Hunk } from "../src/index";
 
 const hunk = (overrides: Partial<Hunk> = {}): Hunk => ({
   ref: "h1",
@@ -12,6 +13,30 @@ const hunk = (overrides: Partial<Hunk> = {}): Hunk => ({
 });
 
 describe("fingerprintHunk", () => {
+  it("整文件标识绑定路径、前后内容以及存在状态，不按相同的空预览迁移", () => {
+    const first = "a".repeat(64);
+    const last = "b".repeat(64);
+    const file = (beforeHash: string | null, afterHash: string | null, path = "binary"): Hunk =>
+      hunk({ path, before: "", after: "", context: [], fileChange: { reason: "binary", beforeHash, afterHash } });
+    const current = file(first, last);
+    const list = [current, file(null, last), file(first, null), file(first, last, "copy"), file(last, first)];
+    expect(new Set(list.map(fingerprintHunk)).size).toBe(list.length);
+    expect(migrateReviewStatuses([{ ...current, status: "accepted" }], list).map((item) => item.status))
+      .toEqual(["accepted", "pending", "pending", "pending", "pending"]);
+  });
+
+  it.each([true, false])("空文件的整文件决策沿用精确空区块指纹，新增 %s", (created) => {
+    const path = "empty";
+    const empty = createHash("sha256").digest("hex");
+    const ref = (exists: boolean) => ({ path, exists, mode: null, binary: false, hash: exists ? empty : null });
+    const before = ref(!created);
+    const after = ref(created);
+    const prior = { path, before: "", after: "", context: [],
+      location: { baseHash: before.hash, beforeOffset: 0, afterOffset: 0, afterExists: created } };
+    const [item] = reviewItems({ path, before, after, binary: false, hunks: [] });
+    expect(item!.fileChange?.reason).toBe("empty");
+    expect(item!.ref).toBe(fingerprintHunk(prior));
+  });
   it("is stable across calls and fresh objects with the same input", () => {
     const first = fingerprintHunk({ path: "src/a.ts", before: "x\n", after: "y\n", context: ["ctx"] });
     const second = fingerprintHunk({ context: ["ctx"], after: "y\n", before: "x\n", path: "src/a.ts" });

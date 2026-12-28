@@ -80,6 +80,12 @@ export interface Hunk {
   path: string;
   before: string;
   after: string;
+  /** 文件级决策只传内容标识，null 表示该侧文件不存在。 */
+  fileChange?: {
+    reason: "binary" | "large" | "empty" | "no-text";
+    beforeHash: string | null;
+    afterHash: string | null;
+  };
   /** 检查点差异的字节位置。仅用于本次重扫，不能直接信任客户端传入的位置。 */
   location?: {
     baseHash: string | null;

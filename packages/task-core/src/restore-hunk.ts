@@ -18,9 +18,8 @@ export async function prepareRestore(
   const { patch, hunk } = matches[0]!;
   const { path, before, after } = patch;
   const conflict = () => new TaskCommandError("apply-conflict", `restore conflict at ${path}`);
-  const location = hunk.location;
-  if (matches.length !== 1 || !location || path !== hunk.path || patch.binary ||
-      location.baseHash !== before.hash || location.afterExists !== after.exists ||
+  if (matches.length !== 1 || path !== hunk.path || path !== before.path || path !== after.path ||
+      before.exists !== (before.hash !== null) || after.exists !== (after.hash !== null) ||
       fingerprintHunk(hunk) !== hunk.ref) throw conflict();
   const attribution = deps.attribution.decisions(events).find((item) => item.path === path);
   if (attribution && attribution.status !== "pending-review") throw conflict();
@@ -28,6 +27,18 @@ export async function prepareRestore(
   const current = await deps.workspace.read(root, path);
   const expectedHash = current === null ? null : createHash("sha256").update(current).digest("hex");
   if (expectedHash !== after.hash) throw conflict();
+  if (hunk.fileChange) {
+    // 只认租约内重扫的唯一整文件决策。恢复删除和修改前先核验检查点对象。
+    if (patch.hunks.length !== 1 || hunk.location || hunk.fileChange.beforeHash !== before.hash ||
+        hunk.fileChange.afterHash !== after.hash || before.hash === after.hash) throw conflict();
+    if (before.hash !== null) {
+      const original = await deps.store.getObject(request.taskId, before.hash).catch(() => null);
+      if (!original || createHash("sha256").update(original).digest("hex") !== before.hash) throw conflict();
+    }
+    return { path, expectedHash, restoreHash: before.hash };
+  }
+  const location = hunk.location;
+  if (!location || patch.binary || location.baseHash !== before.hash || location.afterExists !== after.exists) throw conflict();
   const bytes = current ?? new Uint8Array();
   const start = location.afterOffset;
   const removed = Buffer.from(hunk.after, location.encoding);

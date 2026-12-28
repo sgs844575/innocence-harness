@@ -15,15 +15,19 @@ import path from "node:path";
 import { foldAttributionDecisions } from "@innocenceharness/plugin-task";
 import { openSecureStorage } from "@innocenceharness/secure-storage-node";
 import {
+  checkedWorktreePath,
   createGitAdapter,
   GitWorkspaceError,
+  resolveProjectRoot,
   type GitAdapter,
   type GitBaseline,
   type WorktreeLease,
 } from "@innocenceharness/task-git";
 import {
   createTaskCommandService,
+  recordedWorktreePath,
   reduceTask,
+  taskWorktreePath,
   toTaskHead,
   type Checkpoint,
   type Route,
@@ -107,6 +111,10 @@ export async function createTaskCliRuntime(options: TaskCliRuntimeOptions): Prom
     return raw === null ? null : (JSON.parse(raw) as GitBaseline);
   }
 
+  function leasePath(taskId: string, route: Route, baseline: GitBaseline): Promise<string> {
+    return checkedWorktreePath(worktreeDir, recordedWorktreePath(worktreeDir, taskId, route, baseline.projectPath));
+  }
+
   const deps: TaskCommandDeps = {
     store: {
       listEvents: async (taskId) => (await repoOf(taskId)).list(),
@@ -156,11 +164,14 @@ export async function createTaskCliRuntime(options: TaskCliRuntimeOptions): Prom
       },
       captureBaseline: (root) => gitAdapter.captureBaseline(root),
       createWorktree: async (input) => {
+        await checkedWorktreePath(worktreeDir, input.path);
         const lease = await gitAdapter.createWorktree(input);
         return { path: lease.path, lease };
       },
-      overlayBaseline: (lease, baseline) =>
-        gitAdapter.overlayBaseline(lease as WorktreeLease, baseline as GitBaseline),
+      overlayBaseline: async (lease, baseline) => {
+        await gitAdapter.overlayBaseline(lease as WorktreeLease, baseline as GitBaseline);
+        return resolveProjectRoot((lease as WorktreeLease).path, (baseline as GitBaseline).projectPath);
+      },
       recoverWorktree: async (input) => {
         const lease = await gitAdapter.recoverWorktree({
           root: input.root,
@@ -199,13 +210,15 @@ export async function createTaskCliRuntime(options: TaskCliRuntimeOptions): Prom
         let restoreHead: (() => Promise<void>) | undefined;
         try {
           const routeId = clock.newId("route");
-          const routePath = path.join(worktreeDir, input.taskId, routeId);
+          if (source.parentRouteId !== null || input.state.mode === "isolated") {
+            await leasePath(input.taskId, source, baseline);
+          }
+          const routePath = taskWorktreePath(worktreeDir, input.taskId, routeId);
           worktree = await deps.git.createWorktree({
             root: baseline.root,
             path: routePath,
             baseCommit: source.baseCommit,
           });
-          await deps.git.overlayBaseline(worktree.lease, baseline);
           const recovered = await deps.git.recoverWorktree({
             root: baseline.root,
             path: routePath,
@@ -214,24 +227,11 @@ export async function createTaskCliRuntime(options: TaskCliRuntimeOptions): Prom
             checkpointFiles: checkpoint.files.map((file) => ({ path: file.path, hash: file.hash })),
             readContent: (hash) => repository.objects.get(hash),
           });
+          const workspaceRoot = await resolveProjectRoot(recovered.path, baseline.projectPath);
           // Every target path/hash verified BEFORE the route becomes durable.
           for (const file of checkpoint.files) {
-            const target = path.join(recovered.path, ...file.path.split("/"));
-            if (file.hash === null) {
-              await fs.access(target).then(
-                () => {
-                  throw new Error(`fork validation expected absent path: ${file.path}`);
-                },
-                (error: NodeJS.ErrnoException) => {
-                  if (error.code !== "ENOENT") throw error;
-                },
-              );
-            } else {
-              const bytes = new Uint8Array(await fs.readFile(target));
-              const stored = await repository.objects.get(file.hash);
-              if (!Buffer.from(bytes).equals(Buffer.from(stored))) {
-                throw new Error(`fork validation hash mismatch: ${file.path}`);
-              }
+            if (await diskHash(workspaceRoot, file.path) !== file.hash) {
+              throw new Error(`fork validation hash mismatch: ${file.path}`);
             }
           }
           const route: Route = {
@@ -239,7 +239,7 @@ export async function createTaskCliRuntime(options: TaskCliRuntimeOptions): Prom
             parentRouteId: input.resolved.parentRouteId,
             forkTurnId: input.resolved.sourceTurnId,
             checkpointId: input.resolved.checkpointId,
-            workspaceRoot: recovered.path,
+            workspaceRoot,
             readonly: false,
             baseCommit: source.baseCommit,
           };
@@ -289,7 +289,7 @@ export async function createTaskCliRuntime(options: TaskCliRuntimeOptions): Prom
           if (route.baseCommit && (route.parentRouteId !== null || state.mode === "isolated")) {
             await gitAdapter.recoverWorktree({
               root: baseline.root,
-              path: route.workspaceRoot,
+              path: await leasePath(taskId, route, baseline),
               baseCommit: route.baseCommit,
               baseline,
               checkpointFiles: checkpoint.files.map((file) => ({ path: file.path, hash: file.hash })),
@@ -308,22 +308,16 @@ export async function createTaskCliRuntime(options: TaskCliRuntimeOptions): Prom
         const state = reduceTask(events);
         const baseline = await baselineOf(taskId);
         if (baseline !== null) {
-          for (const route of state.routes.values()) {
-            if (!route.baseCommit || route.parentRouteId === null) continue;
+          // 旧版子工作树可能在主工作树内，须先移除子登记。
+          for (const route of [...state.routes.values()].reverse()) {
+            const main = route.parentRouteId === null;
+            const baseCommit = route.baseCommit ?? (main ? baseline.headCommit : null);
+            if (!baseCommit || (main && state.mode !== "isolated")) continue;
             await gitAdapter.destroyWorktree({
               leaseId: `delete:${taskId}:${route.routeId}`,
               repoRoot: baseline.root,
-              path: route.workspaceRoot,
-              baseCommit: route.baseCommit,
-            }).catch((error) => log("warn", "task worktree destroy failed", String(error)));
-          }
-          if (state.mode === "isolated" && typeof baseline.headCommit === "string") {
-            const mainRoute = [...state.routes.values()].find((route) => route.parentRouteId === null);
-            await gitAdapter.destroyWorktree({
-              leaseId: `delete:${taskId}:main`,
-              repoRoot: baseline.root,
-              path: mainRoute?.workspaceRoot ?? path.join(worktreeDir, taskId),
-              baseCommit: baseline.headCommit,
+              path: await leasePath(taskId, route, baseline),
+              baseCommit,
             }).catch((error) => log("warn", "task worktree destroy failed", String(error)));
           }
         }

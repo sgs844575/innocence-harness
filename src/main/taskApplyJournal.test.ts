@@ -69,6 +69,29 @@ async function readText(root: string, relativePath: string): Promise<string | nu
 }
 
 describe("journaled apply (I1)", () => {
+  it.each(["isolated", "baseline"] as const)("不使用损坏的同名备份删除文件，%s", async (mode) => {
+    const root = await createGitFixture({ "asset.bin": "\0before" });
+    const storageDir = await tempDir("ic-apply-backup-");
+    const repository = await openTaskRepository(storageDir, "guard");
+    const file = path.join(root, "asset.bin");
+    const original = await fs.readFile(file);
+    const { key } = await repository.objects.put(original);
+    await fs.writeFile(repository.objects.path(key), Buffer.from("damaged"));
+    const journal = storeBackedApplyJournal({
+      putObject: async (_, bytes) => (await repository.objects.put(bytes)).key,
+      getObject: async (_, hash) => repository.objects.get(hash),
+      writeArtifact: async (_, name, data) => { await repository.storage.storage.writeFileAtomic(name, data); },
+    }, "guard");
+    const input = { root, journal, readContent: async () => original };
+    const adapter = createGitAdapter();
+    await expect(adapter.applyAccepted(mode === "isolated"
+      ? { ...input, mode, files: [{ path: "asset.bin", baseHash: key, incomingHash: null }] }
+      : { ...input, mode, files: [{ path: "asset.bin", expectedHash: key, restoreHash: null }] }))
+      .rejects.toThrow(/backup/i);
+    expect(await fs.readFile(file)).toEqual(original);
+    expect((await repository.recoverApplyJournals()).inspected).toBe(0);
+  }, 60_000);
+
   it("rolls a mid-batch crashed apply back to pre-apply bytes through repository recovery", async () => {
     const base: Record<string, string> = { "a.txt": "base a\n", "b.txt": "base b\n", "c.txt": "base c\n" };
     const repo = await createGitFixture(base);
@@ -82,6 +105,7 @@ describe("journaled apply (I1)", () => {
           await repository.storage.storage.writeFileAtomic(name, data);
         },
         putObject: async (_id: string, bytes: Uint8Array) => (await repository.objects.put(bytes)).key,
+        getObject: async (_id: string, hash: string) => repository.objects.get(hash),
       },
       taskId,
     );

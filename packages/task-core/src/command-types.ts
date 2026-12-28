@@ -171,9 +171,15 @@ export const TASK_STATUSES: ReadonlySet<string> = new Set<TaskStatus>([
 export const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 export const DEFAULT_LOCK_TIMEOUT_MS = 30_000;
 
-/** .git internals never belong to snapshots (mirrors task-workspace's predicate). */
+/** 任意层级的仓库元数据和工作树指针都不属于任务，包含尾随点、空格和数据流别名。 */
 export const isGitInternal = (relativePath: string) =>
-  relativePath === ".git" || relativePath.startsWith(".git/");
+  /(?:^|[\\/])\.git[ .]*(?:[\\/:]|$)/i.test(relativePath);
+
+/** 工作树项目目录与审查路径都使用正斜杠分隔的普通相对路径。 */
+export function isTaskRelativePath(value: unknown): value is string {
+  return typeof value === "string" && !/[\\:\0]/.test(value) && !isGitInternal(value) &&
+    value.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+}
 
 /**
  * Opaque workspace version token: the last committed event id — the SAME

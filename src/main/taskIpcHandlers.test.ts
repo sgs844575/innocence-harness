@@ -1,7 +1,7 @@
 // Tests for TaskIpcHandlers — task/review/route IPC surface and completion
 // gate.  No Electron dependency: the bridge, command port, and route-lock
 // resolver are all faked.
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach, vi } from "vitest";
 import {
   taskCreatedEvent,
   turnPreparedEvent,
@@ -91,7 +91,7 @@ class FakeCommandPort implements TaskCommandPort {
     ...(this.hunks.length > 0
       ? [{ path: this.hunks[0]!.path, binary: false, hunks: [...this.hunks] }]
       : []),
-    // Binary/file-level patch: carries no hunks but still counts as changed.
+    // 兼容只列出变更路径的旧注入端口。
     { path: "binary.png", binary: true, hunks: [] },
   ];
   listRoutes = async (_taskId: string) => [
@@ -310,8 +310,62 @@ describe("TaskIpcHandlers", () => {
     expect(result.hunks).toEqual([
       { ref: "t1:0", path: "src/a.ts", before: "a\n", after: "b\n", context: [], status: "pending" },
     ]);
-    // Binary/file-level patches carry no hunks but still count as changed.
+    // 旧端口未生成决策的路径仍须保留。
     expect(result.changedFiles).toEqual(["src/a.ts", "binary.png"]);
+  });
+
+  it("一次扫描同时返回行级和整文件审查状态，整文件不透传原文或内部字段", async () => {
+    const fileChange = { reason: "binary", beforeHash: null, afterHash: "d".repeat(64) } as const;
+    const whole = {
+      path: "asset.bin", ref: "a".repeat(64), status: "accepted" as const,
+      fileChange: { ...fileChange, bytes: "private-payload" },
+      before: "private-before", after: "private-after", context: ["private-context"], raw: "private-raw",
+    };
+    const text: Hunk = {
+      path: "notes.txt", ref: "b".repeat(64), status: "pending", before: "a", after: "b", context: ["top"],
+    };
+    const getChanges = vi.spyOn(commandPort, "getChanges").mockResolvedValue([
+      { path: whole.path, binary: true, hunks: [whole] },
+      { path: text.path, binary: false, hunks: [text] },
+    ]);
+    const getHunks = vi.spyOn(commandPort, "getHunks");
+    const result = await handlers.changes({ taskId: "t1", routeId: "main" });
+    expect(getChanges).toHaveBeenCalledExactlyOnceWith("t1", "main");
+    expect(getHunks).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      changedFiles: [whole.path, text.path],
+      hunks: [
+        { path: whole.path, ref: whole.ref, status: "accepted", fileChange, before: "", after: "", context: [] },
+        text,
+      ],
+    });
+    expect(JSON.stringify(result)).not.toContain("private");
+  });
+
+  it("整文件引用沿用单项、批量与恢复命令，保留版本和路由范围并跳过冲突", async () => {
+    const binary: Hunk = {
+      path: "asset.bin", ref: "a".repeat(64), status: "pending", before: "", after: "", context: [],
+      fileChange: { reason: "binary", beforeHash: null, afterHash: "d".repeat(64) },
+    };
+    const empty: Hunk = {
+      path: "previous.txt", ref: "b".repeat(64), status: "pending", before: "", after: "", context: [],
+      fileChange: { reason: "empty", beforeHash: "e".repeat(64), afterHash: null },
+    };
+    commandPort.hunks = [binary, empty, { ...binary, ref: "c".repeat(64), path: "other.bin", status: "conflict" }];
+    const review = vi.spyOn(commandPort, "reviewHunk");
+    const restore = vi.spyOn(commandPort, "restoreHunk");
+    const request = { taskId: "t1", routeId: "main", hunkRef: binary.ref, expectedVersion: "v1" };
+    await handlers.review({ ...request, status: "accepted" });
+    expect(review).toHaveBeenCalledExactlyOnceWith("t1", "main", binary.ref, "accepted", "v1");
+    await handlers.review({ ...request, status: "accepted", hunkRef: null });
+    expect(review).toHaveBeenLastCalledWith("t1", "main", [binary.ref, empty.ref], "accepted", "v1");
+    await handlers.restore({ ...request, hunkRef: empty.ref });
+    expect(restore).toHaveBeenCalledExactlyOnceWith("t1", "main", empty.ref, "v1");
+    await expect(handlers.review({ ...request, routeId: "other", status: "accepted" })).rejects.toThrow("route");
+    await expect(handlers.restore({ ...request, routeId: "other" })).rejects.toThrow("route");
+    await expect(handlers.restore({ ...request, hunkRef: binary.ref.slice(0, 12) })).rejects.toThrow("scope");
+    expect(review).toHaveBeenCalledTimes(2);
+    expect(restore).toHaveBeenCalledTimes(1);
   });
 
   it("changes validates route ownership like the other handlers", async () => {

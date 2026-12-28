@@ -139,6 +139,12 @@ export interface TaskHunkDto {
   path: string;
   before: string;
   after: string;
+  /** 整文件决策不包含原文或上下文。哈希为 null 表示该侧不存在。 */
+  fileChange?: {
+    reason: "binary" | "large" | "empty" | "no-text";
+    beforeHash: string | null;
+    afterHash: string | null;
+  };
   context: string[];
   status: "pending" | "accepted" | "restored" | "conflict";
 }
@@ -148,11 +154,7 @@ export interface TaskChangesRequest {
   routeId: string;
 }
 
-/**
- * task:changes view model: the statused hunks feeding ReviewPanel/change
- * cards, plus every changed path (binary/file-level patches carry no hunks
- * but still count as changed files).
- */
+/** 同一次扫描的文件路径和审查项，包含行级区块与整文件决策。 */
 export interface TaskChangesResponse {
   hunks: TaskHunkDto[];
   changedFiles: string[];

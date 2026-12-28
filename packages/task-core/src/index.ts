@@ -8,3 +8,4 @@ export * from "./ports";
 export * from "./fork";
 export * from "./command-ports";
 export * from "./command-service";
+export * from "./command-worktree";

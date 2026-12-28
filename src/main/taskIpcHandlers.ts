@@ -20,6 +20,7 @@ import type {
   TaskApplyResponse,
   TaskCheckpointResponse,
   TaskGetResponse,
+  TaskHunkDto,
   TaskForkRouteRequest,
   TaskForkRouteResponse,
   TaskListRoutesResponse,
@@ -51,7 +52,7 @@ export interface TaskCommandPort {
     create?: boolean;
   }): Promise<import("../shared/taskIpc").TaskStartResponse | null>;
   getHunks(taskId: string, routeId: string): Promise<Hunk[]>;
-  /** Changed files with hunks (task-core FilePatch shape, statuses NOT applied). */
+  /** 同一扫描内的文件及审查项，已合入当前路由的决策状态。 */
   getChanges(taskId: string, routeId: string): Promise<
     Array<{ path: string; binary: boolean; hunks: Hunk[] }>
   >;
@@ -101,6 +102,16 @@ function assertHunkScope(hunks: Hunk[], hunkRef: string, taskId: string): void {
     throw new Error("hunk scope");
   }
   throw new Error(`hunk not found: ${hunkRef}`);
+}
+
+/** 仅投影客户端所需字段，整文件内容和内部还原位置均留在主进程。 */
+function reviewItem({ ref, path, status, before, after, context, fileChange }: Hunk): TaskHunkDto {
+  if (!fileChange) return { ref, path, status, before, after, context };
+  const { reason, beforeHash, afterHash } = fileChange;
+  return {
+    ref, path, status, before: "", after: "", context: [],
+    fileChange: { reason, beforeHash, afterHash },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -176,21 +187,13 @@ export class TaskIpcHandlers {
     };
   }
 
-  /**
-   * task:changes — the review view model (final review C3): statused hunks
-   * (ReviewPanel/change cards) plus changed paths from getChanges (binary and
-   * file-level patches carry no hunks but still count). Ownership-validated
-   * like every other handler (task exists + route belongs to the task).
-   */
+  /** 从同一份补丁提取列表和决策，避免两次扫描之间发生写入导致错位。 */
   async changes(request: { taskId: string; routeId: string }): Promise<TaskChangesResponse> {
     const state = await this.resolveTask(request.taskId);
     this.assertRoute(state, request.routeId);
-    const [hunks, patches] = await Promise.all([
-      this.commandPort.getHunks(request.taskId, request.routeId),
-      this.commandPort.getChanges(request.taskId, request.routeId),
-    ]);
+    const patches = await this.commandPort.getChanges(request.taskId, request.routeId);
     return {
-      hunks: hunks.map((hunk) => ({ ...hunk, status: hunk.status })),
+      hunks: patches.flatMap((patch) => patch.hunks.map(reviewItem)),
       changedFiles: patches.map((patch) => patch.path),
     };
   }

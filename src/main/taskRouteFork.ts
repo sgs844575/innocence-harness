@@ -1,17 +1,19 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import {
   createRoute,
   forkFromUserMessage,
+  recordedWorktreePath,
   reduceTask,
   retryAssistantTurn,
   routeAttachedEvent,
+  taskWorktreePath,
   toTaskHead,
   type Route,
   type RouteAttachedEvent,
 } from "@innocenceharness/task-core";
-import type { GitAdapter, GitBaseline, WorktreeLease } from "@innocenceharness/task-git";
-import type { TaskMutationLock, TaskRepository } from "@innocenceharness/task-workspace";
+import {
+  checkedWorktreePath, resolveProjectRoot, type GitAdapter, type GitBaseline, type WorktreeLease,
+} from "@innocenceharness/task-git";
+import { diskHash, type TaskMutationLock, type TaskRepository } from "@innocenceharness/task-workspace";
 
 export interface ForkRouteInput {
   sessionId: string;
@@ -63,13 +65,16 @@ export async function createForkedTaskRoute(
     if (!checkpoint) throw new Error(`checkpoint not found: ${request.checkpointId}`);
 
     const routeId = deps.mintRouteId();
-    const routePath = path.join(deps.worktreeDir, input.taskId, routeId);
+    if (source.parentRouteId !== null || state.mode === "isolated") {
+      const sourcePath = recordedWorktreePath(deps.worktreeDir, input.taskId, source, deps.baseline.projectPath);
+      await checkedWorktreePath(deps.worktreeDir, sourcePath);
+    }
+    const routePath = await checkedWorktreePath(deps.worktreeDir, taskWorktreePath(deps.worktreeDir, input.taskId, routeId));
     lease = await deps.git.createWorktree({
       root: deps.userWorkspaceRoot,
       path: routePath,
       baseCommit: source.baseCommit,
     });
-    await deps.git.overlayBaseline(lease, deps.baseline);
     const recovered = await deps.git.recoverWorktree({
       root: deps.userWorkspaceRoot,
       path: routePath,
@@ -79,22 +84,11 @@ export async function createForkedTaskRoute(
       readContent: (hash) => deps.repository.objects.get(hash),
     });
 
+    const workspaceRoot = await resolveProjectRoot(recovered.path, deps.baseline.projectPath);
     // Validate every target path/hash before making the route durable or visible.
     for (const file of checkpoint.files) {
-      const target = path.join(recovered.path, ...file.path.split("/"));
-      if (file.hash === null) {
-        await fs.access(target).then(
-          () => { throw new Error(`fork validation expected absent path: ${file.path}`); },
-          (error: NodeJS.ErrnoException) => {
-            if (error.code !== "ENOENT") throw error;
-          },
-        );
-      } else {
-        const bytes = new Uint8Array(await fs.readFile(target));
-        const stored = await deps.repository.objects.get(file.hash);
-        if (!Buffer.from(bytes).equals(Buffer.from(stored))) {
-          throw new Error(`fork validation hash mismatch: ${file.path}`);
-        }
+      if (await diskHash(workspaceRoot, file.path) !== file.hash) {
+        throw new Error(`fork validation hash mismatch: ${file.path}`);
       }
     }
 
@@ -103,7 +97,7 @@ export async function createForkedTaskRoute(
       parentRouteId: request.parentRouteId,
       forkTurnId: request.sourceTurnId,
       checkpointId: request.checkpointId,
-      workspaceRoot: recovered.path,
+      workspaceRoot,
       baseCommit: source.baseCommit,
     });
     const attached = routeAttachedEvent({ route });

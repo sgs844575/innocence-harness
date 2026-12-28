@@ -126,7 +126,12 @@ export async function runGit(executable: string, args: readonly string[], option
   }
 
   return new Promise<GitSpawnResult>((resolve, reject) => {
-    const child = spawn(executable, [...args], { cwd: options.cwd, shell: false });
+    const child = spawn(executable, [...args], {
+      cwd: options.cwd,
+      shell: false,
+      // 状态探测不能因跟踪文件时间变化而顺带刷新用户暂存区。
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    });
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;

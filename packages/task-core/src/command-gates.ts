@@ -37,10 +37,11 @@ export async function evaluateCompletionGate(input: {
   confirmValidationFailure: boolean;
 }): Promise<CompletionGateOutcome> {
   const { deps, clock, taskId, state, events, route, confirmValidationFailure } = input;
-  const hunks = await statusedHunks(deps, taskId, state, route, events);
   const validation = deps.validator
     ? await deps.validator(taskId, state.activeRouteId, route.workspaceRoot)
     : { success: true };
+  // 校验可能生成或改写工作区文件，必须按校验后的内容检查待审项。
+  const hunks = await statusedHunks(deps, taskId, state, route, events);
   const gate: CompletionGateDto = {
     runningTools: 0, // P1: single-turn, no live tool index in the service
     unresolvedConflicts: deps.attribution.decisions(events)

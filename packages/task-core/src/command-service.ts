@@ -42,7 +42,8 @@ import {
   assertVersion,
   eventsOf,
   forkWith,
-  patchesOf,
+  reviewedPatches,
+  routeFileFilter,
   routeOf,
   stateOf,
   statusedHunks,
@@ -54,7 +55,6 @@ import { startTask } from "./command-start";
 import { applyAcceptedFiles, applyWorkspaceKey, restoreHunk } from "./command-apply";
 import {
   DEFAULT_LOCK_TIMEOUT_MS,
-  isGitInternal,
   TASK_STATUSES,
   type TaskCommandDeps,
   type TaskCommandService,
@@ -98,8 +98,9 @@ export function createTaskCommandService(deps: TaskCommandDeps): TaskCommandServ
     },
 
     async getChanges(taskId, routeId) {
-      const state = await stateOf(deps, taskId);
-      return patchesOf(deps, taskId, state, routeOf(state, routeId));
+      const events = await eventsOf(deps, taskId);
+      const state = reduceTask(events);
+      return reviewedPatches(deps, taskId, state, routeOf(state, routeId), events);
     },
 
     async getCheckpoint(taskId, checkpointId) {
@@ -159,9 +160,9 @@ export function createTaskCommandService(deps: TaskCommandDeps): TaskCommandServ
     },
 
     async listHunks(taskId, routeId) {
-      const state = await stateOf(deps, taskId);
-      const route = routeOf(state, routeId);
-      return statusedHunks(deps, taskId, state, route, await eventsOf(deps, taskId));
+      const events = await eventsOf(deps, taskId);
+      const state = reduceTask(events);
+      return statusedHunks(deps, taskId, state, routeOf(state, routeId), events);
     },
 
     async review(request) {
@@ -170,9 +171,14 @@ export function createTaskCommandService(deps: TaskCommandDeps): TaskCommandServ
         const route = routeOf(state, request.routeId);
         const hunks = await statusedHunks(deps, request.taskId, state, route, events);
         const refs = typeof request.hunkRef === "string" ? [request.hunkRef] : [...request.hunkRef];
+        const byRef = new Map(hunks.map((hunk) => [hunk.ref, hunk]));
         for (const hunkRef of refs) {
-          if (!hunks.some((hunk) => hunk.ref === hunkRef)) {
+          const item = byRef.get(hunkRef);
+          if (!item) {
             throw new TaskCommandError("hunk-not-found", `hunk not found: ${hunkRef}`);
+          }
+          if (item.status === "conflict" || byRef.size !== hunks.length) {
+            throw new TaskCommandError("apply-conflict", `review conflict at ${item.path}`);
           }
         }
         await appendDurable(
@@ -184,8 +190,8 @@ export function createTaskCommandService(deps: TaskCommandDeps): TaskCommandServ
     },
 
     async restore(request) {
-      await mutations.withMutation(request.taskId, request.routeId, async (_context, events, state) => {
-        await restoreHunk(deps, clock, request, { events, state });
+      await mutations.withMutation(request.taskId, request.routeId, async (lease, events, state) => {
+        await restoreHunk(deps, clock, request, { events, state, workspaceKey: lease.workspaceKey });
       });
     },
 
@@ -257,8 +263,8 @@ export function createTaskCommandService(deps: TaskCommandDeps): TaskCommandServ
     async applyAccepted(taskId, routeId, options) {
       // Lease target resolution BEFORE acquiring (see applyWorkspaceKey).
       const workspaceKey = await applyWorkspaceKey(deps, taskId, routeId, await stateOf(deps, taskId));
-      return mutations.withMutationAt(taskId, routeId, workspaceKey, async (_context, events, state) =>
-        applyAcceptedFiles(deps, taskId, routeId, options, { events, state }));
+      return mutations.withMutationAt(taskId, routeId, workspaceKey, async (lease, events, state) =>
+        applyAcceptedFiles(deps, taskId, routeId, options, { events, state, workspaceKey: lease.workspaceKey }));
     },
 
     async recover(taskId) {
@@ -295,7 +301,7 @@ export function createTaskCommandService(deps: TaskCommandDeps): TaskCommandServ
         const route = routeOf(state, routeId);
         const id = clock.newId("ckpt");
         const scan = await deps.workspace.scan(route.workspaceRoot);
-        const files = scan.files.filter((file) => !isGitInternal(file.path));
+        const files = scan.files.filter(routeFileFilter(state, route));
         for (const file of files) {
           if (file.hash === null) continue;
           const bytes = await deps.workspace.read(route.workspaceRoot, file.path);
@@ -313,7 +319,13 @@ export function createTaskCommandService(deps: TaskCommandDeps): TaskCommandServ
         throw new TaskCommandError("invalid-request", `unknown task status: ${JSON.stringify(status)}`);
       }
       const routeId = (await stateOf(deps, taskId)).activeRouteId;
-      await mutations.withMutation(taskId, routeId, async () => {
+      await mutations.withMutation(taskId, routeId, async (_context, events, state) => {
+        // 直接变更任务状态同样不能绕过完成门。
+        if (status === "completed") {
+          throwIfBlocked(await evaluateCompletionGate({
+            deps, clock, taskId, state, events, route: routeOf(state, state.activeRouteId), confirmValidationFailure: false,
+          }));
+        }
         await appendDurable(deps, taskId, [taskStatusEvent({ status: status as TaskStatus, clock })]);
       });
     },

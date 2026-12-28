@@ -17,8 +17,10 @@ import {
 } from "@innocenceharness/task-core";
 import { foldAttributionDecisions } from "@innocenceharness/plugin-task";
 import {
+  checkedWorktreePath,
   createGitAdapter,
   GitWorkspaceError,
+  resolveProjectRoot,
   type GitAdapter,
   type GitBaseline,
   type WorktreeLease,
@@ -73,6 +75,7 @@ export function createTaskCommandService(deps: TaskCommandServiceDeps): TaskComm
   const git = deps.git ?? createGitAdapter();
   const log = deps.log ?? (() => {});
   const storageDir = path.resolve(deps.taskStorageDir);
+  const worktreeDir = deps.bridge.worktreeDir ?? path.join(storageDir, "worktrees");
   const repositories = new Map<string, TaskRepository>();
 
   const repoOf = async (taskId: string): Promise<TaskRepository> => {
@@ -146,10 +149,14 @@ export function createTaskCommandService(deps: TaskCommandServiceDeps): TaskComm
       },
       captureBaseline: (root) => git.captureBaseline(root),
       createWorktree: async (input) => {
+        await checkedWorktreePath(worktreeDir, input.path);
         const lease = await git.createWorktree(input);
         return { path: lease.path, lease };
       },
-      overlayBaseline: (lease, baseline) => git.overlayBaseline(lease as WorktreeLease, baseline as GitBaseline),
+      overlayBaseline: async (lease, baseline) => {
+        await git.overlayBaseline(lease as WorktreeLease, baseline as GitBaseline);
+        return resolveProjectRoot((lease as WorktreeLease).path, (baseline as GitBaseline).projectPath);
+      },
       recoverWorktree: async (input) => {
         const lease = await git.recoverWorktree({
           root: input.root,
@@ -185,7 +192,7 @@ export function createTaskCommandService(deps: TaskCommandServiceDeps): TaskComm
     },
     recover: { recoverTask: (taskId) => deps.bridge.recoverTask(taskId) },
     delete: { deleteTask: (taskId) => deps.bridge.deleteTask(taskId) },
-    worktreeDir: path.join(storageDir, "worktrees"),
+    worktreeDir,
     onEvent: deps.onEvent,
     log,
   };

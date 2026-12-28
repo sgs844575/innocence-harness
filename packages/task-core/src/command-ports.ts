@@ -160,6 +160,7 @@ export type TaskApplyInput =
   | {
       mode: "baseline";
       root: string;
+      projectPath?: string;
       files: readonly TaskApplyFile[];
       readContent: (hash: string) => Promise<Uint8Array>;
       journal?: TaskApplyJournalHook;
@@ -167,6 +168,7 @@ export type TaskApplyInput =
   | {
       mode: "isolated";
       root: string;
+      projectPath?: string;
       files: readonly TaskIsolatedApplyFile[];
       readContent: (hash: string) => Promise<Uint8Array>;
       journal?: TaskApplyJournalHook;
@@ -184,7 +186,8 @@ export interface TaskCommandGit {
   captureBaseline(root: string): Promise<unknown>;
   /** Creates a detached worktree; returns its path plus the opaque lease. */
   createWorktree(input: { root: string; path: string; baseCommit?: string }): Promise<{ path: string; lease: unknown }>;
-  overlayBaseline(lease: unknown, baseline: unknown): Promise<void>;
+  /** 返回实际项目根。未声明子目录的旧端口可省略返回值。 */
+  overlayBaseline(lease: unknown, baseline: unknown): Promise<string | void>;
   recoverWorktree(input: {
     root: string;
     path: string;
@@ -205,6 +208,7 @@ export interface TaskFilePatch {
   before: FileSnapshotRef;
   after: FileSnapshotRef;
   binary: boolean;
+  textLimitExceeded?: boolean;
   hunks: Hunk[];
 }
 

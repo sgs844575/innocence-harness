@@ -6,9 +6,10 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { checkedFilePath } from "@innocenceharness/secure-storage-node";
+import { applyFiles, currentBytes, diskHash, type PreparedWrite } from "./apply-files.ts";
 import type { GitRunner } from "./git-process.ts";
-import { assertWritableGitPath, sha256, writeGitFile } from "./baseline.ts";
+import { assertWritableGitPath, sha256 } from "./baseline.ts";
+import { captureProjectPath, isGitMetadata, resolveProjectRoot } from "./project-path.ts";
 import { detectGit } from "./status.ts";
 import type { ContentReader } from "./worktree.ts";
 
@@ -50,6 +51,7 @@ export interface BaselineApplyFile {
 export interface BaselineApplyInput {
   mode: "baseline";
   root: string;
+  projectPath?: string;
   files: readonly BaselineApplyFile[];
   readContent: ContentReader;
   /** Optional durable-journal hook; see the module header. */
@@ -67,6 +69,7 @@ export interface IsolatedApplyFile {
 export interface IsolatedApplyInput {
   mode: "isolated";
   root: string;
+  projectPath?: string;
   files: readonly IsolatedApplyFile[];
   readContent: ContentReader;
   /** Optional durable-journal hook; see the module header. */
@@ -119,37 +122,38 @@ function desiredWrites(input: ApplyAcceptedInput): DesiredWrite[] {
   return input.files.map((file) => ({ path: file.path, hash: file.incomingHash }));
 }
 
-async function currentBytes(root: string, relativePath: string): Promise<Uint8Array | null> {
-  try {
-    return await fs.readFile(await checkedFilePath(root, relativePath));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return null;
-    }
-    throw error;
+/** 事务和恢复日志保留相对于仓库的完整路径，逐次写入都能重新验证项目的父目录。 */
+async function applyTarget(git: GitRunner, input: ApplyAcceptedInput) {
+  if (!(await fs.lstat(input.root)).isDirectory() || isGitMetadata(await fs.realpath(input.root))) {
+    throw new GitApplyError("Unsafe workspace root");
   }
-}
-
-async function diskHash(root: string, relativePath: string): Promise<string | null> {
-  const bytes = await currentBytes(root, relativePath);
-  return bytes === null ? null : sha256(bytes);
-}
-
-async function applyRoot(git: GitRunner, input: ApplyAcceptedInput): Promise<string> {
-  // 基线检查点按实际目录记录，允许普通目录和仓库子目录。隔离写回仍要求仓库。
   if (input.mode === "baseline") {
-    if (!(await fs.lstat(input.root)).isDirectory()) throw new Error("unsafe workspace root");
-    return fs.realpath(input.root);
+    const root = await fs.realpath(input.root);
+    if (input.projectPath === undefined) return { root, input, prefix: "" };
+    await resolveProjectRoot(root, input.projectPath);
+    const prefix = input.projectPath + "/";
+    const files = input.files.map((file) => {
+      assertWritableGitPath(file.path);
+      return { ...file, path: prefix + file.path };
+    });
+    return { root, input: { ...input, files }, prefix };
   }
-  return (await detectGit(git, input.root)).root;
+  const root = await fs.realpath((await detectGit(git, input.root)).root);
+  const relative = await captureProjectPath(root, input.root);
+  if (relative && input.projectPath !== undefined) throw new GitApplyError("Ambiguous project directory");
+  const project = input.projectPath ?? relative;
+  if (project === undefined) return { root, input, prefix: "" };
+  await resolveProjectRoot(root, project);
+  const prefix = project + "/";
+  const files = input.files.map((file) => {
+    assertWritableGitPath(file.path);
+    return { ...file, path: prefix + file.path };
+  });
+  return { root, input: { ...input, files }, prefix };
 }
 
-class RestoreConflict extends Error {
-  readonly conflict: FileConflict;
-  constructor(file: BaselineApplyFile, actual: string | null) {
-    super(`restore conflict: ${file.path}`);
-    this.conflict = { path: file.path, expected: file.expectedHash, actual };
-  }
+function projectConflicts(conflicts: FileConflict[], prefix: string): FileConflict[] {
+  return prefix ? conflicts.map((item) => ({ ...item, path: item.path.slice(prefix.length) })) : conflicts;
 }
 
 async function collectConflicts(
@@ -183,8 +187,9 @@ async function collectConflicts(
 
 /** Three-way preflight: reports conflicts without touching any file. */
 export async function preflightApply(git: GitRunner, input: ApplyAcceptedInput): Promise<ConflictReport> {
-  const { conflicts } = await collectConflicts(await applyRoot(git, input), input);
-  return { conflicts, clean: conflicts.length === 0 };
+  const target = await applyTarget(git, input);
+  const { conflicts } = await collectConflicts(target.root, target.input);
+  return { conflicts: projectConflicts(conflicts, target.prefix), clean: conflicts.length === 0 };
 }
 
 /** Existing target mode (POSIX exec bit) preserved across overwrites. */
@@ -197,104 +202,58 @@ async function existingMode(root: string, relativePath: string): Promise<number 
   }
 }
 
-/** 预检通过后逐文件原子写入。单文件还原在真正删除或替换前复查用户改动。 */
+/** 先备齐整组的新旧内容和日志，再交给逐项复核的写入器。 */
 export async function applyAccepted(git: GitRunner, input: ApplyAcceptedInput): Promise<ApplyResult> {
-  const root = await applyRoot(git, input);
+  const target = await applyTarget(git, input);
+  const { applied, conflicts } = await applyAtRoot(target.root, target.input);
+  return {
+    applied: applied.map((name) => name.slice(target.prefix.length)),
+    conflicts: projectConflicts(conflicts, target.prefix),
+  };
+}
+
+async function applyAtRoot(root: string, input: ApplyAcceptedInput): Promise<ApplyResult> {
   const { conflicts, actualByPath } = await collectConflicts(root, input);
   if (conflicts.length > 0) {
     return { applied: [], conflicts };
   }
 
-  // Materialize and hash-verify ALL content before the first write.
-  const writes: Array<{ path: string; hash: string | null; content: Uint8Array | null }> = [];
-  for (const write of desiredWrites(input)) {
-    if (write.hash === null) {
-      writes.push({ path: write.path, hash: null, content: null });
-      continue;
-    }
-    let content: Uint8Array;
-    try {
-      content = await input.readContent(write.hash);
-    } catch (error) {
-      throw new GitApplyError(`task-git: content unreadable for ${write.path}: ${String(error)}`, {
-        cause: error,
-      });
-    }
-    if (sha256(content) !== write.hash) {
-      throw new GitApplyError(`task-git: content reader returned bytes not matching the hash for ${write.path}`);
-    }
-    writes.push({ path: write.path, hash: write.hash, content });
-  }
-
-  // Journal prep: persist the whole transaction (pre-transaction bytes backed
-  // up into the caller's store) BEFORE the first write lands.
-  const journalHook = input.journal;
-  let journal: ApplyJournalDto | undefined;
-  if (journalHook !== undefined) {
-    const entries: ApplyJournalEntryDto[] = [];
-    for (const write of writes) {
-      const beforeHash = actualByPath.get(write.path) ?? null;
-      let backupRef: string | null = null;
-      if (beforeHash !== null) {
-        const current = await currentBytes(root, write.path);
-        const actual = current === null ? null : sha256(current);
-        if (current === null || actual !== beforeHash) {
-          return { applied: [], conflicts: [{ path: write.path, expected: beforeHash, actual }] };
-        }
-        backupRef = await journalHook.backup(write.path, current);
+  const prepared: PreparedWrite[] = [];
+  for (const file of desiredWrites(input)) {
+    let content: Uint8Array | null = null;
+    if (file.hash !== null) {
+      try {
+        content = await input.readContent(file.hash);
+      } catch (error) {
+        throw new GitApplyError(`task-git: content unreadable for ${file.path}: ${String(error)}`, { cause: error });
       }
-      entries.push({
-        path: write.path,
-        beforeHash,
-        backupRef,
-        desiredHash: write.hash,
-        applied: false,
-      });
-    }
-    journal = {
-      transactionId: randomUUID(),
-      createdAt: new Date().toISOString(),
-      root,
-      committed: false,
-      entries,
-    };
-    await journalHook.write(journal);
-  }
-
-  const applied: string[] = [];
-  const restore = input.mode === "baseline" && input.files.length === 1 ? input.files[0] : undefined;
-  const checkTarget = restore && (async () => {
-    const actual = await diskHash(root, restore.path);
-    if (actual !== restore.expectedHash) throw new RestoreConflict(restore, actual);
-  });
-  for (let index = 0; index < writes.length; index += 1) {
-    const write = writes[index]!;
-    try {
-      if (write.content === null) {
-        if (checkTarget) await checkTarget();
-        await fs.rm(await checkedFilePath(root, write.path), { force: true });
-      } else {
-        await writeGitFile(root, write.path, write.content, await existingMode(root, write.path), checkTarget);
+      if (sha256(content) !== file.hash) {
+        throw new GitApplyError(`task-git: content reader returned bytes not matching the hash for ${file.path}`);
       }
-    } catch (error) {
-      // 单文件删除或替换失败。关闭空事务，避免恢复时误回滚用户随后写出的同样内容。
-      if (restore && journal && journalHook) await journalHook.write({ ...journal, committed: true, entries: [] });
-      if (!(error instanceof RestoreConflict)) throw error;
-      return { applied: [], conflicts: [error.conflict] };
     }
-    applied.push(write.path);
-    if (journal !== undefined && journalHook !== undefined) {
-      // Entry flip AFTER the atomic rename: a death between the two leaves the
-      // unrecorded-replacement window the recovery engine detects by content.
-      journal.entries[index]!.applied = true;
-      await journalHook.write(journal);
+    const beforeHash = actualByPath.get(file.path) ?? null;
+    const original = await currentBytes(root, file.path);
+    const actual = original === null ? null : sha256(original);
+    if (actual !== beforeHash) {
+      return { applied: [], conflicts: [{ path: file.path, expected: beforeHash, actual }] };
     }
+    const mode = original === null ? null : await existingMode(root, file.path);
+    prepared.push({ ...file, content, beforeHash, original, mode });
   }
 
-  if (journal !== undefined && journalHook !== undefined) {
-    journal.committed = true;
-    await journalHook.write(journal);
+  const hook = input.journal;
+  if (!hook) return applyFiles(root, prepared);
+  const entries: ApplyJournalEntryDto[] = [];
+  for (const file of prepared) {
+    const backupRef = file.original === null ? null : await hook.backup(file.path, file.original);
+    if (backupRef !== file.beforeHash) throw new GitApplyError(`Invalid backup for ${file.path}`);
+    entries.push({
+      path: file.path, beforeHash: file.beforeHash, backupRef, desiredHash: file.hash, applied: false,
+    });
   }
-
-  return { applied, conflicts: [] };
+  const record: ApplyJournalDto = {
+    transactionId: randomUUID(), createdAt: new Date().toISOString(), root, committed: false, entries,
+  };
+  await hook.write(record);
+  return applyFiles(root, prepared, { hook, record });
 }

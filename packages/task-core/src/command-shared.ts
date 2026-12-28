@@ -4,14 +4,16 @@
  * CAS, durable appends, checkpoint-vs-workspace patches, statused hunks and
  * the fork orchestration wrapper. Pure over the injected ports.
  */
+import path from "node:path";
 import type { TaskEvent } from "./events";
 import { reduceTask, type TaskState } from "./reducer";
-import type { Hunk, Route } from "./model";
-import { TaskCommandError } from "./command-ports";
+import type { FileSnapshotRef, Hunk, Route } from "./model";
+import { TaskCommandError, type TaskFilePatch } from "./command-ports";
+import { reviewItems } from "./review";
 import type { TaskCommandDeps } from "./command-types";
 import type { TaskForkCommand } from "./command-ports";
 import type { ForkRequest } from "./fork";
-import { isGitInternal, routeSummary, versionOf } from "./command-types";
+import { isGitInternal, isTaskRelativePath, routeSummary, TASK_ID_PATTERN, versionOf } from "./command-types";
 
 export async function eventsOf(deps: TaskCommandDeps, taskId: string): Promise<TaskEvent[]> {
   const events = await deps.store.listEvents(taskId);
@@ -51,35 +53,85 @@ export async function appendDurable(
   for (const event of events) deps.onEvent?.(taskId, event);
 }
 
+interface PatchDeps {
+  store: Pick<TaskCommandDeps["store"], "readCheckpoint" | "getObject">;
+  workspace: Pick<TaskCommandDeps["workspace"], "scan">;
+  diff: TaskCommandDeps["diff"];
+}
+
+/** 旧布局曾将分叉工作树建在主工作树内。仅排除与其登记位置吻合的子目录。 */
+export function routeFileFilter(state: TaskState, route: Route) {
+  const nested = new Set<string>();
+  if (route.parentRouteId === null && state.mode === "isolated") {
+    for (const other of state.routes.values()) {
+      if (other.parentRouteId !== null && TASK_ID_PATTERN.test(other.routeId) &&
+          path.relative(route.workspaceRoot, other.workspaceRoot) === other.routeId) nested.add(other.routeId);
+    }
+  }
+  return (file: { path: string }) => !isGitInternal(file.path) && !nested.has(file.path.split("/", 1)[0]!);
+}
+
+/** 在差异层按路径建表前拒绝重复或无法确定存在性的条目。旧清单中的元数据不参与比较。 */
+function checkedFiles(files: FileSnapshotRef[], include: (file: FileSnapshotRef) => boolean): FileSnapshotRef[] {
+  if (!Array.isArray(files)) throw new TaskCommandError("invalid-request", "Missing file manifest");
+  const paths = new Set<string>();
+  return files.filter((file) => {
+    if (typeof file?.path !== "string") throw new TaskCommandError("invalid-request", "Missing file path");
+    if (!include(file)) return false;
+    if (!isTaskRelativePath(file.path) || paths.has(file.path) || typeof file.exists !== "boolean" ||
+        (file.exists ? typeof file.hash !== "string" || !file.hash : file.hash !== null)) {
+      throw new TaskCommandError("invalid-request", "Invalid or ambiguous file manifest");
+    }
+    paths.add(file.path);
+    return true;
+  });
+}
+
 /** Checkpoint-vs-workspace patches for one route. */
 export async function patchesOf(
-  deps: TaskCommandDeps,
+  deps: PatchDeps,
   taskId: string,
-  _state: TaskState,
+  state: TaskState,
   route: Route,
-): Promise<import("./command-ports").TaskFilePatch[]> {
+): Promise<TaskFilePatch[]> {
   const checkpoint = await deps.store.readCheckpoint(taskId, route.checkpointId);
   if (checkpoint === null) {
     throw new TaskCommandError("invalid-request", `checkpoint not found: ${route.checkpointId}`);
   }
+  // 分叉可引用父路由的检查点。历史记录允许省略任务标识或使用空串。
+  if (checkpoint.checkpointId !== route.checkpointId ||
+      (checkpoint.taskId !== undefined && checkpoint.taskId !== "" && checkpoint.taskId !== taskId)) {
+    throw new TaskCommandError("invalid-request", "Checkpoint does not belong to this task");
+  }
+  const include = routeFileFilter(state, route);
+  const before = checkedFiles(checkpoint.files, include);
   const scan = await deps.workspace.scan(route.workspaceRoot);
-  return deps.diff.diff({
+  const patches = await deps.diff.diff({
     before: {
-      files: checkpoint.files,
+      files: before,
       readContent: (hash) => deps.store.getObject(taskId, hash),
     },
-    after: { root: scan.root, files: scan.files.filter((file) => !isGitInternal(file.path)) },
+    after: { root: scan.root, files: checkedFiles(scan.files, include) },
+  });
+  return patches.map((patch) => {
+    // 审查和写回必须指向同一个工作区相对路径，差异端口不能引入越界或保留路径。
+    const { path } = patch;
+    if (!isTaskRelativePath(path) || !include(patch) || path !== patch.before.path || path !== patch.after.path ||
+        patch.hunks.some((hunk) => hunk.path !== path)) {
+      throw new TaskCommandError("invalid-request", "unsafe task patch path");
+    }
+    return { ...patch, hunks: reviewItems(patch) };
   });
 }
 
-/** Hunks with persisted review statuses and attribution-conflict marks applied. */
-export async function statusedHunks(
+/** 一次扫描同时给出文件清单和审查状态，避免应用时混用两份工作区内容。 */
+export async function reviewedPatches(
   deps: TaskCommandDeps,
   taskId: string,
   state: TaskState,
   route: Route,
   events: readonly TaskEvent[],
-): Promise<Hunk[]> {
+): Promise<TaskFilePatch[]> {
   const patches = await patchesOf(deps, taskId, state, route);
   const decisions = deps.attribution.decisions(events);
   const conflictedPaths = new Set(
@@ -94,14 +146,21 @@ export async function statusedHunks(
       else accepted.add(event.hunkRef);
     }
   }
-  return patches.flatMap((patch) =>
-    patch.hunks.map((hunk) => ({
+  return patches.map((patch) => ({
+    ...patch,
+    hunks: patch.hunks.map((hunk) => ({
       ...hunk,
       status: conflictedPaths.has(hunk.path)
         ? ("conflict" as const)
         : accepted.has(hunk.ref) ? "accepted" as const : hunk.status,
     })),
-  );
+  }));
+}
+
+export async function statusedHunks(
+  deps: TaskCommandDeps, taskId: string, state: TaskState, route: Route, events: readonly TaskEvent[],
+): Promise<Hunk[]> {
+  return (await reviewedPatches(deps, taskId, state, route, events)).flatMap((patch) => patch.hunks);
 }
 
 export function getOf(state: TaskState): Omit<import("./command-types").TaskGetResult, "unreviewedChanges"> {

@@ -9,6 +9,7 @@
 //      conflictResolved event, switchRoute persistence through the new
 //      activeRouteChanged event, and recovery warnings. Everything runs over
 //      FAKE ports (no filesystem, no Git) and the REAL reducer.
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   createTaskCommandService,
@@ -177,6 +178,150 @@ function fakeDeps(init?: { seed?: TaskEvent[]; checkpointFiles?: FileSnapshotRef
 
 const fileRef = (path: string, hash: string | null): FileSnapshotRef => ({
   path, exists: hash !== null, hash, mode: hash !== null ? 0o100644 : null, binary: false,
+});
+
+describe("无文本区块的整文件审查", () => {
+  const taskId = "t1";
+  const routeId = "main";
+
+  it("空区块列表不能绕过完成与应用门，决定绑定前后两侧内容并由同一份扫描读出", async () => {
+    const { deps } = fakeDeps();
+    let before = "1".repeat(64);
+    let after = "2".repeat(64);
+    let calls = 0;
+    const path = "data.bin";
+    deps.diff.diff = async () => {
+      calls++;
+      return [{ path, before: fileRef(path, before), after: fileRef(path, after), binary: true, hunks: [] }];
+    };
+    deps.workspace.hash = async () => after;
+    const service = createTaskCommandService(deps);
+    expect((await service.get(taskId)).unreviewedChanges).toBe(1);
+    const [entry] = await service.listHunks(taskId, routeId);
+    expect(entry).toMatchObject({
+      path, status: "pending", before: "", after: "", context: [],
+      fileChange: { reason: "binary", beforeHash: before, afterHash: after },
+    });
+    await expect(service.complete({ taskId, confirmValidationFailure: true })).rejects.toMatchObject({ code: "completion-gate" });
+    await expect(service.changeStatus(taskId, "completed")).rejects.toMatchObject({ code: "completion-gate" });
+    await expect(service.applyAccepted(taskId, routeId)).rejects.toMatchObject({ code: "completion-gate" });
+    await service.review({ taskId, routeId, hunkRef: entry!.ref, status: "accepted" });
+    expect((await service.getChanges(taskId, routeId))[0]?.hunks[0]?.status).toBe("accepted");
+    calls = 0;
+    expect((await service.applyAccepted(taskId, routeId)).applied).toEqual([path]);
+    expect(calls).toBe(1);
+    deps.workspace.hash = async () => "3".repeat(64);
+    await expect(service.applyAccepted(taskId, routeId)).rejects.toMatchObject({ code: "apply-conflict" });
+    before = "3".repeat(64);
+    expect((await service.listHunks(taskId, routeId))[0]!.status).toBe("pending");
+    before = "1".repeat(64);
+    after = "4".repeat(64);
+    await expect(service.review({ taskId, routeId, hunkRef: entry!.ref, status: "accepted" }))
+      .rejects.toMatchObject({ code: "hunk-not-found" });
+    expect((await service.get(taskId)).unreviewedChanges).toBe(1);
+  });
+
+  it("普通任务分叉锁定真实写回工作区，拒绝无法证明原项目目录的旧记录", async () => {
+    const { deps, order } = fakeDeps({ seed: [taskCreatedEvent({
+      taskId, sessionId: "s1", routeId, workspaceRoot: "project", workspaceKind: "git", mode: "baseline",
+      baselineCheckpointId: "ckpt_base",
+    })] });
+    await deps.store.appendEvents(taskId, [{
+      type: "routeAttached", route: { routeId: "fork", parentRouteId: routeId, forkTurnId: null,
+        checkpointId: "ckpt_base", workspaceRoot: "independent", readonly: false },
+    } as TaskEvent]);
+    const service = createTaskCommandService(deps);
+    await deps.store.writeArtifact(taskId, "baseline.json", JSON.stringify({ root: "another" }));
+    await expect(service.applyAccepted(taskId, "fork")).rejects.toMatchObject({ code: "invalid-request" });
+    await deps.store.writeArtifact(taskId, "baseline.json", JSON.stringify({ root: "project" }));
+    await service.applyAccepted(taskId, "fork", { dryRun: true });
+    expect(order).toContain("workspace:project");
+    expect(order).not.toContain("workspace:independent");
+  });
+
+  it.each([
+    { taskId: "t2" },
+    { checkpointId: "another" },
+    { files: [fileRef("item.bin", "a"), fileRef("item.bin", "b")] },
+    { files: [{ ...fileRef("item.bin", null), exists: true }] },
+    { files: [{ ...fileRef("item.bin", "a"), exists: false }] },
+    { files: [fileRef("item.bin", "")] },
+  ])("拒绝归属或清单有歧义的检查点 %#", async (invalid) => {
+    const { deps, tasks } = fakeDeps();
+    const service = createTaskCommandService(deps);
+    const expectedVersion = (await service.get(taskId)).version!;
+    Object.assign(tasks.get(taskId)!.checkpoints.get("ckpt_base")!, invalid);
+    let scans = 0;
+    deps.workspace.scan = async (root) => { scans++; return { root, files: [] }; };
+    await expect(service.listHunks(taskId, routeId)).rejects.toMatchObject({ code: "invalid-request" });
+    await expect(service.restore({ taskId, routeId, hunkRef: "ref", expectedVersion }))
+      .rejects.toMatchObject({ code: "invalid-request" });
+    await expect(service.applyAccepted(taskId, routeId)).rejects.toMatchObject({ code: "invalid-request" });
+    expect(scans).toBe(0);
+  });
+
+  it("旧检查点允许缺少任务标识，同名元数据在校验前排除", async () => {
+    const { deps, tasks } = fakeDeps({ checkpointFiles: [fileRef(".git/index", "a"), fileRef(".git/index", "b")] });
+    tasks.get(taskId)!.checkpoints.get("ckpt_base")!.taskId = "";
+    const service = createTaskCommandService(deps);
+    expect(await service.listHunks(taskId, routeId)).toEqual([]);
+    deps.workspace.scan = async (root) => ({ root, files: [fileRef("file", "1"), fileRef("file", "2")] });
+    await expect(service.listHunks(taskId, routeId)).rejects.toMatchObject({ code: "invalid-request" });
+  });
+
+  it("验证器产生的文件也不能漏审", async () => {
+    const { deps } = fakeDeps();
+    let generated = false;
+    deps.validator = async () => { generated = true; return { success: true }; };
+    deps.diff.diff = async () => generated ? [{
+      path: "new", before: fileRef("new", null), after: fileRef("new", "1".repeat(64)), binary: true, hunks: [],
+    }] : [];
+    const service = createTaskCommandService(deps);
+    await expect(service.complete({ taskId, confirmValidationFailure: false })).rejects.toMatchObject({ code: "completion-gate" });
+  });
+
+  it("损坏的检查点、扫描后的手改和外部归属均不写入", async () => {
+    const { deps } = fakeDeps();
+    const path = "data.bin";
+    const hash = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+    const before = Buffer.from([0, 1]);
+    const after = Buffer.from([0, 2]);
+    deps.diff.diff = async () => [{
+      path, before: fileRef(path, hash(before)), after: fileRef(path, hash(after)), binary: true, hunks: [],
+    }];
+    deps.workspace.read = async () => after;
+    deps.store.getObject = async () => Buffer.from([0, 3]);
+    let writes = 0;
+    deps.git.applyAccepted = async () => { writes++; return { applied: [path], conflicts: [] }; };
+    const service = createTaskCommandService(deps);
+    const entry = (await service.listHunks(taskId, routeId))[0]!;
+    const request = { taskId, routeId, hunkRef: entry.ref, expectedVersion: (await service.get(taskId)).version! };
+    await expect(service.restore(request)).rejects.toMatchObject({ code: "apply-conflict" });
+    deps.store.getObject = async () => before;
+    deps.workspace.read = async () => Buffer.from([0, 4]);
+    await expect(service.restore(request)).rejects.toMatchObject({ code: "apply-conflict" });
+    deps.attribution.decisions = () => [{ path, status: "excluded" }];
+    deps.workspace.read = async () => after;
+    await expect(service.restore(request)).rejects.toMatchObject({ code: "apply-conflict" });
+    await service.review({ ...request, status: "accepted" });
+    expect((await service.applyAccepted(taskId, routeId)).applied).toEqual([]);
+    expect(writes).toBe(0);
+  });
+
+  it("未标注二进制的无区块补丁仍需审查，归属冲突期间禁止预先写入接受决定", async () => {
+    const { deps, tasks } = fakeDeps();
+    const path = "item";
+    deps.diff.diff = async () => [{
+      path, before: fileRef(path, null), after: fileRef(path, "1".repeat(64)), binary: false, hunks: [],
+    }];
+    deps.attribution.decisions = () => [{ path, status: "attribution-pending" }];
+    const service = createTaskCommandService(deps);
+    const [entry] = await service.listHunks(taskId, routeId);
+    expect(entry).toMatchObject({ fileChange: { reason: "no-text" }, status: "conflict" });
+    await expect(service.review({ taskId, routeId, hunkRef: entry!.ref, status: "accepted" }))
+      .rejects.toMatchObject({ code: "apply-conflict" });
+    expect(tasks.get(taskId)!.events.some((event) => event.type === "hunkReviewed")).toBe(false);
+  });
 });
 
 describe("TaskCommandService surface contract", () => {

@@ -14,6 +14,7 @@ import { TaskCommandError } from "./command-ports";
 import type { TaskStartedInfo } from "./command-ports";
 import type { WorkspaceKind } from "./model";
 import { appendDurable } from "./command-shared";
+import { taskWorktreePath } from "./command-worktree";
 
 export async function startTask(
   deps: TaskCommandDeps,
@@ -36,7 +37,7 @@ export async function startTask(
       "isolated mode requires a Git workspace; refusing snapshot fallback",
     );
   }
-  const baseline = kind === "git" ? await deps.git.captureBaseline(info.root) : undefined;
+  const baseline = kind === "git" ? await deps.git.captureBaseline(request.workspaceRoot) : undefined;
   if (baseline !== undefined) {
     await deps.store.writeArtifact(taskId, "baseline.json", `${JSON.stringify(baseline, null, 2)}\n`);
   }
@@ -50,11 +51,14 @@ export async function startTask(
       }
       const created = await deps.git.createWorktree({
         root: info.root,
-        path: `${deps.worktreeDir}/${taskId}`.replaceAll("\\", "/"),
+        path: taskWorktreePath(deps.worktreeDir, taskId),
       });
-      await deps.git.overlayBaseline(created.lease, baseline);
-      effectiveRoot = created.path;
       worktreeLease = created.lease;
+      const project = await deps.git.overlayBaseline(created.lease, baseline);
+      if (!project && baseline && typeof baseline === "object" && "projectPath" in baseline) {
+        throw new TaskCommandError("invalid-request", "missing worktree project root");
+      }
+      effectiveRoot = project ?? created.path;
     }
     const scan = await deps.workspace.scan(effectiveRoot);
     const files = scan.files.filter((file) => !isGitInternal(file.path));

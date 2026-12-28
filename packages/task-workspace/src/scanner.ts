@@ -9,7 +9,7 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { FileSnapshotRef } from "@innocenceharness/task-core";
+import { isGitInternal, type FileSnapshotRef } from "@innocenceharness/task-core";
 import { checkedFilePath, isSafeRelativePath } from "@innocenceharness/secure-storage-node";
 import { sha256Bytes } from "./content-store.ts";
 
@@ -39,16 +39,21 @@ export function looksBinary(content: Uint8Array): boolean {
   return false;
 }
 
-/** Containment-checked join of a validated relative path onto a workspace root. */
-export function resolveWorkspaceFile(root: string, relativePath: string): string {
-  if (!isSafeRelativePath(relativePath)) {
+function assertWorkspacePath(root: string, relativePath: string): void {
+  if (!isSafeRelativePath(relativePath) || isGitInternal(root) || isGitInternal(relativePath)) {
     throw new Error(`workspace: unsafe relative path: ${JSON.stringify(relativePath)}`);
   }
+}
+
+/** Containment-checked join of a validated relative path onto a workspace root. */
+export function resolveWorkspaceFile(root: string, relativePath: string): string {
+  assertWorkspacePath(root, relativePath);
   return path.join(root, ...relativePath.split("/"));
 }
 
 /** Reads workspace bytes; null when the file does not exist. */
 export async function readWorkspaceBytes(root: string, relativePath: string): Promise<Uint8Array | null> {
+  assertWorkspacePath(root, relativePath);
   try {
     return new Uint8Array(await fs.readFile(await checkedFilePath(root, relativePath)));
   } catch (error) {
@@ -67,6 +72,7 @@ export async function diskHash(root: string, relativePath: string): Promise<stri
 
 export async function scanWorkspace(root: string, options: ScanOptions = {}): Promise<WorkspaceSnapshot> {
   const canonicalRoot = await fs.realpath(root);
+  if (isGitInternal(canonicalRoot)) throw new Error("workspace: unsafe root inside repository metadata");
   const files: FileSnapshotRef[] = [];
 
   async function walk(dirAbsolute: string, dirRelative: string): Promise<void> {
@@ -75,6 +81,7 @@ export async function scanWorkspace(root: string, options: ScanOptions = {}): Pr
     }
     const entries = await fs.readdir(dirAbsolute, { withFileTypes: true });
     for (const entry of entries) {
+      if (isGitInternal(entry.name)) continue;
       const relativePath = dirRelative === "" ? entry.name : `${dirRelative}/${entry.name}`;
       const absolute = path.join(dirAbsolute, entry.name);
       const lstat = await fs.lstat(absolute);

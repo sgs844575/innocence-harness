@@ -146,6 +146,49 @@ describe("taskRuntimeBridge.start", { timeout: 20_000 }, () => {
     await bridge.disposeAll();
   });
 
+  it("以仓库子目录启动后在同一项目内检查点、恢复和分叉，释放后可删所有工作树", async () => {
+    const repo = await createGitFixture({ "app.txt": "root", "src/demo/app.txt": "project", "src/other": "other" });
+    const project = path.join(repo, "src/demo");
+    await fs.writeFile(path.join(project, "notes.txt"), "draft", "utf8");
+    const { bridge, storageDir } = await makeBridge();
+    const restarted = createTaskRuntimeBridge({ taskStorageDir: storageDir });
+    try {
+      const handle = await bridge.start({ mode: "isolated", workspaceRoot: project });
+      const { taskId, sessionId, routeId } = handle;
+      expect(handle.workspaceRoot).toBe(path.join(storageDir, "worktrees", taskId, "src/demo"));
+      const repository = await openTaskRepository(storageDir, taskId);
+      const checkpoint = await repository.readCheckpoint(handle.baselineCheckpointId);
+      expect(checkpoint?.files.map((file) => file.path).sort()).toEqual(["app.txt", "notes.txt"]);
+      const checkpointId = "retry-base";
+      const turnId = "turn";
+      const hash = (await repository.objects.put(new TextEncoder().encode("snapshot"))).key;
+      const files = [{ path: "app.txt", hash, exists: true, binary: false, mode: 0o100644 }];
+      await repository.writeCheckpoint({ taskId, checkpointId, turnId, routeId, files });
+      await repository.append([
+        turnCheckpointedEvent({ checkpointId, routeId, turnId, files }),
+        turnPreparedEvent({ checkpointId, routeId, turnId, role: "assistant", prompt: "retry", parentCheckpointId: checkpointId }),
+        turnCommittedEvent({ checkpointId, routeId, turnId }),
+      ]);
+      const child = await bridge.forkRoute({
+        taskId, sessionId, sourceRouteId: routeId, sourceTurnId: turnId, mode: "retry-assistant", routeName: "child",
+      });
+      expect(await fileText(path.join(child.workspaceRoot, "app.txt"))).toBe("snapshot");
+      expect(await fileText(path.resolve(child.workspaceRoot, "../../app.txt"))).toBe("root");
+      await bridge.disposeAll();
+      await restarted.recoverTask(taskId);
+      const recovered = restarted.getRoute(taskId, child.routeId)!;
+      expect(recovered.workspaceRoot).toBe(child.workspaceRoot);
+      expect(await samePath(recovered.userWorkspaceRoot, project)).toBe(true);
+      expect(await fileText(path.join(recovered.workspaceRoot, "app.txt"))).toBe("snapshot");
+      await restarted.releaseTask(taskId);
+      await restarted.deleteTask(taskId);
+      expect(await worktreePaths(repo)).toHaveLength(1);
+    } finally {
+      await bridge.disposeAll();
+      await restarted.disposeAll();
+    }
+  });
+
   it("does not fall back to baseline when worktree creation fails", async () => {
     const repo = await createGitFixture({ "a.txt": "x\n" });
     const failingGit: GitAdapter = {

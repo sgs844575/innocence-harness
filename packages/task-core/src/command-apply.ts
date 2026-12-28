@@ -4,6 +4,7 @@
  * run under the durable apply journal (storeBackedApplyJournal) — a mid-batch
  * crash leaves a rollback record the task-workspace recovery engine consumes.
  */
+import { createHash } from "node:crypto";
 import { hunkReviewedEvent } from "./events";
 import type { TaskEvent } from "./events";
 import type { TaskIdClock } from "./ports";
@@ -11,8 +12,9 @@ import type { TaskState } from "./reducer";
 import type { TaskApplyConflict, TaskApplyJournalHook, TaskCommandStore } from "./command-ports";
 import { TaskCommandError } from "./command-ports";
 import type { TaskCommandDeps } from "./command-types";
-import { appendDurable, assertVersion, patchesOf, statusedHunks } from "./command-shared";
+import { appendDurable, assertVersion, patchesOf, reviewedPatches } from "./command-shared";
 import { prepareRestore } from "./restore-hunk";
+import { isIsolatedRoute, resolveApplyTarget } from "./apply-target";
 
 /**
  * Store-backed durable apply-journal hook: journals land in the task's
@@ -22,13 +24,22 @@ import { prepareRestore } from "./restore-hunk";
  * Exported so hosts and tests construct the identical hook.
  */
 export function storeBackedApplyJournal(
-  store: Pick<TaskCommandStore, "writeArtifact" | "putObject">,
+  store: Pick<TaskCommandStore, "writeArtifact" | "putObject" | "getObject">,
   taskId: string,
 ): TaskApplyJournalHook {
   return {
     write: (journal) =>
       store.writeArtifact(taskId, `apply-journal/${journal.transactionId}.json`, JSON.stringify(journal)),
-    backup: (_path, bytes) => store.putObject(taskId, bytes),
+    async backup(path, bytes) {
+      const expected = createHash("sha256").update(bytes).digest("hex");
+      const key = await store.putObject(taskId, bytes);
+      // 去重命中并不证明旧对象未损坏。核验备份内容后才能允许覆盖工作区。
+      const stored = key === expected ? await store.getObject(taskId, key).catch(() => null) : null;
+      if (!stored || createHash("sha256").update(stored).digest("hex") !== expected) {
+        throw new TaskCommandError("apply-conflict", `Backup verification failed: ${path}`);
+      }
+      return key;
+    },
   };
 }
 
@@ -42,18 +53,21 @@ export async function restoreHunk(
     hunkRef: string;
     expectedVersion: string;
   },
-  context: { events: TaskEvent[]; state: TaskState },
+  context: { events: TaskEvent[]; state: TaskState; workspaceKey: string },
 ): Promise<void> {
   assertVersion(request.expectedVersion, context.events);
   const route = context.state.routes.get(request.routeId);
   if (route === undefined) {
     throw new TaskCommandError("route-not-found", `route not found: ${request.routeId} in task ${request.taskId}`);
   }
+  const target = await resolveApplyTarget(deps, request.taskId, context.state, route, "restore");
+  if (target.workspaceKey !== context.workspaceKey) throw new TaskCommandError("apply-conflict", "Restore target changed");
   const patches = await patchesOf(deps, request.taskId, context.state, route);
   const file = await prepareRestore(deps, request, route.workspaceRoot, patches, context.events);
   const result = await deps.git.applyAccepted({
     mode: "baseline",
-    root: route.workspaceRoot,
+    root: target.root,
+    ...(target.projectPath !== undefined && { projectPath: target.projectPath }),
     files: [file],
     readContent: (hash) => deps.store.getObject(request.taskId, hash),
     // Journaled: restore reverts user-workspace bytes; a mid-batch death
@@ -82,42 +96,40 @@ export async function applyAcceptedFiles(
   taskId: string,
   routeId: string,
   options: { dryRun?: boolean } | undefined,
-  context: { events: TaskEvent[]; state: TaskState },
+  context: { events: TaskEvent[]; state: TaskState; workspaceKey: string },
 ): Promise<{ applied: string[]; conflicts: TaskApplyConflict[] }> {
   const state = context.state;
   const route = state.routes.get(routeId);
   if (route === undefined) {
     throw new TaskCommandError("route-not-found", `route not found: ${routeId} in task ${taskId}`);
   }
-  const patches = await patchesOf(deps, taskId, state, route);
-  const hunks = await statusedHunks(deps, taskId, state, route, context.events);
+  const target = await resolveApplyTarget(deps, taskId, state, route, "apply");
+  if (target.workspaceKey !== context.workspaceKey) throw new TaskCommandError("apply-conflict", "Apply target changed");
+  const patches = await reviewedPatches(deps, taskId, state, route, context.events);
+  const hunks = patches.flatMap((patch) => patch.hunks);
   const unreviewed = hunks.filter((hunk) => hunk.status !== "accepted" && hunk.status !== "restored");
   if (unreviewed.length > 0) {
     throw new TaskCommandError("completion-gate", "completion gate", {
       gate: { unreviewedChanges: unreviewed.length },
     });
   }
-  // Patch hunks are always derived "pending"; the PERSISTED decisions live
-  // on the statused hunks — a file applies only when every hunk of it was
-  // accepted (restored files were reverted and never land).
-  const statusByRef = new Map(hunks.map((hunk) => [hunk.ref, hunk.status]));
+  const excluded = new Set(deps.attribution.decisions(context.events)
+    .filter((decision) => decision.status === "excluded").map((decision) => decision.path));
   const accepted = patches.filter((patch) =>
-    patch.hunks.length > 0 && patch.hunks.every((hunk) => statusByRef.get(hunk.ref) === "accepted"));
-  if (state.mode === "baseline" || state.workspaceKind !== "git") {
-    // Baseline tasks already live in the user workspace: apply is the
-    // confirmation step; restore() has reverted every rejected change.
-    return { applied: accepted.map((patch) => patch.path), conflicts: [] };
+    !excluded.has(patch.path) && patch.hunks.length > 0 && patch.hunks.every((hunk) => hunk.status === "accepted"));
+  for (const patch of accepted) {
+    if (patch.hunks[0]?.fileChange && await deps.workspace.hash(route.workspaceRoot, patch.path) !== patch.after.hash) {
+      throw new TaskCommandError("apply-conflict", `reviewed file changed: ${patch.path}`);
+    }
   }
-  const rawBaseline = await deps.store.readArtifact(taskId, "baseline.json");
-  if (rawBaseline === null) {
-    throw new TaskCommandError("invalid-request", "baseline.json not found for isolated apply");
+  if (!isIsolatedRoute(state, route)) {
+    return { applied: options?.dryRun ? [] : accepted.map((patch) => patch.path), conflicts: [] };
   }
-  const baseline = JSON.parse(rawBaseline) as { root: string };
-  const scan = await deps.workspace.scan(route.workspaceRoot);
-  const contentPath = new Map(scan.files.map((file) => [file.hash ?? "", file.path]));
+  const contentPath = new Map(accepted.map((patch) => [patch.after.hash, patch.path]));
   const input = {
     mode: "isolated" as const,
-    root: baseline.root,
+    root: target.root,
+    ...(target.projectPath !== undefined && { projectPath: target.projectPath }),
     files: accepted.map((patch) => ({
       path: patch.path,
       baseHash: patch.before.hash,
@@ -158,15 +170,5 @@ export async function applyWorkspaceKey(
   if (route === undefined) {
     throw new TaskCommandError("route-not-found", `route not found: ${routeId} in task ${taskId}`);
   }
-  const isolated = state.mode === "isolated" && state.workspaceKind === "git";
-  if (!isolated) return deps.workspace.canonicalKey(route.workspaceRoot);
-  const rawBaseline = await deps.store.readArtifact(taskId, "baseline.json");
-  if (rawBaseline === null) {
-    throw new TaskCommandError("invalid-request", "baseline.json not found for isolated apply");
-  }
-  const baseline = JSON.parse(rawBaseline) as { root?: unknown };
-  if (typeof baseline.root !== "string") {
-    throw new TaskCommandError("invalid-request", "baseline.json has no root");
-  }
-  return deps.workspace.canonicalKey(baseline.root);
+  return (await resolveApplyTarget(deps, taskId, state, route, "apply")).workspaceKey;
 }

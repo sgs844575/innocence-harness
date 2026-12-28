@@ -13,6 +13,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { checkedFilePath } from "@innocenceharness/secure-storage-node";
 import type { GitRunner } from "./git-process.ts";
 import { GitProcessError } from "./git-process.ts";
 import type { GitBaseline } from "./baseline.ts";
@@ -221,8 +222,9 @@ export async function recoverWorktree(git: GitRunner, input: RecoverWorktreeInpu
 
   for (const file of input.checkpointFiles) {
     assertWritableGitPath(file.path);
+    const target = input.baseline.projectPath ? `${input.baseline.projectPath}/${file.path}` : file.path;
     if (file.hash === null) {
-      await fs.rm(path.join(lease.path, ...file.path.split("/")), { force: true });
+      await fs.rm(await checkedFilePath(lease.path, target), { force: true });
       continue;
     }
     let content: Uint8Array;
@@ -236,7 +238,7 @@ export async function recoverWorktree(git: GitRunner, input: RecoverWorktreeInpu
     if (sha256(content) !== file.hash) {
       throw new GitRecoveryError(`task-git: checkpoint content hash mismatch for ${file.path}`);
     }
-    await writeGitFile(lease.path, file.path, content, null);
+    await writeGitFile(lease.path, target, content, null);
   }
 
   return lease;

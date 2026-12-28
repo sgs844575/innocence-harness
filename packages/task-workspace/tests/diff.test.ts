@@ -104,6 +104,7 @@ describe("patch engine diff", () => {
     const patch = await engine.diff(before, after);
     expect(patch).toHaveLength(1);
     expect(patch[0]?.binary).toBe(false);
+    expect(patch[0]?.textLimitExceeded).toBe(true);
     expect(patch[0]?.hunks).toEqual([]);
   });
 

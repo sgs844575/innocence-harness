@@ -1,11 +1,18 @@
 import { createHash } from "node:crypto";
 import type { Hunk } from "./model";
+import type { TaskFilePatch } from "./command-ports";
+
+const emptyHash = createHash("sha256").digest("hex");
+function emptyFileChange(before: string | null, after: string | null) {
+  return (before === null && after === emptyHash) || (after === null && before === emptyHash);
+}
 
 export interface HunkFingerprintInput {
   path: string;
   before: string;
   after: string;
   context: string[];
+  fileChange?: Hunk["fileChange"];
   location?: Hunk["location"];
 }
 
@@ -32,6 +39,14 @@ function normalizeContext(context: string[]): string[] {
  * 但不应影响它的身份。无定位信息的展示区块沿用原有规范化指纹。
  */
 export function fingerprintHunk(input: HunkFingerprintInput): string {
+  if (input.fileChange) {
+    const { beforeHash, afterHash } = input.fileChange;
+    // 早期空文件新增和删除已有精确字节指纹。只在两侧状态可证相同时沿用决定。
+    const identity = emptyFileChange(beforeHash, afterHash)
+      ? [input.path, beforeHash, 0, afterHash !== null, "", ""]
+      : ["whole-file", input.path, beforeHash, afterHash];
+    return createHash("sha256").update(JSON.stringify(identity), "utf8").digest("hex");
+  }
   if (input.location) {
     const { baseHash, beforeOffset, afterExists, encoding } = input.location;
     // 撤回别处的非法字节可能改变整份文件的解码方式，区块只按原始字节识别。
@@ -46,6 +61,19 @@ export function fingerprintHunk(input: HunkFingerprintInput): string {
     path: input.path,
   });
   return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
+/** 补丁层只产生真实的行差异。无行可选时，决策覆盖整个文件，不把内容拼成假文本。 */
+export function reviewItems(patch: TaskFilePatch): Hunk[] {
+  const { path, before, after, binary, textLimitExceeded } = patch;
+  const empty = emptyFileChange(before.hash, after.hash);
+  if (!empty && !binary && !textLimitExceeded && patch.hunks.length) return patch.hunks;
+  const fileChange: NonNullable<Hunk["fileChange"]> = {
+    reason: binary ? "binary" : textLimitExceeded ? "large" : empty ? "empty" : "no-text",
+    beforeHash: before.hash, afterHash: after.hash,
+  };
+  const item = { path, before: "", after: "", context: [], fileChange };
+  return [{ ...item, status: "pending", ref: fingerprintHunk(item) }];
 }
 
 /**

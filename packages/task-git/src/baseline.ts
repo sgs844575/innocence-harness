@@ -17,9 +17,13 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 // Reused (not redefined) so the whole workspace agrees on one containment policy.
-import { checkedFilePath, isSafeRelativePath } from "@innocenceharness/secure-storage-node";
+import { checkedFilePath } from "@innocenceharness/secure-storage-node";
 import type { GitRunner } from "./git-process.ts";
 import { detectGit, readGitStatus, type PorcelainChangeEntry } from "./status.ts";
+import {
+  assertWritableGitPath, captureProjectPath, isGitMetadata, prepareWorktreeProject, resolveProjectRoot,
+} from "./project-path.ts";
+export { assertWritableGitPath, checkedWorktreePath, resolveProjectRoot } from "./project-path.ts";
 
 /** sha256 hex of raw bytes — identical to task-workspace's CAS object keys. */
 export function sha256(content: Uint8Array): string {
@@ -50,28 +54,21 @@ export interface GitBaselineEntry {
 export interface GitBaseline {
   /** Canonical repository toplevel the baseline was captured from. */
   root: string;
+  /** 任务项目相对仓库根的路径。未声明时沿用旧版仓库根。 */
+  projectPath?: string;
   headCommit: string | null;
   branch: string | null;
   /** Every uncommitted change entry, sorted by path. */
   entries: GitBaselineEntry[];
 }
 
-/** Rejects relative paths that could escape a root or reach into .git. */
-export function assertWritableGitPath(relativePath: string): void {
-  if (!isSafeRelativePath(relativePath)) {
-    throw new Error(`task-git: unsafe relative path: ${JSON.stringify(relativePath)}`);
-  }
-  if (relativePath.split("/")[0] === ".git") {
-    throw new Error(`task-git: refusing to write inside .git: ${JSON.stringify(relativePath)}`);
-  }
-}
-
-function joinRepoPath(root: string, relativePath: string): string {
-  return path.join(root, ...relativePath.split("/"));
+function inProject(relativePath: string, projectPath?: string): boolean {
+  return projectPath === undefined || relativePath.startsWith(`${projectPath}/`);
 }
 
 async function readEntryState(root: string, relativePath: string): Promise<{ hash: string | null; mode: number | null }> {
-  const absolute = joinRepoPath(root, relativePath);
+  assertWritableGitPath(relativePath);
+  const absolute = await checkedFilePath(root, relativePath);
   try {
     const [bytes, lstat] = await Promise.all([fs.readFile(absolute), fs.lstat(absolute)]);
     return { hash: sha256(new Uint8Array(bytes)), mode: lstat.mode & 0o7777 };
@@ -88,9 +85,9 @@ async function expandUntrackedDir(root: string, dirRelative: string): Promise<st
   const files: string[] = [];
 
   async function walk(relativeDir: string): Promise<void> {
-    const entries = await fs.readdir(joinRepoPath(root, relativeDir), { withFileTypes: true });
+    const entries = await fs.readdir(await resolveProjectRoot(root, relativeDir), { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.name === ".git") {
+      if (isGitMetadata(entry.name)) {
         continue; // never touch nested repository metadata
       }
       const relativePath = relativeDir === "" ? entry.name : `${relativeDir}/${entry.name}`;
@@ -143,14 +140,25 @@ function trackedEntry(entry: PorcelainChangeEntry, state: { hash: string | null;
  */
 export async function captureBaseline(git: GitRunner, root: string): Promise<GitBaseline> {
   const info = await detectGit(git, root);
+  const projectPath = await captureProjectPath(info.root, root);
   const status = await readGitStatus(git, info.root);
   const entries: GitBaselineEntry[] = [];
+  const movedFrom = new Set<string>();
 
   for (const entry of status.entries) {
+    // 重命名可能跨项目边界，源路径的删除和目标路径的新增分别判定归属。
+    const origPath = entry.origPath && !isGitMetadata(entry.origPath) && inProject(entry.origPath, projectPath)
+      ? entry.origPath : null;
+    if (origPath && entry.xy.includes("R")) movedFrom.add(origPath);
+    if (isGitMetadata(entry.path)) continue;
+    // 未跟踪目录可能折叠到项目的上级，只在项目本身递归。
+    const ancestor = entry.kind === "untracked" && entry.path.endsWith("/") &&
+      projectPath !== undefined && `${projectPath}/`.startsWith(entry.path);
+    if (!ancestor && !inProject(entry.path, projectPath)) continue;
     if (entry.kind === "untracked") {
       if (entry.path.endsWith("/")) {
         // porcelain collapses untracked directories; capture the files
-        for (const filePath of await expandUntrackedDir(info.root, entry.path)) {
+        for (const filePath of await expandUntrackedDir(info.root, ancestor ? projectPath! : entry.path)) {
           entries.push(untrackedEntry(filePath, await readEntryState(info.root, filePath)));
         }
       } else {
@@ -158,11 +166,19 @@ export async function captureBaseline(git: GitRunner, root: string): Promise<Git
       }
       continue;
     }
-    entries.push(trackedEntry(entry, await readEntryState(info.root, entry.path)));
+    entries.push(trackedEntry({ ...entry, origPath }, await readEntryState(info.root, entry.path)));
+  }
+  // 原位置若已创建新文件，优先保留状态清单中该文件的实际记录。
+  for (const entry of entries) movedFrom.delete(entry.path);
+  for (const from of movedFrom) {
+    entries.push({
+      ...untrackedEntry(from, await readEntryState(info.root, from)),
+      xy: "D.", staged: true, untracked: false,
+    });
   }
 
   entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { root: info.root, headCommit: info.headCommit, branch: info.branch, entries };
+  return { root: info.root, ...(projectPath && { projectPath }), headCommit: info.headCommit, branch: info.branch, entries };
 }
 
 const TRANSIENT_RENAME_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
@@ -253,9 +269,12 @@ export async function writeGitFile(
  * the worktree copy; files land as worktree modifications or untracked files.
  */
 export async function overlayBaselineAt(worktreeRoot: string, baseline: GitBaseline): Promise<void> {
+  await resolveProjectRoot(baseline.root, baseline.projectPath);
+  await prepareWorktreeProject(worktreeRoot, baseline.projectPath);
   for (const entry of baseline.entries) {
     assertWritableGitPath(entry.path);
-    const source = joinRepoPath(baseline.root, entry.path);
+    if (!inProject(entry.path, baseline.projectPath)) throw new Error("task-git: baseline outside project");
+    const source = await checkedFilePath(baseline.root, entry.path);
     let content: Uint8Array | null = null;
     let mode: number | null = null;
     try {
@@ -268,7 +287,7 @@ export async function overlayBaselineAt(worktreeRoot: string, baseline: GitBasel
       }
     }
     if (content === null) {
-      await fs.rm(joinRepoPath(worktreeRoot, entry.path), { force: true });
+      await fs.rm(await checkedFilePath(worktreeRoot, entry.path), { force: true });
       continue;
     }
     await writeGitFile(worktreeRoot, entry.path, content, mode);

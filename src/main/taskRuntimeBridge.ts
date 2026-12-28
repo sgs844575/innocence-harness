@@ -23,8 +23,11 @@ import type { SessionPlugin } from "@innocenceharness/harness-electron";
 import type { SessionToolIndex } from "@innocenceharness/harness-electron";
 import { createTaskPlugin, type TaskRuntimePort } from "@innocenceharness/plugin-task";
 import {
+  isGitInternal,
+  recordedWorktreePath,
   reduceTask,
   taskCreatedEvent,
+  taskWorktreePath,
   toTaskHead,
   type Checkpoint,
   type TaskEvent as CoreTaskEvent,
@@ -38,6 +41,7 @@ import {
   createWorkspaceWatcher,
   createWorkspaceWriteLock,
   openTaskRepository,
+  readWorkspaceBytes,
   scanWorkspace,
   type TaskMutationLock,
   type TaskRepository,
@@ -45,8 +49,10 @@ import {
   type WorkspaceWriteLock,
 } from "@innocenceharness/task-workspace";
 import {
+  checkedWorktreePath,
   createGitAdapter,
   GitWorkspaceError,
+  resolveProjectRoot,
   type GitAdapter,
   type GitBaseline,
   type WorktreeLease,
@@ -104,6 +110,8 @@ export interface TaskRuntimeBridgeOptions {
 }
 
 export interface TaskRuntimeBridge {
+  /** 与命令端共享实际的工作树存放目录，包含自定义位置。 */
+  readonly worktreeDir?: string;
   start(request: TaskStartRequest): Promise<TaskHandle>;
   get(taskId: string): TaskHandle | undefined;
   getRoute(taskId: string, routeId: string): TaskHandle | undefined;
@@ -160,16 +168,16 @@ let mintSeq = 0;
 const mintId = (prefix: string) =>
   `${prefix}_${Date.now().toString(36)}_${(mintSeq++).toString(36)}`;
 
-/** .git internals never belong to workspace snapshots or watchers. */
-const isGitInternal = (relativePath: string) =>
-  relativePath === ".git" || relativePath.startsWith(".git/");
-
 export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): TaskRuntimeBridge {
   const git = options.git ?? createGitAdapter();
   const worktreeDir = options.worktreeDir ?? path.join(options.taskStorageDir, "worktrees");
   const log = options.log ?? (() => {});
   const live = new Map<string, LiveTask>();
   const listeners = new Set<(notification: TaskEventNotification) => void>();
+
+  function leasePath(taskId: string, route: Route, baseline: GitBaseline): Promise<string> {
+    return checkedWorktreePath(worktreeDir, recordedWorktreePath(worktreeDir, taskId, route, baseline.projectPath));
+  }
 
   const emit = (taskId: string, event: CoreTaskEvent): void => {
     const notification: TaskEventNotification = { taskId, event };
@@ -229,7 +237,7 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
         try {
           gitLease = await git.createWorktree({
             root: userRoot,
-            path: path.join(worktreeDir, taskId),
+            path: await checkedWorktreePath(worktreeDir, taskWorktreePath(worktreeDir, taskId)),
           });
         } catch (error) {
           // Fail closed: isolated means isolated — NO baseline fallback.
@@ -255,14 +263,15 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
     try {
       if (gitLease && baseline) {
         await git.overlayBaseline(gitLease, baseline);
-        effectiveRoot = gitLease.path;
+        effectiveRoot = await resolveProjectRoot(gitLease.path, baseline.projectPath);
       }
       const snapshot = await scanWorkspace(effectiveRoot);
       const files = snapshot.files.filter((file) => !isGitInternal(file.path));
       for (const file of files) {
         if (file.hash === null) continue;
-        const bytes = await fs.readFile(path.join(effectiveRoot, ...file.path.split("/")));
-        await repository.objects.put(new Uint8Array(bytes));
+        const bytes = await readWorkspaceBytes(effectiveRoot, file.path);
+        if (bytes === null) throw new Error(`checkpoint file missing: ${file.path}`);
+        await repository.objects.put(bytes);
       }
       const checkpoint: Checkpoint = {
         checkpointId,
@@ -345,23 +354,17 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
       const state = reduceTask(events);
       const raw = await repository.storage.storage.readTextFile("baseline.json").catch(() => null);
       if (raw === null) return;
-      const baseline = JSON.parse(raw) as { root?: unknown; headCommit?: unknown };
+      const baseline = JSON.parse(raw) as GitBaseline;
       if (typeof baseline.root !== "string" || typeof baseline.headCommit !== "string") return;
-      for (const route of state.routes.values()) {
-        if (!route.baseCommit || route.parentRouteId === null) continue;
+      for (const route of [...state.routes.values()].reverse()) {
+        const main = route.parentRouteId === null;
+        const baseCommit = route.baseCommit ?? (main ? baseline.headCommit : null);
+        if (!baseCommit || (main && state.mode !== "isolated")) continue;
         await git.destroyWorktree({
           leaseId: `recovered:${taskId}:${route.routeId}`,
           repoRoot: baseline.root,
-          path: route.workspaceRoot,
-          baseCommit: route.baseCommit,
-        });
-      }
-      if (state.mode === "isolated") {
-        await git.destroyWorktree({
-          leaseId: `recovered:${taskId}:main`,
-          repoRoot: baseline.root,
-          path: [...state.routes.values()].find((route) => route.parentRouteId === null)?.workspaceRoot ?? path.join(worktreeDir, taskId),
-          baseCommit: baseline.headCommit,
+          path: await leasePath(taskId, route, baseline),
+          baseCommit,
         });
       }
     } catch (error) {
@@ -383,10 +386,10 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
       await route.watcher.stop().catch((error) => log("warn", "task watcher stop failed", String(error)));
     }
     const leases = [...task.routes.values()].flatMap((route) => route.lease ? [route.lease] : []);
-    for (const lease of leases) {
+    for (const lease of leases.reverse()) {
       if (destroyWorktree) {
-        await git
-          .destroyWorktree(lease)
+        await checkedWorktreePath(worktreeDir, lease.path)
+          .then(() => git.destroyWorktree(lease))
           .catch((error) => log("error", "task worktree destroy failed", String(error)));
       } else {
         // closeLease releases NOTHING on disk — every route worktree survives
@@ -438,6 +441,7 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
   };
 
   return {
+    worktreeDir,
     start: startTask,
     get: (taskId) => live.get(taskId)?.handle,
     getRoute: (taskId, routeId) => live.get(taskId)?.routes.get(routeId)?.handle,
@@ -515,6 +519,7 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
       // snapshot tasks have no worktree/baseline to recover (see fork.ts).
       const raw = await repository.storage.storage.readTextFile("baseline.json");
       const baseline = JSON.parse(raw) as GitBaseline;
+      const userWorkspaceRoot = await resolveProjectRoot(baseline.root, baseline.projectPath);
       const locks = options.locks ?? {
         task: createTaskMutationLock(repository.storage.locksStorage),
         workspace: createWorkspaceWriteLock(repository.storage.locksStorage),
@@ -528,7 +533,7 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
           if (route.baseCommit && (route.parentRouteId !== null || state.mode === "isolated")) {
             lease = await git.recoverWorktree({
               root: baseline.root,
-              path: route.workspaceRoot,
+              path: await leasePath(taskId, route, baseline),
               baseCommit: route.baseCommit,
               baseline,
               checkpointFiles: checkpoint.files.map((file) => ({ path: file.path, hash: file.hash })),
@@ -552,7 +557,7 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
             mode: state.mode,
             workspaceKind: state.workspaceKind,
             workspaceRoot: route.workspaceRoot,
-            userWorkspaceRoot: baseline.root,
+            userWorkspaceRoot,
             baselineCheckpointId: state.routes.get("main")?.checkpointId ?? route.checkpointId,
             port,
           });
@@ -566,7 +571,7 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
           baseline,
           taskLock: locks.task,
           workspaceLock: locks.workspace,
-          workspaceRoot: baseline.root,
+          workspaceRoot: userWorkspaceRoot,
           routes,
         });
         return state;

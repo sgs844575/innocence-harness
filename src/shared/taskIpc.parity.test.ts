@@ -4,8 +4,8 @@
 // type to task-core's TaskEvent union (or removing one) fails `npm run
 // typecheck` here instead of silently desyncing the renderer push channel.
 import { describe, expect, it } from "vitest";
-import type { TaskEvent } from "@innocenceharness/task-core";
-import type { TaskEventKind } from "./taskIpc";
+import type { Hunk, TaskEvent } from "@innocenceharness/task-core";
+import type { TaskEventKind, TaskHunkDto } from "./taskIpc";
 
 /** Mutual-extends equality: true only when A and B are the same union. */
 type Eq<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -16,6 +16,7 @@ export type _TaskEventKindMatchesTaskEventType = AssertTrue<Eq<TaskEventKind, Ta
 export type _EveryCoreKindMirrored = AssertTrue<TaskEvent["type"] extends TaskEventKind ? true : false>;
 // ...and the mirror contains nothing task-core does not (no dead kinds).
 export type _NoDeadMirroredKinds = AssertTrue<TaskEventKind extends TaskEvent["type"] ? true : false>;
+export type _FileChangeMatchesCore = AssertTrue<Eq<TaskHunkDto["fileChange"], Hunk["fileChange"]>>;
 
 describe("TaskEventKind parity (compile-time)", () => {
   it("runs (the assertions are enforced by tsc via the exported types above)", () => {

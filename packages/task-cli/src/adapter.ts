@@ -78,7 +78,7 @@ export interface TaskCliAdapter {
   }): Promise<void>;
   validate(taskId: string, routeId: string): Promise<TaskValidationResult>;
   complete(request: { taskId: string; confirmValidationFailure: boolean }): Promise<void>;
-  applyAccepted(taskId: string, routeId: string): Promise<{ applied: string[]; conflicts: TaskApplyConflict[] }>;
+  applyAccepted(taskId: string, routeId: string, options?: { dryRun?: boolean }): Promise<{ applied: string[]; conflicts: TaskApplyConflict[] }>;
   recover(taskId: string): Promise<TaskGetResult>;
   delete(taskId: string): Promise<void>;
   recoveryWarnings(taskId: string): Promise<string[]>;
@@ -120,7 +120,7 @@ export function createTaskCliAdapter(deps: TaskCliAdapterDeps): TaskCliAdapter {
     resolveConflict: (request) => service.resolveConflict(request),
     validate: (taskId, routeId) => service.validate(taskId, routeId),
     complete: (request) => service.complete(request),
-    applyAccepted: (taskId, routeId) => service.applyAccepted(taskId, routeId),
+    applyAccepted: (taskId, routeId, options) => service.applyAccepted(taskId, routeId, options),
     recover: (taskId) => service.recover(taskId),
     delete: (taskId) => service.delete(taskId),
     recoveryWarnings: (taskId) => service.recoveryWarnings(taskId),
@@ -129,8 +129,8 @@ export function createTaskCliAdapter(deps: TaskCliAdapterDeps): TaskCliAdapter {
       return emit(renderTaskSummary(await service.get(taskId)));
     },
     async renderReview(taskId, routeId) {
-      const hunks = await service.listHunks(taskId, routeId);
       const changes = await service.getChanges(taskId, routeId);
+      const hunks = changes.flatMap((change) => change.hunks);
       return emit([...renderChanges(changes), ...renderHunks(hunks)]);
     },
     async renderRouteList(taskId) {

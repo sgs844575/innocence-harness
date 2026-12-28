@@ -12,7 +12,7 @@
 import fs from "node:fs/promises";
 import { checkedFilePath, type SecureStorage } from "@innocenceharness/secure-storage-node";
 import { sha256Bytes, type ContentStore } from "./content-store.ts";
-import { diskHash } from "./scanner.ts";
+import { diskHash, resolveWorkspaceFile } from "./scanner.ts";
 
 export interface ApplyJournalEntry {
   /** Workspace-relative path. */
@@ -157,6 +157,9 @@ export async function recoverApplyJournals(
       await deleteJournal(storage, journal.transactionId);
       continue;
     }
+    // 重放旧日志前整批校验路径，不能在已回滚其他条目后才发现涉及仓库元数据。
+    const root = await fs.realpath(journal.root);
+    for (const entry of journal.entries) resolveWorkspaceFile(root, entry.path);
     const allApplied = journal.entries.every((entry) => entry.applied);
     const allDesiredPresent =
       allApplied &&
