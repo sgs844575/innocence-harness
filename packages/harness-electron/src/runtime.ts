@@ -147,8 +147,13 @@ export class HarnessRuntime {
       let fatalError: string | undefined;
       let doneCompletion: TurnCompletion | undefined;
       signal?.throwIfAborted();
-      await writes.prompt();
+      request.beforePrompt?.(agent.workspaceRoot);
       signal?.throwIfAborted();
+      const promptWritten = await writes.prompt();
+      signal?.throwIfAborted();
+      if (request.onTurnStart && !promptWritten && (this.options.persistDir || this.options.transcriptFileFor)) {
+        throw new Error("Session prompt could not be saved");
+      }
       if (this.cache.peek(key)?.session !== agent) throw sessionDisposedError(key);
       const unsubscribe = agent.on((event) => {
         if (event.type === "turnStart") writes.capture();
@@ -181,7 +186,14 @@ export class HarnessRuntime {
         const identity: ExecutionScopeIdentity = request.taskId
           ? { sessionId: request.sessionId, taskId: request.taskId, routeId }
           : { sessionId: request.sessionId, routeId };
-        summary = await agent.run(request.text, controller.signal, identity, origin);
+        request.onTurnStart?.();
+        try {
+          summary = await agent.run(request.text, controller.signal, identity, origin);
+        } catch (error) {
+          // 消息处理器可能在模型循环开始前响应取消。已发布的占位也须收到唯一的终态。
+          if (!request.onTurnStart || !controller.signal.aborted) throw error;
+          summary = { completion: { aborted: true, finishReason: "aborted" as const } };
+        }
       } finally {
         unsubscribe();
       }

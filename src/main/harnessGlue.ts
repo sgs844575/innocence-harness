@@ -11,6 +11,7 @@ import { createAutomationService, type AutomationCandidate, type AutomationServi
 import { createAutomationLifecycle, type AutomationLifecycle } from "./automationLifecycle";
 import { createAutomationStore } from "./automationStore";
 import { createAutomationRuntimeDispatch } from "./automationRuntimeAdapter";
+import { createManualAutomation } from "./manualAutomation";
 import { createLazyNotifySink } from "./notifySink";
 import { createAutomationCandidateService, createCommitMessageService, createStructuredOutputPort, type CommitMessageService } from "@innocenceharness/harness-ai-runtime";
 import type { ProviderModel } from "@innocenceharness/harness-providers";
@@ -220,6 +221,30 @@ let automationService: AutomationService | undefined;
 let automationLifecycle: AutomationLifecycle | undefined | null;
 let automationStartupPending = false;
 
+const manualAutomation = createManualAutomation({
+  service: getAutomationService,
+  session(id) {
+    if (automationLifecycle === null) throw new Error("Automation lifecycle disposed");
+    settingsRecovery.assertReady();
+    return sessions.requireSessionHistory(id);
+  },
+  binding: (id) => sessionTaskRoutes.get(id),
+  fallbackRoot: () => committedSettings().workspaceRoot,
+  getRoute: (taskId, routeId) => getTaskBridge().getRoute(taskId, routeId),
+  publish(event) {
+    sessions.insertAutomationTurn(event.sessionId, event.index, event.prompt, event.assistant);
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) {
+      const messageOrder = sessions.listMessages(event.sessionId).map((message) => message.id);
+      win.webContents.send(IPC.chatAutomationStarted, { ...event, messageOrder });
+    }
+    broadcastSessions();
+    broadcastSidebar();
+  },
+});
+
+export const runAutomationOnce = manualAutomation.run;
+
 /** Loop 载荷解析：服务未建/查无定义/载荷无效都返回 undefined，回合回退非 loop 路径。 */
 function automationLoopTargetOf(id: string): { name: string; loopFile: string } | undefined {
   const service = automationService ?? getAutomationService();
@@ -243,6 +268,7 @@ function getAutomationService(): AutomationService {
     timeoutMs: 60_000,
     dispatch: createAutomationRuntimeDispatch({
       runtime,
+      prepareManualTurn: manualAutomation.prepare,
       sessionExists: (sessionId) => {
         if (!sessions.getSession(sessionId)) return false;
         sessions.requireSessionHistory(sessionId);
@@ -405,7 +431,8 @@ export function listAutomations() {
 
 export async function triggerAutomation(input: Parameters<AutomationService["trigger"]>[1] & { id: string }) {
   if (automationLifecycle === null) throw new Error("Automation lifecycle disposed");
-  return getAutomationService().trigger(input.id, input);
+  const { id, runOnce: _runOnce, ...request } = input;
+  return getAutomationService().trigger(id, request);
 }
 
 function settingsFile(): string {
@@ -981,6 +1008,8 @@ export function getTaskHandle(taskId: string): { sessionId: string } | undefined
 export function sendChatTurn(sessionId: string, text: string, attachments: readonly AttachmentPart[] = []): string {
   const id = messageId();
   let placeholderAppended = false;
+  let promoteSteer: (() => void) | undefined;
+  let steeredInputId: string | undefined;
   const ensureAssistantPlaceholder = () => {
     if (placeholderAppended) return;
     placeholderAppended = true;
@@ -990,7 +1019,7 @@ export function sendChatTurn(sessionId: string, text: string, attachments: reado
       parts: [],
       createdAt: Date.now(),
       streaming: true,
-    });
+    }, steeredInputId);
     broadcastSessions();
   };
   const binding = sessionTaskRoutes.get(sessionId);
@@ -1015,7 +1044,16 @@ export function sendChatTurn(sessionId: string, text: string, attachments: reado
     // 同步落定通知：started/queued 立即落助手占位（与既有行为一致）；
     // steered 跳过——并入在跑回合；运行结束未消费被升级为 queued 时补落。
     onDisposition: (disposition) => {
-      if (disposition !== "steered") ensureAssistantPlaceholder();
+      if (disposition === "steered") {
+        steeredInputId = sessions.placeSteeredInput(sessionId);
+        promoteSteer = manualAutomation.steered(sessionId);
+        return;
+      }
+      if (disposition === "queued") {
+        promoteSteer?.();
+        promoteSteer = undefined;
+      }
+      ensureAssistantPlaceholder();
     },
   });
   return id;

@@ -3,6 +3,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AttachmentPart,
+  ChatAutomationStartedEvent,
   ChatContextUsageSnapshot,
   ChatMessage,
   ChatPermissionEvent,
@@ -109,6 +110,345 @@ afterEach(() => {
   bridge.chatPendingPermissions = vi.fn();
   bridge.onChatPermissionSettled = vi.fn();
   localOwners.splice(0).forEach((owner) => owner.dispose());
+});
+
+describe("手动自动化消息同步", () => {
+  const event: ChatAutomationStartedEvent = {
+    sessionId: "s1", index: 1,
+    prompt: { id: "auto-u", role: "user", parts: [{ type: "text", text: "Check status." }], createdAt: 2 },
+    assistant: { id: "auto-a", role: "assistant", parts: [], createdAt: 3, streaming: true },
+  };
+  const old: ChatMessage = { id: "old", role: "assistant", parts: [{ type: "text", text: "Old." }], createdAt: 1 };
+  function observe() {
+    const off = vi.fn();
+    const subscribe = vi.fn<InnocenceCodeApi["onChatAutomationStarted"]>(() => off);
+    window.innocencecode = { ...window.innocencecode, onChatAutomationStarted: subscribe };
+    const mounted = mount();
+    expect(subscribe).toHaveBeenCalledOnce();
+    return { ...mounted, started: subscribe.mock.calls[0]![0], off };
+  }
+
+  const reply = { sessionId: "s1", messageId: "auto-a" };
+  const completion = { finishReason: "stop" as const, aborted: false };
+  const finished: ChatMessage = {
+    ...event.assistant, streaming: false, parts: [{ type: "text", text: "Full reply." }],
+  };
+
+  it("核对终答期间紧随完成通知到达的错误仍附在正确正文之后", async () => {
+    const delayed = deferred<ChatMessage[]>();
+    const refresh = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise).mockReturnValueOnce(refresh.promise);
+    const { result } = observe();
+    act(() => bridge.onChatDelta.mock.calls[0]![0]({ ...reply, delta: "Yes." }));
+    await act(async () => delayed.resolve([{ ...event.assistant, parts: [{ type: "text", text: "Yes." }] }]));
+    act(() => {
+      bridge.onChatDone.mock.calls[0]![0]({ ...reply, completion });
+      bridge.onChatError.mock.calls[0]![0]({ ...reply, error: "failed" });
+    });
+    await act(async () => refresh.resolve([{ ...finished, parts: [{ type: "text", text: "Yes.Yes." }] }]));
+    expect(result.current.messages[0]).toMatchObject({
+      parts: [{ text: "Yes.Yes.\n\n⚠ failed" }], completion, streamFailed: true, streaming: false,
+    });
+    expect(bridge.listMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])("核对终答时按唯一的调用与实例编号保留实时预审信息（回读前结束 %s）", async (early) => {
+    const delayed = deferred<ChatMessage[]>();
+    const head = { type: "text" as const, text: "Before." };
+    const call = { type: "toolCall" as const, id: "x", invocationId: "key", toolName: "Read", args: {} };
+    const output = { type: "toolResult" as const, toolCallId: "x", invocationId: "key", content: "OK", isError: false };
+    const precheck = { decision: "allow" as const, reason: "Read only." };
+    const parts = [head, call, output, { type: "text" as const, text: "After." }];
+    bridge.listMessages.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce([{ ...finished, parts }]);
+    const { result } = observe();
+    const done = () => bridge.onChatDone.mock.calls[0]![0]({ ...reply, completion });
+    act(() => {
+      bridge.onChatTool.mock.calls[0]![0]({ ...reply, part: call });
+      bridge.onChatTool.mock.calls[0]![0]({ ...reply, part: { ...output, precheck } });
+      bridge.onChatDelta.mock.calls[0]![0]({ ...reply, delta: "After." });
+      if (early) done();
+    });
+    await act(async () => delayed.resolve([{ ...event.assistant, parts: [call] }]));
+    if (!early) await act(async () => { done(); });
+    expect(result.current.messages[0]?.parts).toEqual([head, call, { ...output, precheck }, parts[3]]);
+    expect(output).not.toHaveProperty("precheck");
+  });
+
+  it.each(["text", "thinking"] as const)("回读尾部 %s 仍在增长时不重复中间工具，终答保留预审", async (type) => {
+    const delayed = deferred<ChatMessage[]>();
+    const head = { type: "thinking" as const, text: "Base early" };
+    const call = { type: "toolCall" as const, id: "x", invocationId: "key", toolName: "Read", args: {} };
+    const output = { type: "toolResult" as const, toolCallId: "x", invocationId: "key", content: "OK", isError: false };
+    const precheck = { decision: "allow" as const, reason: "Read only." };
+    const tail = { type, text: "ab" };
+    bridge.listMessages.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce([
+      { ...finished, parts: [head, call, output, tail] },
+    ]);
+    const { result } = observe();
+    const emit = (type === "text" ? bridge.onChatDelta : bridge.onChatThinking).mock.calls[0]![0];
+    act(() => {
+      bridge.onChatThinking.mock.calls[0]![0]({ ...reply, delta: " early" });
+      bridge.onChatTool.mock.calls[0]![0]({ ...reply, part: call });
+      bridge.onChatTool.mock.calls[0]![0]({ ...reply, part: { ...output, precheck } });
+      emit({ ...reply, delta: "a" });
+      emit({ ...reply, delta: "b" });
+    });
+    await act(async () => delayed.resolve([{ ...event.assistant, parts: [head, call, output, { type, text: "a" }] }]));
+    const expected = [head, call, { ...output, precheck }, tail];
+    expect(result.current.messages[0]?.parts).toEqual(expected);
+    await act(async () => { bridge.onChatDone.mock.calls[0]![0]({ ...reply, completion }); });
+    expect(result.current.messages[0]?.parts).toEqual(expected);
+  });
+
+  it.each([true, false])("相同文本可能是实际重复的增量，终态只核对本条回复一次（重复 %s）", async (repeat) => {
+    const delayed = deferred<ChatMessage[]>();
+    const refresh = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise).mockReturnValueOnce(refresh.promise);
+    bridge.sendMessage.mockResolvedValueOnce({ messageId: "next" });
+    const { result } = observe();
+    act(() => bridge.onChatDelta.mock.calls[0]![0]({ ...reply, delta: "Yes." }));
+    await act(async () => delayed.resolve([old, event.prompt, { ...event.assistant, parts: [{ type: "text", text: "Yes." }] }]));
+    act(() => bridge.onChatDone.mock.calls[0]![0]({ ...reply, completion }));
+    await act(async () => result.current.send("Next."));
+    const text = repeat ? "Yes.Yes." : "Yes.";
+    await act(async () => refresh.resolve([{ ...finished, parts: [{ type: "text", text }] }]));
+    expect(result.current.messages).toMatchObject([old, event.prompt, {
+      id: reply.messageId, streaming: false, completion, parts: [{ type: "text", text }],
+    }, { role: "user", parts: [{ text: "Next." }] }]);
+    expect(result.current.streaming).toBe(true);
+    expect(bridge.listMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it("离开再返回同一会话不接收上次终答的迟到核对", async () => {
+    const delayed = deferred<ChatMessage[]>();
+    const refresh = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise).mockReturnValueOnce(refresh.promise)
+      .mockResolvedValueOnce([]).mockResolvedValueOnce([event.prompt, finished]);
+    const { result, rerender } = observe();
+    act(() => bridge.onChatDelta.mock.calls[0]![0]({ ...reply, delta: "Yes." }));
+    await act(async () => delayed.resolve([{ ...event.assistant, parts: [{ type: "text", text: "Yes." }] }]));
+    act(() => bridge.onChatDone.mock.calls[0]![0]({ ...reply, completion }));
+    expect(bridge.listMessages).toHaveBeenCalledTimes(2);
+    rerender({ id: "s2" });
+    await waitFor(() => expect(result.current.historyLoading).toBe(false));
+    rerender({ id: "s1" });
+    await waitFor(() => expect(result.current.messages).toEqual([event.prompt, finished]));
+    await act(async () => refresh.resolve([{ ...finished, parts: [{ type: "text", text: "Old." }] }]));
+    expect(result.current.messages).toEqual([event.prompt, finished]);
+  });
+
+  it.each(["prefix-", "prefix-middle-"])("进行中的历史 %s 与回读期间及之后的增量各保留一次", async (text) => {
+    const delayed = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise);
+    const { result } = observe();
+    act(() => bridge.onChatDelta.mock.calls[0]![0]({ ...reply, delta: "middle-" }));
+    await act(async () => delayed.resolve([old, event.prompt, { ...event.assistant, parts: [{ type: "text", text }] }]));
+    expect(result.current.messages.at(-1)?.parts).toEqual([{ type: "text", text: "prefix-middle-" }]);
+    act(() => {
+      bridge.onChatDelta.mock.calls[0]![0]({ ...reply, delta: "end" });
+      bridge.onChatDone.mock.calls[0]![0]({ ...reply, completion });
+    });
+    expect(result.current.messages).toMatchObject([old, event.prompt, {
+      id: reply.messageId, parts: [{ type: "text", text: "prefix-middle-end" }], completion, streaming: false,
+    }]);
+  });
+
+  it.each(["delta", "thinking"])("回读只包含首段 %s 时，合并后的实况不重复该片段", async (kind) => {
+    const delayed = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise);
+    const { result } = observe();
+    const emit = (kind === "delta" ? bridge.onChatDelta : bridge.onChatThinking).mock.calls[0]![0];
+    const type = kind === "delta" ? "text" : "thinking";
+    act(() => {
+      emit({ ...reply, delta: "middle-" });
+      emit({ ...reply, delta: "end" });
+    });
+    await act(async () => delayed.resolve([{ ...event.assistant, parts: [{ type, text: "prefix-middle-" }] }]));
+    expect(result.current.messages[0]?.parts).toEqual([{ type, text: "prefix-middle-end" }]);
+    expect(result.current.streaming).toBe(true);
+  });
+
+  it.each([0, 1, 2, 3, 4])("回读已包含 %i 个实时片段时，思考、工具和正文不丢失或重复", async (included) => {
+    const delayed = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise);
+    const { result } = observe();
+    const call = { type: "toolCall" as const, id: "tool", invocationId: "run", toolName: "Read", args: {} };
+    const output = { type: "toolResult" as const, toolCallId: "tool", invocationId: "run", content: "Read.", isError: false };
+    const prefix = { type: "thinking" as const, text: "Earlier. " };
+    const combined = { ...prefix, text: "Earlier. Later." };
+    const parts = [combined, call, output, { type: "text" as const, text: "Answer." }];
+    act(() => {
+      bridge.onChatThinking.mock.calls[0]![0]({ ...reply, delta: "Later." });
+      bridge.onChatTool.mock.calls[0]![0]({ ...reply, part: call });
+      bridge.onChatTool.mock.calls[0]![0]({ ...reply, part: output });
+      bridge.onChatDelta.mock.calls[0]![0]({ ...reply, delta: "Answer." });
+    });
+    await act(async () => delayed.resolve([event.prompt, {
+      ...event.assistant, parts: included ? structuredClone(parts.slice(0, included)) : [prefix],
+    }]));
+    expect(result.current.messages.at(-1)?.parts).toEqual(parts);
+    act(() => bridge.onChatDone.mock.calls[0]![0]({ ...reply, completion }));
+    expect(result.current.messages.at(-1)).toMatchObject({ parts, completion, streaming: false });
+    expect(result.current.streaming).toBe(false);
+  });
+
+  it.each(["done", "delta-done", "error"])("打开已经运行的任务，历史返回前收到 %s 只补读一次并保留终态", async (kind) => {
+    const delayed = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce([old, event.prompt, finished]);
+    const { result } = observe();
+    act(() => {
+      if (kind === "delta-done") bridge.onChatDelta.mock.calls[0]![0]({ ...reply, delta: "reply." });
+      if (kind === "error") bridge.onChatError.mock.calls[0]![0]({ ...reply, error: "failed" });
+      else bridge.onChatDone.mock.calls[0]![0]({ ...reply, completion });
+    });
+    await act(async () => delayed.resolve([old, event.prompt, event.assistant]));
+    expect(result.current.streaming).toBe(false);
+    expect(result.current.messages).toHaveLength(3);
+    expect(result.current.messages.at(-1)).toMatchObject(kind === "error"
+      ? { streaming: false, streamFailed: true, parts: [{ text: "Full reply.\n\n⚠ failed" }] }
+      : { ...finished, completion });
+    expect(bridge.listMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["done", "delta-done", "error"])("终态 %s 后补读失败仍保留已有历史和实时回复", async (kind) => {
+    const delayed = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise).mockRejectedValueOnce(new Error("busy"));
+    const { result } = observe();
+    act(() => {
+      if (kind === "delta-done") bridge.onChatDelta.mock.calls[0]![0]({ ...reply, delta: "Tail." });
+      if (kind === "error") bridge.onChatError.mock.calls[0]![0]({ ...reply, error: "failed" });
+      else bridge.onChatDone.mock.calls[0]![0]({ ...reply, completion });
+    });
+    await act(async () => delayed.resolve([old, event.prompt, event.assistant]));
+    expect(result.current.historyRecovery).toBeUndefined();
+    expect(result.current.streaming).toBe(false);
+    expect(result.current.messages).toMatchObject([old, event.prompt, kind === "error"
+      ? { streaming: false, streamFailed: true, parts: [{ text: "\n\n⚠ failed" }] }
+      : { streaming: false, completion, parts: kind === "done" ? [] : [{ text: "Tail." }] }]);
+    expect(bridge.listMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it("工具事件和完成通知都先于历史回包，补读失败时保留思考及工具片段", async () => {
+    const delayed = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise).mockRejectedValueOnce(new Error("busy"));
+    const { result } = observe();
+    const call = { type: "toolCall" as const, id: "read", invocationId: "turn", toolName: "Read", args: {} };
+    act(() => {
+      bridge.onChatThinking.mock.calls[0]![0]({ ...reply, delta: "Later." });
+      bridge.onChatTool.mock.calls[0]![0]({ ...reply, part: call });
+      bridge.onChatDone.mock.calls[0]![0]({ ...reply, completion });
+    });
+    await act(async () => delayed.resolve([event.prompt, { ...event.assistant, parts: [{ type: "thinking", text: "Earlier. " }] }]));
+    expect(result.current.messages.at(-1)).toMatchObject({
+      parts: [{ type: "thinking", text: "Earlier. Later." }, call], completion, streaming: false,
+    });
+  });
+
+  it.each(["switch", "unmount"])("补读未完时 %s 会使旧请求失效", async (leave) => {
+    const delayed = deferred<ChatMessage[]>();
+    const refresh = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise).mockReturnValueOnce(refresh.promise).mockResolvedValueOnce([old]);
+    const { result, rerender, unmount, off } = observe();
+    act(() => bridge.onChatDone.mock.calls[0]![0]({ ...reply, completion }));
+    await act(async () => delayed.resolve([event.prompt, event.assistant]));
+    expect(bridge.listMessages).toHaveBeenCalledTimes(2);
+    if (leave === "switch") {
+      rerender({ id: "s2" });
+      await waitFor(() => expect(result.current.messages).toEqual([old]));
+    } else unmount();
+    await act(async () => refresh.resolve([event.prompt, finished]));
+    if (leave === "switch") expect(result.current.messages).toEqual([old]);
+    else expect(off).toHaveBeenCalledOnce();
+    expect(bridge.queryContextUsage).not.toHaveBeenCalledWith("s1");
+  });
+
+  it("宿主补读只返回空终态时不丢本地回复，完成与错误共用一次补读", async () => {
+    const delayed = deferred<ChatMessage[]>();
+    const refresh = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise).mockReturnValueOnce(refresh.promise);
+    const { result } = observe();
+    act(() => {
+      bridge.onChatDelta.mock.calls[0]![0]({ ...reply, delta: "Reply." });
+      bridge.onChatDone.mock.calls[0]![0]({ ...reply, completion });
+    });
+    await act(async () => delayed.resolve([event.prompt, event.assistant]));
+    act(() => bridge.onChatError.mock.calls[0]![0]({ ...reply, error: "failed" }));
+    await act(async () => refresh.resolve([event.prompt, { ...event.assistant, streaming: false }]));
+    expect(result.current.messages.at(-1)).toMatchObject({
+      parts: [{ text: "Reply.\n\n⚠ failed" }], completion, streaming: false, streamFailed: true,
+    });
+    expect(bridge.listMessages).toHaveBeenCalledTimes(2);
+  });
+
+  it("回读已含最新终答时不重复读取或拼接增量", async () => {
+    const delayed = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise);
+    const { result } = observe();
+    act(() => {
+      bridge.onChatDelta.mock.calls[0]![0]({ ...reply, delta: "reply." });
+      bridge.onChatDone.mock.calls[0]![0]({ ...reply, completion });
+    });
+    await act(async () => delayed.resolve([event.prompt, finished]));
+    expect(result.current.messages).toEqual([event.prompt, { ...finished, completion }]);
+    expect(bridge.listMessages).toHaveBeenCalledOnce();
+  });
+
+  it("仅接收当前会话并沿用原增量、停止和完成路径，卸载时取消订阅", async () => {
+    bridge.listMessages.mockResolvedValueOnce([old]);
+    bridge.stopMessage.mockResolvedValueOnce(undefined);
+    const { result, started, unmount, off } = observe();
+    await waitFor(() => expect(result.current.messages).toEqual([old]));
+    act(() => started({ ...event, sessionId: "elsewhere" }));
+    expect(result.current.messages).toEqual([old]);
+    act(() => started(event));
+    expect(result.current.messages).toEqual([old, event.prompt, event.assistant]);
+    expect(result.current.streaming).toBe(true);
+    await act(async () => result.current.stop());
+    expect(bridge.stopMessage).toHaveBeenCalledWith("s1", "auto-a");
+    act(() => {
+      bridge.onChatDelta.mock.calls[0]![0]({ sessionId: "s1", messageId: "auto-a", delta: "Done." });
+      bridge.onChatDone.mock.calls[0]![0]({ sessionId: "s1", messageId: "auto-a" });
+      started(event);
+    });
+    expect(result.current.streaming).toBe(false);
+    expect(result.current.messages.at(-1)?.parts).toEqual([{ type: "text", text: "Done." }]);
+    unmount();
+    expect(off).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])("迟到的历史不能覆盖执行期间的输入、增量和完成记录（历史含占位 %s）", async (hasPlaceholder) => {
+    const delayed = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise);
+    bridge.sendMessage.mockResolvedValueOnce({ messageId: "queued" });
+    const { result, started } = observe();
+    const completion = { finishReason: "stop", aborted: false };
+    expect(result.current.historyLoading).toBe(true);
+    act(() => {
+      started(event);
+      bridge.onChatDelta.mock.calls[0]![0]({ sessionId: "s1", messageId: "auto-a", delta: "Completed." });
+      bridge.onChatDone.mock.calls[0]![0]({ sessionId: "s1", messageId: "auto-a", completion });
+    });
+    await act(async () => result.current.send("Next prompt."));
+    await act(async () => delayed.resolve(hasPlaceholder ? [old, event.prompt, event.assistant] : [old]));
+    expect(result.current.messages).toMatchObject([
+      old, event.prompt, { id: "auto-a", streaming: false, parts: [{ type: "text", text: "Completed." }], completion },
+      { role: "user", parts: [{ type: "text", text: "Next prompt." }] },
+    ]);
+    expect(result.current.streaming).toBe(true);
+  });
+
+  it("切换会话后丢弃前一会话正在等待回读的执行", async () => {
+    const delayed = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce([old]);
+    const { result, started, rerender } = observe();
+    act(() => started(event));
+    rerender({ id: "s2" });
+    await waitFor(() => expect(result.current.historyLoading).toBe(false));
+    await act(async () => delayed.resolve([event.prompt, event.assistant]));
+    act(() => started(event));
+    expect(result.current.messages).toEqual([old]);
+    expect(result.current.streaming).toBe(false);
+  });
 });
 
 describe("useChatStream 历史恢复", () => {

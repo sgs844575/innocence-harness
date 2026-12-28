@@ -7,6 +7,7 @@ import { Check, ChevronDown } from "lucide-react";
 export interface SelectOption {
   value: string;
   label: string;
+  title?: string;
   icon?: ReactNode;
   group?: string;
 }
@@ -55,7 +56,7 @@ export function Select({
           type="button"
           disabled={disabled}
           aria-label={ariaLabel}
-          title={ariaLabel}
+          title={current?.title ?? ariaLabel}
           className={iconOnly ? "grid h-7 w-5 shrink-0 place-items-center rounded-r-lg text-(--color-muted) hover:bg-(--color-hover) focus-visible:outline-2 focus-visible:outline-(--color-accent) disabled:opacity-45" : `flex h-8 min-w-0 items-center justify-between gap-2 border border-(--color-border) bg-(--color-surface) px-2.5 text-(--color-foreground) outline-none focus-visible:border-(--color-accent) ${pill ? "max-w-64 rounded-(--radius-pill)" : "min-w-36 rounded-md"} ${fullWidth ? "w-full" : ""}`}
         >
           {!iconOnly && icon && <span className="shrink-0 text-(--color-muted)" aria-hidden>{icon}</span>}
@@ -72,7 +73,7 @@ export function Select({
           type="button"
           disabled={disabled}
           aria-pressed={option.value === value}
-          title={option.value}
+          title={option.title ?? option.value}
           onClick={() => {
             onChange(option.value);
             setOpen(false);

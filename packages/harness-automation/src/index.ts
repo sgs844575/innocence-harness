@@ -28,6 +28,8 @@ export interface AutomationLoopPayload {
 /** Result of one controlled dispatch; `productive: false` signals an idle turn. */
 export interface DispatchOutcome {
   productive?: boolean;
+  /** 仅单次手动运行返回实际终态，独立于循环步频的产出信号。 */
+  status?: "completed" | "failed" | "cancelled";
 }
 
 export interface AutomationDefinition {
@@ -53,6 +55,7 @@ export interface AutomationDispatchRequest {
   automationId: string;
   candidate: StoredAutomationCandidate;
   trigger: "manual" | "schedule" | "idle";
+  runOnce?: true;
   sessionId: string;
   taskId?: string;
   routeId: string;
@@ -92,6 +95,8 @@ export interface AutomationService {
   cancelPending?(): Promise<void>;
   trigger(id: string, input: {
     trigger: "manual" | "schedule" | "idle";
+    /** 仅手动入口可请求一次实际执行的终态。 */
+    runOnce?: true;
     sessionId: string;
     taskId?: string;
     routeId: string;
@@ -119,6 +124,7 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
     definition: AutomationDefinition;
     controller: AbortController;
     settled: Promise<void>;
+    disabledLoop: boolean;
   }>();
 
   function sameExecution(a: AutomationDefinition, b: AutomationDefinition): boolean {
@@ -132,7 +138,11 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
     const active = running.get(definition.id);
     options.store.save(definition);
     // 持久化成功后才取消旧请求，不能等待它退出，循环任务可能在自己的完成回调中停用。
-    if (active && !sameExecution(active.definition, definition)) active.controller.abort();
+    if (active && !active.controller.signal.aborted && !sameExecution(active.definition, definition)) {
+      active.disabledLoop = !!active.definition.loop && !definition.enabled
+        && sameExecution(active.definition, { ...definition, enabled: true });
+      active.controller.abort();
+    }
     return definition;
   }
 
@@ -229,8 +239,12 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
 
     async trigger(rawId, input) {
       const id = requiredText(rawId, "automation id is required");
-      const { signal } = input;
-      if (signal?.aborted) return;
+      const { signal, runOnce } = input;
+      if (runOnce !== undefined && (runOnce !== true || input.trigger !== "manual")) {
+        throw new Error("invalid automation trigger");
+      }
+      const cancelled = runOnce ? { status: "cancelled" as const } : undefined;
+      if (signal?.aborted) return cancelled;
       if (typeof input.sessionId !== "string" || !input.sessionId.trim()) throw new Error("automation session is required");
       if (input.trigger !== "manual" && input.trigger !== "schedule" && input.trigger !== "idle") {
         throw new Error("invalid automation trigger");
@@ -242,6 +256,13 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
       if (!candidate) throw new Error("invalid automation candidate");
       if (!definition.enabled) throw new Error("automation is disabled");
       if (input.trigger !== "manual" && !isTimed(candidate)) throw new Error("invalid automation trigger");
+      // 只有未保存目标的手动触发允许临时选择会话。损坏的已存目标不能降级成未绑定。
+      const target = definition.targetSessionId;
+      if (target !== undefined || input.trigger !== "manual") {
+        if (requiredText(target, "automation target session is required") !== target || target !== input.sessionId) {
+          throw new Error("automation target session mismatch");
+        }
+      }
       if (running.has(id)) throw new Error("automation already running");
       const controller = new AbortController();
       const abort = () => controller.abort();
@@ -249,19 +270,30 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
       const timer = setTimeout(abort, timeoutMs);
       let finish!: () => void;
       const settled = new Promise<void>((resolve) => { finish = resolve; });
-      running.set(id, { definition, controller, settled });
+      const active = { definition, controller, settled, disabledLoop: false };
+      running.set(id, active);
       try {
-        if (signal?.aborted) return;
-        return await options.dispatch.dispatch({
+        if (signal?.aborted) return cancelled;
+        const outcome = await options.dispatch.dispatch({
           automationId: definition.id,
           candidate,
           trigger: input.trigger,
+          ...(runOnce ? { runOnce } : {}),
           sessionId: input.sessionId,
           ...(input.taskId ? { taskId: input.taskId } : {}),
           routeId: input.routeId,
           signal: controller.signal,
           timeoutMs,
         });
+        if (!runOnce) return outcome;
+        // 循环运行可在确认完成后自行停用。仅有产出或空返回值均不能证明回合成功。
+        const completedLoop = active.disabledLoop && outcome?.status === "completed" && !signal?.aborted;
+        if (controller.signal.aborted && !completedLoop) return cancelled;
+        const status = outcome?.status === "completed" || outcome?.status === "cancelled" ? outcome.status : "failed";
+        return { status, ...(typeof outcome?.productive === "boolean" ? { productive: outcome.productive } : {}) };
+      } catch (error) {
+        if (!runOnce) throw error;
+        return controller.signal.aborted ? cancelled : { status: "failed" };
       } finally {
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);

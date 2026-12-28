@@ -20,7 +20,7 @@ import {
   type PermissionSource,
 } from "../shared/ipc";
 import * as sessions from "./sessions";
-import { appendObservedReplyDelta, markObservedReplyError } from "./automationReplyObserver";
+import { appendObservedReplyDelta, markObservedReplyCompleted, markObservedReplyError } from "./automationReplyObserver";
 import { getMainWindow } from "./appWindow";
 import { logger } from "./logger";
 import { ruleTarget, type PendingPermissionRegistry } from "./permissionActions";
@@ -140,6 +140,7 @@ export function createRuntimeHooks(
     },
     onCompleted: (sessionId, messageId, completion) => {
       receipts.clear(sessionId, messageId);
+      markObservedReplyCompleted(messageId, completion.aborted || completion.finishReason === "aborted");
       if (completion.aborted || completion.finishReason === "error") {
         markObservedReplyError(messageId, "Turn did not complete");
       }

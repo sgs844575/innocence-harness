@@ -20,6 +20,7 @@ const privateError = new Error("private storage details");
 function setup(items = [daily]) {
   const bridge = {
     listAutomations: vi.fn<AutomationApi["listAutomations"]>().mockResolvedValue(items),
+    listSessions: vi.fn().mockResolvedValue([{ id: "session", title: "Daily", createdAt: 1, updatedAt: 1, messageCount: 0 }]),
     updateAutomation: vi.fn<AutomationApi["updateAutomation"]>(),
     deleteAutomation: vi.fn<AutomationApi["deleteAutomation"]>().mockResolvedValue(true),
   };

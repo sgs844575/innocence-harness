@@ -25,6 +25,25 @@ export interface AutomationDefinition {
   updatedAt: number;
 }
 
+/** 仅接收宿主已校验的定义。表达式不能代替调度间隔。 */
+export function canRunOnce(candidate: StoredAutomationCandidate): boolean {
+  const trigger = candidate.trigger;
+  return (trigger.kind === "manual" || trigger.kind === "schedule" || trigger.kind === "idle")
+    && !Object.hasOwn(trigger, "everyMs") && !Object.hasOwn(trigger, "idleForMs");
+}
+
+export interface AutomationRunOnceRequest {
+  id: string;
+  sessionId: string;
+  updatedAt: number;
+}
+
+export interface AutomationRunOnceResult {
+  status: "completed" | "cancelled" | "failed";
+  /** 循环任务完成后自动停用成功，供列表同步原定义的持久化状态。 */
+  disabledAt?: number;
+}
+
 export const AutomationIpcChannels = {
   automationCandidate: "automation:candidate",
   automationConfirm: "automation:confirm",
@@ -32,6 +51,7 @@ export const AutomationIpcChannels = {
   automationDelete: "automation:delete",
   automationList: "automation:list",
   automationTrigger: "automation:trigger",
+  automationRunOnce: "automation:run-once",
 } as const;
 
 export interface AutomationCandidateRequest {
@@ -63,4 +83,5 @@ export interface AutomationApi {
   deleteAutomation(id: string): Promise<boolean>;
   listAutomations(): Promise<AutomationDefinition[]>;
   triggerAutomation(request: AutomationTriggerRequest): Promise<void>;
+  runAutomationOnce(request: AutomationRunOnceRequest): Promise<AutomationRunOnceResult>;
 }

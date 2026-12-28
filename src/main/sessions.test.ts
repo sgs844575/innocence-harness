@@ -10,6 +10,8 @@ import {
   createSession,
   deleteSession,
   initSessionStore,
+  insertAutomationTurn,
+  placeSteeredInput,
   listMessages,
   listSessions,
   listSubagentHistory,
@@ -39,6 +41,42 @@ function treeFile(session: { id: string; createdAt: number }): string {
 }
 
 describe("session store persistence", () => {
+  it("引导插在当前回合后，未消费时与回复一起转入队尾", () => {
+    const { id } = createSession();
+    const prompt = (key: string) => ({ id: key, role: "user" as const, parts: [], createdAt: 1 });
+    const reply = (key: string) => ({ ...prompt(key), role: "assistant" as const, streaming: true });
+    for (const key of ["active", "queued"]) {
+      appendMessage(id, prompt(key));
+      appendMessage(id, reply(key + "-reply"));
+    }
+    appendMessage(id, prompt("steer"));
+    const steered = placeSteeredInput(id);
+    expect(listMessages(id).map((m) => m.id)).toEqual(["active", "active-reply", "steer", "queued", "queued-reply"]);
+    appendMessage(id, reply("steer-reply"), steered);
+    expect(listMessages(id).map((m) => m.id)).toEqual(["active", "active-reply", "queued", "queued-reply", "steer", "steer-reply"]);
+  });
+
+  it("多条未消费的引导转为排队回复时，每个占位跟随自己的提问", () => {
+    const { id } = createSession();
+    for (const key of ["one", "two"]) appendMessage(id, { id: key, role: "user", parts: [], createdAt: 1 });
+    for (const key of ["one", "two"]) {
+      appendMessage(id, { id: key + "-reply", role: "assistant", parts: [], createdAt: 2, streaming: true }, key);
+    }
+    expect(listMessages(id).map((m) => m.id)).toEqual(["one", "one-reply", "two", "two-reply"]);
+  });
+
+  it("任务出队时将提示和占位一起插入在后续人工输入之前，越界不改动记录", () => {
+    const session = createSession({ title: "target" });
+    const human = { id: "human", role: "user" as const, parts: [], createdAt: 1 };
+    const prompt = { ...human, id: "job" };
+    const reply = { ...human, id: "answer", role: "assistant" as const, streaming: true };
+    appendMessage(session.id, human);
+    expect(() => insertAutomationTurn(session.id, 2, prompt, reply)).toThrow();
+    expect(listMessages(session.id)).toEqual([human]);
+    insertAutomationTurn(session.id, 0, prompt, reply);
+    expect(listMessages(session.id)).toEqual([prompt, reply, human]);
+    expect(listSessions()[0]?.messageCount).toBe(3);
+  });
   it("creates a session immediately and survives a restart (re-init)", () => {
     const session = createSession();
     expect(session.title).toBe("新会话");

@@ -58,6 +58,89 @@ beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), "send-ca
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
 
 describe("按请求取消回合", () => {
+  it.each(["signal", "stop"])("手动运行已进入处理器后 %s 取消只发送一次中止回执", async (via) => {
+    const processing = gate();
+    const resume = gate();
+    const { runtime, calls, completed, errors, release } = fixture({
+      agentFactory: async (_context, create) => {
+        const session = await create();
+        vi.spyOn(session, "run").mockImplementationOnce(async (_text, signal) => {
+          processing.open();
+          await resume.pending;
+          signal!.throwIfAborted();
+          throw new Error("expected abort");
+        });
+        return session;
+      },
+    });
+    const onTurnStart = vi.fn();
+    const source = new AbortController();
+    try {
+      const run = send(runtime, "manual", { onTurnStart, signal: source.signal });
+      await processing.pending;
+      if (via === "signal") source.abort();
+      else runtime.stop("session");
+      resume.open();
+      await run;
+      expect(onTurnStart).toHaveBeenCalledOnce();
+      expect(completed).toEqual([["manual", true]]);
+      expect(errors).toEqual([]);
+      expect(calls).toEqual([]);
+    } finally {
+      resume.open();
+      release.open();
+      await runtime.disposeAll();
+    }
+  });
+
+  it("排队时不创建手动任务占位，出队后先确认目标再发出开始事件", async () => {
+    const { runtime, entered, release, calls, errors } = fixture();
+    const observed: string[] = [];
+    try {
+      const foreground = send(runtime, "foreground");
+      await entered.pending;
+      const rejected = send(runtime, "rejected", {
+        beforePrompt() { throw new Error("target changed"); },
+        onTurnStart: () => observed.push("rejected"),
+      });
+      const control = new AbortController();
+      const cancelled = send(runtime, "cancelled", {
+        signal: control.signal, beforePrompt: () => observed.push("bad"), onTurnStart: () => observed.push("bad"),
+      });
+      const accepted = send(runtime, "accepted", {
+        beforePrompt: () => observed.push("checked"),
+        onTurnStart: () => observed.push("start:" + calls.length),
+      });
+      control.abort();
+      expect(observed).toEqual([]);
+      release.open();
+      await Promise.all([foreground, rejected, cancelled, accepted]);
+      expect(observed).toEqual(["checked", "start:1"]);
+      expect(calls).toEqual(["foreground", "accepted"]);
+      expect(errors).toEqual(["rejected"]);
+      expect(await fs.readFile(file(), "utf8")).not.toMatch(/cancelled|rejected/);
+    } finally {
+      release.open();
+      await runtime.disposeAll();
+    }
+  });
+
+  it("要求镜像到会话的手动任务在提示写入失败时不得启动", async () => {
+    const { runtime, release, calls, errors } = fixture({ transcriptFileFor: vi.fn(() => root).mockReturnValueOnce(file()) });
+    const beforePrompt = vi.fn();
+    const onTurnStart = vi.fn();
+    release.open();
+    try {
+      await send(runtime, "manual", { onTurnStart, beforePrompt });
+      expect(beforePrompt).toHaveBeenCalledOnce();
+      expect(onTurnStart).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
+      expect(errors).toEqual(["manual"]);
+    } finally {
+      await runtime.disposeAll();
+    }
+  });
+
   it("启动前已取消不触发回调、会话构建或历史写入", async () => {
     const build = vi.fn(() => []);
     const { runtime, calls, release, completed, errors } = fixture({ pluginsForSession: build });

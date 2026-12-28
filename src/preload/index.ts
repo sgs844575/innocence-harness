@@ -135,6 +135,7 @@ const api: InnocenceCodeApi = {
     ipcRenderer.invoke(IPC.chatResend, sessionId, fromMessageId, text, newMessageId),
   stopMessage: (sessionId, messageId) => ipcRenderer.invoke(IPC.chatStop, sessionId, messageId),
   onChatDelta: (cb) => subscribe(IPC.chatDelta, cb as never),
+  onChatAutomationStarted: (cb) => subscribe(IPC.chatAutomationStarted, cb as never),
   onChatDone: (cb) => subscribe(IPC.chatDone, cb as never),
   onChatContextUsage: (cb) => subscribe(IPC.chatContextUsage, cb as never),
   queryContextUsage: (sessionId) => ipcRenderer.invoke(IPC.contextUsageQuery, sessionId),
@@ -201,6 +202,7 @@ const api: InnocenceCodeApi = {
   deleteAutomation: (id) => ipcRenderer.invoke(IPC.automationDelete, id),
   listAutomations: () => ipcRenderer.invoke(IPC.automationList),
   triggerAutomation: (request) => ipcRenderer.invoke(IPC.automationTrigger, request),
+  runAutomationOnce: (request) => ipcRenderer.invoke(IPC.automationRunOnce, request),
   onPluginsChanged: (cb) => subscribe(IPC.pluginsChanged, cb as never),
   discoverSkills: (): Promise<DiscoveredSkillMirror[]> => ipcRenderer.invoke(IPC.skillsDiscover),
   importSkill: (discovered: DiscoveredSkillMirror) =>

@@ -11,6 +11,7 @@ const candidate = {
   reviewSummary: "Review",
 };
 const manual = { trigger: "manual", sessionId: "same", routeId: "main" } as const;
+const runOnce = { ...manual, runOnce: true } as const;
 const scheduled = { ...manual, trigger: "schedule" } as const;
 
 function barrier() {
@@ -50,6 +51,96 @@ function setup(port?: AutomationDispatchPort) {
 describe("按自动化定义取消执行", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
+
+  it("单次手动运行沿用同一防重和清理边界，不改定义或注册周期", async () => {
+    const { service, dispatch, work, store, rows } = setup();
+    rows.set("one", {
+      ...rows.get("one")!, targetSessionId: undefined,
+      candidate: { ...candidate, trigger: { kind: "idle", expression: "legacy" } },
+    });
+    const pending = service.trigger("one", runOnce);
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      runOnce: true, trigger: "manual", sessionId: "same",
+      candidate: expect.objectContaining({ trigger: { kind: "idle", expression: "legacy" } }),
+    }));
+    await expect(service.trigger("one", manual)).rejects.toThrow("already running");
+    await expect(service.trigger("one", { ...runOnce, sessionId: "other" })).rejects.toThrow("already running");
+    work.get("one")!.finish({ status: "completed" });
+    await expect(pending).resolves.toEqual({ status: "completed" });
+    expect(store.save).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("已存目标不可被任意触发覆盖，空白和无效目标不能被当成未绑定", async () => {
+    const { service, dispatch, rows, work } = setup();
+    work.get("one")!.finish();
+    for (const input of [manual, scheduled, runOnce]) {
+      await expect(service.trigger("one", { ...input, sessionId: "other" })).rejects.toThrow("target");
+    }
+    for (const targetSessionId of ["", "   ", 123, null]) {
+      rows.set("one", { ...rows.get("one")!, targetSessionId: targetSessionId as string });
+      await expect(service.trigger("one", runOnce)).rejects.toThrow("target");
+    }
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("自动触发不能冒充手动运行，普通触发不附加单次运行标记", async () => {
+    const { service, dispatch, work } = setup();
+    work.get("one")!.finish();
+    await expect(service.trigger("one", { ...scheduled, runOnce: true })).rejects.toThrow("trigger");
+    await expect(service.trigger("one", { ...manual, runOnce: "true" as never })).rejects.toThrow("trigger");
+    await expect(service.trigger("one", manual)).resolves.toBeUndefined();
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(dispatch.mock.calls[0]![0]).not.toHaveProperty("runOnce");
+  });
+
+  it.each(["timeout", "disabled", "external", "shutdown"])("单次运行 %s 后报告取消并等待清理", async (cause) => {
+    const { service, work, signal } = setup();
+    const external = new AbortController();
+    const pending = service.trigger("one", { ...runOnce, signal: external.signal });
+    let shutdown: Promise<void> | undefined;
+    if (cause === "timeout") await vi.advanceTimersByTimeAsync(100);
+    if (cause === "disabled") await service.setEnabled("one", false);
+    if (cause === "external") external.abort();
+    if (cause === "shutdown") shutdown = service.cancelPending!();
+    expect(signal("one").aborted).toBe(true);
+    work.get("one")!.finish();
+    await expect(pending).resolves.toMatchObject({ status: "cancelled" });
+    await shutdown;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("未收到终态或只有产出标记时不能推断成功，端口异常细节不进入结果", async () => {
+    for (const outcome of [undefined, { productive: true }, new Error("private-fixture")]) {
+      const { service } = setup({ async dispatch() {
+        if (outcome instanceof Error) throw outcome;
+        return outcome;
+      } });
+      const result = await service.trigger("one", runOnce);
+      expect(result).toMatchObject({ status: "failed" });
+      expect(JSON.stringify(result)).not.toContain("private-fixture");
+    }
+  });
+
+  it("单次循环运行确认完成后自停不覆盖本次完成状态", async () => {
+    const { service, rows } = setup({ async dispatch({ automationId }) {
+      await service.setEnabled(automationId, false);
+      return { status: "completed", productive: true };
+    } });
+    rows.set("one", { ...rows.get("one")!, loop: { loopFile: "checks.md" } });
+    await expect(service.trigger("one", runOnce)).resolves.toEqual({ status: "completed", productive: true });
+    expect(rows.get("one")?.enabled).toBe(false);
+  });
+
+  it("单次循环运行超时以后迟到的完成信号不能冒充自停", async () => {
+    const { service, rows, work } = setup();
+    rows.set("one", { ...rows.get("one")!, loop: { loopFile: "checks.md" } });
+    const pending = service.trigger("one", runOnce);
+    await vi.advanceTimersByTimeAsync(100);
+    work.get("one")!.finish({ status: "completed" });
+    await expect(pending).resolves.toMatchObject({ status: "cancelled" });
+  });
 
   it.each(["disable", "delete", "edit", "retarget"])("%s 成功后只中止本定义，同会话的其他任务不受影响", async (action) => {
     const { service, work, signal } = setup();

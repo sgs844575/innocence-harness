@@ -3,6 +3,7 @@
 // 文本/思考增量并入末尾同类型 part，工具调用与结果按序追加（渲染层再配对）。
 import {
   appendText,
+  type ChatAutomationStartedEvent,
   type ChatCompletionMetadata,
   type ChatContextUsageSnapshot,
   type ChatMessage,
@@ -11,6 +12,7 @@ import {
   type ToolCallPart,
   type ToolResultPart,
 } from "../../../shared/ipc";
+import { confirmedParts, insertAutomation, mergeLiveReplies, type TerminalReply } from "./chatAutomation";
 
 interface PermissionDrafts {
   permissionNotes: Record<string, string>;
@@ -25,6 +27,10 @@ export interface ChatStreamMessage extends ChatMessage {
 export interface ChatStreamState extends PermissionDrafts {
   messages: ChatStreamMessage[];
   streaming: boolean;
+  /** 首次回读结束前记录宿主的插入位置，切换会话时随流状态一同清空。 */
+  loadingStarts?: ChatAutomationStartedEvent[];
+  /** 手动任务开始时宿主已经排入队列，但首个回复事件尚未到达的人工消息。 */
+  queuedOrder?: string[];
   /** 待处理请求是唯一事实来源；当前卡始终取队列首项。 */
   pendingPermissions: ChatPermissionEvent[];
   permission: ChatPermissionEvent | null;
@@ -57,14 +63,17 @@ function keepDraftsForRequests(state: PermissionDrafts, requests: ChatPermission
 export const initialChatStreamState: ChatStreamState = streamState({
   messages: [],
   streaming: false,
+  loadingStarts: [],
   ...emptyPermissions(),
   question: null,
   contextUsage: null,
 });
 
 export type ChatStreamAction =
-  | { type: "load" | "load-history"; messages: ChatMessage[] }
+  | { type: "load" | "load-history"; messages: ChatMessage[]; ended?: ReadonlyMap<string, TerminalReply>; progress?: ReadonlySet<string> }
+  | { type: "confirm-reply"; message: ChatMessage; error?: string }
   | { type: "reset" }
+  | { type: "automation-started"; event: ChatAutomationStartedEvent }
   | { type: "send-local"; message: ChatMessage }
   /** 发送被主进程拒绝（附件门控等）：撤回乐观用户气泡，输入卡恢复草稿。 */
   | { type: "send-failed"; messageId: string }
@@ -90,10 +99,14 @@ export type ChatStreamAction =
 function withAssistant(state: ChatStreamState, messageId: string, at: number): ChatMessage[] {
   const existing = state.messages.find((m) => m.id === messageId);
   if (existing) return state.messages;
-  return [
-    ...state.messages,
-    { id: messageId, role: "assistant", parts: [], createdAt: at, streaming: true },
-  ];
+  const reply: ChatMessage = { id: messageId, role: "assistant", parts: [], createdAt: at, streaming: true };
+  const index = state.queuedOrder?.indexOf(messageId) ?? -1;
+  if (index > 0) {
+    const previous = state.queuedOrder![index - 1];
+    const prompt = state.messages.findIndex((m) => m.id === previous && m.role === "user");
+    if (prompt >= 0) return [...state.messages.slice(0, prompt + 1), reply, ...state.messages.slice(prompt + 1)];
+  }
+  return [...state.messages, reply];
 }
 
 function patchMessage(
@@ -159,16 +172,40 @@ function reducePermission(state: ChatStreamState, action: ChatStreamAction): Cha
 export function reduceChatStream(state: ChatStreamState, action: ChatStreamAction): ChatStreamState {
   switch (action.type) {
     case "load-history":
-    case "load":
+    case "load": {
+      const starts = action.type === "load-history" ? state.loadingStarts : undefined;
+      const messages = mergeLiveReplies(action.messages, state.messages, starts ?? [], action.ended, action.progress);
       return streamState({
         ...state,
-        messages: action.messages,
-        streaming: action.messages.some((message) => message.role === "assistant" && message.streaming === true),
+        messages,
+        loadingStarts: undefined,
+        queuedOrder: starts?.at(-1)?.messageOrder,
+        streaming: messages.some((message) => message.role === "assistant" && message.streaming === true)
+          || !!(starts?.length && state.streaming && state.messages.at(-1)?.role === "user"),
         // 切换时已先 reset，较早到达的目标会话审批和询问要保留。
         ...(action.type === "load" ? { ...emptyPermissions(), question: null } : {}),
       });
+    }
     case "reset":
       return initialChatStreamState;
+    case "confirm-reply":
+      return streamState({
+        ...state,
+        messages: patchMessage(state.messages, action.message.id, (m) =>
+          m.role !== "assistant" || m.streaming || (m.streamFailed && action.error === undefined)
+            ? m : { ...m, parts: confirmedParts(m, action.message, action.error) }),
+      });
+    case "automation-started": {
+      const messages = insertAutomation(state.messages, action.event);
+      if (messages === state.messages) return state;
+      return streamState({
+        ...state,
+        messages,
+        streaming: state.streaming || messages.some((message) => message.streaming === true),
+        queuedOrder: action.event.messageOrder,
+        loadingStarts: state.loadingStarts && [...state.loadingStarts, action.event],
+      });
+    }
     case "send-local":
       return streamState({ ...state, messages: [...state.messages, action.message], streaming: true });
     case "send-failed":

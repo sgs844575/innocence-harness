@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   deleteAutomation: vi.fn(),
   listAutomations: vi.fn(),
   triggerAutomation: vi.fn(),
+  runAutomationOnce: vi.fn(),
   respondPermission: vi.fn(),
 }));
 
@@ -30,6 +31,7 @@ vi.mock("./sessions", () => ({
 vi.mock("./harnessGlue", () => ({
   testProviderConnection: vi.fn(),
   setAutomationEnabled: mocks.setAutomationEnabled,
+  runAutomationOnce: mocks.runAutomationOnce,
   getCommittedHarnessSettings: vi.fn(), getHarnessSettings: vi.fn(), getPluginInventory: vi.fn(), generateAutomationCandidate: mocks.generateAutomationCandidate, confirmAutomation: mocks.confirmAutomation, updateAutomation: mocks.updateAutomation, deleteAutomation: mocks.deleteAutomation, listAutomations: mocks.listAutomations, triggerAutomation: mocks.triggerAutomation, listProviderModelsById: vi.fn(), pickWorkspace: vi.fn(), respondPermission: mocks.respondPermission, sendChatTurn: vi.fn(), setHarnessSettings: vi.fn(), stopChatTurn: vi.fn(), updateProviderApiKey: vi.fn(), disposeSession: vi.fn(),
 }));
 vi.mock("./sessionEvents", () => ({ broadcastSessions: vi.fn(), broadcastSidebar: mocks.broadcastSidebar }));
@@ -138,6 +140,10 @@ describe("sidebar mutation IPC durability", () => {
   });
 
   it("routes automation candidate, confirmation, list, and trigger through typed handlers", async () => {
+    const once = { id: "automation-1", sessionId: "s1", updatedAt: 1 };
+    mocks.runAutomationOnce.mockResolvedValueOnce({ status: "cancelled" });
+    await expect(mocks.handles.get(IPC.automationRunOnce)?.({}, once)).resolves.toEqual({ status: "cancelled" });
+    expect(mocks.runAutomationOnce).toHaveBeenCalledExactlyOnceWith(once);
     mocks.generateAutomationCandidate.mockResolvedValue({ candidate: true });
     mocks.confirmAutomation.mockResolvedValue({ id: "automation-1" });
     mocks.updateAutomation.mockResolvedValue({ id: "automation-1" });

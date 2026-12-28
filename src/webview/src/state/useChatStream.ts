@@ -59,7 +59,7 @@ export function useChatStream({
   const owner = permissionLifecycle ?? localLifecycle;
   const [stream, dispatch] = useReducer(reduceChatStream, initialChatStreamState);
   // 恢复的消息编号可能跨会话重复。目标历史返回前不能用来源消息执行编辑或分叉。
-  const { historyLoading, historyRecovery, restoreAfterResend, receiveUsage } = useChatHistory(activeId, dispatch);
+  const { historyLoading, historyRecovery, restoreAfterResend, receiveUsage, receiveReply } = useChatHistory(activeId, dispatch);
   const state = historyLoading ? initialChatStreamState : stream;
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
@@ -111,20 +111,23 @@ export function useChatStream({
     if (!hasBridge()) return;
     const forActive = (sessionId: string) => sessionId === activeIdRef.current;
     const offs = [
+      api.onChatAutomationStarted?.((event) => {
+        if (forActive(event.sessionId)) receiveReply({ type: "automation-started", event });
+      }),
       api.onChatDelta((e) => {
-        if (forActive(e.sessionId)) dispatch({ type: "delta", messageId: e.messageId, delta: e.delta, at: Date.now() });
+        if (forActive(e.sessionId)) receiveReply({ type: "delta", messageId: e.messageId, delta: e.delta, at: Date.now() });
       }),
       api.onChatThinking((e) => {
-        if (forActive(e.sessionId)) dispatch({ type: "thinking", messageId: e.messageId, delta: e.delta, at: Date.now() });
+        if (forActive(e.sessionId)) receiveReply({ type: "thinking", messageId: e.messageId, delta: e.delta, at: Date.now() });
       }),
       api.onChatTool((e) => {
-        if (forActive(e.sessionId)) dispatch({ type: "tool", messageId: e.messageId, part: e.part, at: Date.now() });
+        if (forActive(e.sessionId)) receiveReply({ type: "tool", messageId: e.messageId, part: e.part, at: Date.now() });
       }),
       api.onChatDone((e) => {
-        if (forActive(e.sessionId)) dispatch({ type: "done", messageId: e.messageId, completion: e.completion });
+        if (forActive(e.sessionId)) receiveReply({ type: "done", messageId: e.messageId, completion: e.completion });
       }),
       api.onChatError((e) => {
-        if (forActive(e.sessionId)) dispatch({ type: "error", messageId: e.messageId, error: e.error });
+        if (forActive(e.sessionId)) receiveReply({ type: "error", messageId: e.messageId, error: e.error });
       }),
       api.onChatContextUsage((e) => {
         if (forActive(e.sessionId)) receiveUsage(e.snapshot);
@@ -142,8 +145,8 @@ export function useChatStream({
         dispatch({ type: "question-settled", requestId: e.requestId });
       }),
     ];
-    return () => offs.forEach((off) => off());
-  }, [owner, syncPermissions, receiveUsage]);
+    return () => offs.forEach((off) => off?.());
+  }, [owner, syncPermissions, receiveUsage, receiveReply]);
 
   const send = useCallback(
     async (text: string, attachments: AttachmentPart[] = []) => {

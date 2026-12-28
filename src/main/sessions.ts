@@ -338,9 +338,46 @@ export function updateContextUsage(sessionId: string, snapshot: ChatContextUsage
   if (record) record.contextUsage = snapshot;
 }
 
-export function appendMessage(id: string, message: ChatMessage): void {
+/** 引导输入属于当前回合，排在尚未开始的人工回合前面。返回原消息编号供未消费时转队尾。 */
+export function placeSteeredInput(id: string): string | undefined {
+  const { messages } = requireSessionHistory(id);
+  const input = messages.at(-1);
+  if (input?.role !== "user") return;
+  const active = messages.findIndex((message) => message.role === "assistant" && message.streaming);
+  if (active >= 0) {
+    const queued = messages.findIndex((message, i) => i > active && message.role === "user" &&
+      messages[i + 1]?.role === "assistant" && messages[i + 1]?.streaming);
+    if (queued >= 0) {
+      messages.pop();
+      messages.splice(queued, 0, input);
+    }
+  }
+  return input.id;
+}
+
+export function appendMessage(id: string, message: ChatMessage, promotedInputId?: string): void {
   const record = requireSessionHistory(id);
+  if (promotedInputId && message.role === "assistant") {
+    const index = record.messages.findIndex((m) => m.role === "user" && m.id === promotedInputId);
+    if (index >= 0) record.messages.push(...record.messages.splice(index, 1));
+  }
   appendSessionMessage(record, message);
+  commitMessageList(record);
+}
+
+/** 手动运行真正开始后才发布两条消息。不能排到后来已入队的人工输入之后。 */
+export function insertAutomationTurn(id: string, index: number, prompt: ChatMessage, assistant: ChatMessage): void {
+  const record = requireSessionHistory(id);
+  const tail = record.messages.length;
+  if (!Number.isInteger(index) || index < 0 || index > tail) throw new Error("Invalid automation position");
+  appendSessionMessage(record, prompt);
+  appendSessionMessage(record, assistant);
+  if (index < tail) record.messages.splice(index, 0, ...record.messages.splice(tail, 2));
+  commitMessageList(record);
+}
+
+function commitMessageList(record: SessionRecord): void {
+  const { id } = record;
   syncSessionMeta(record); // 首条用户消息改题后同步自描述头
   const idx = order.indexOf(id);
   if (idx > 0) {

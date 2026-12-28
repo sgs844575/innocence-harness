@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ChatContextUsageSnapshot, ChatPermissionEvent, ChatQuestionEvent, ToolCallPart } from "../../../shared/ipc";
+import type { ChatAutomationStartedEvent, ChatContextUsageSnapshot, ChatPermissionEvent, ChatQuestionEvent, ToolCallPart } from "../../../shared/ipc";
 import { initialChatStreamState, reduceChatStream } from "./chatStream";
 
 const toolCall: ToolCallPart = { type: "toolCall", id: "tc1", toolName: "Edit", args: { file_path: "a.ts" } };
@@ -14,6 +14,100 @@ function permissionEvent(requestId: string): ChatPermissionEvent {
     resource: { kind: "path", action: "read", scope: "docs/guide.md" },
   };
 }
+
+describe("手动自动化插入消息", () => {
+  const event: ChatAutomationStartedEvent = {
+    sessionId: "s1", index: 1,
+    prompt: { id: "auto-u", role: "user", parts: [{ type: "text", text: "Check status." }], createdAt: 2 },
+    assistant: { id: "auto-a", role: "assistant", parts: [], createdAt: 3, streaming: true },
+  };
+  const started = { type: "automation-started" as const, event };
+  const prior = { id: "prior", role: "assistant" as const, parts: [], createdAt: 1 };
+  const queued = { ...event.prompt, id: "queued", parts: [{ type: "text" as const, text: "Next." }] };
+
+  it("手动任务后排队的人工回复首次到达时，仍跟随各自的提问", () => {
+    const last = { ...queued, id: "last" };
+    const messageOrder = ["auto-u", "auto-a", "queued", "queued-reply", "last", "last-reply"];
+    const state = reduceChatStream(initialChatStreamState, { type: "load", messages: [queued, last] });
+    const pending = reduceChatStream(state, { ...started, event: { ...event, index: 0, messageOrder } });
+    const first = reduceChatStream(pending, { type: "delta", messageId: "queued-reply", delta: "ok", at: 1 });
+    expect(first.messages.map((message) => message.id)).toEqual(messageOrder.slice(0, -1));
+    const next = reduceChatStream(first, { type: "thinking", messageId: "last-reply", delta: "ok", at: 2 });
+    expect(next.messages.map((message) => message.id)).toEqual(messageOrder);
+  });
+
+  it("前台首个增量晚于后续排队消息时，按宿主顺序还原已有消息，不创建未到达的占位", () => {
+    const first = { ...queued, id: "first" };
+    const draft = { ...queued, id: "local" };
+    let state = reduceChatStream(initialChatStreamState, { type: "load", messages: [] });
+    state = reduceChatStream(state, { type: "send-local", message: first });
+    state = reduceChatStream(state, { type: "send-local", message: queued });
+    state = reduceChatStream(state, { type: "delta", messageId: "first-reply", delta: "Finished.", at: 1 });
+    state = reduceChatStream(state, { type: "done", messageId: "first-reply" });
+    state = reduceChatStream(state, { type: "send-local", message: draft });
+    const messageOrder = ["first", "first-reply", "auto-u", "auto-a", "queued", "queued-reply"];
+    const next = reduceChatStream(state, { ...started, event: { ...event, index: 2, messageOrder } });
+    expect(next.messages.map((message) => message.id)).toEqual([...messageOrder.slice(0, -1), "local"]);
+    expect(next.messages[1]?.parts).toEqual([{ type: "text", text: "Finished." }]);
+    expect(next.messages[4]).toBe(queued);
+    expect(next.messages[5]).toBe(draft);
+  });
+
+  it("按宿主位置插入，不覆盖后续乐观发送、审批和草稿", () => {
+    let state = reduceChatStream(initialChatStreamState, { type: "load", messages: [prior] });
+    state = reduceChatStream(state, { type: "send-local", message: queued });
+    state = reduceChatStream(state, { type: "permission", event: permissionEvent("pending") });
+    state = reduceChatStream(state, { type: "permission-note", requestId: "pending", note: "draft" });
+    const next = reduceChatStream(state, started);
+    expect(next.messages).toEqual([prior, event.prompt, event.assistant, queued]);
+    expect(next.permission?.requestId).toBe("pending");
+    expect(next.permissionNotes).toEqual({ pending: "draft" });
+    expect(next.streaming).toBe(true);
+    expect(state.messages).toEqual([prior, queued]);
+  });
+
+  it("尚无排队占位时贴到末尾，重放不会覆盖已有增量或重新启动结束的消息", () => {
+    let state = reduceChatStream(initialChatStreamState, { type: "load", messages: [prior] });
+    state = reduceChatStream(state, { ...started, event: { ...event, index: 20 } });
+    expect(state.messages).toEqual([prior, event.prompt, event.assistant]);
+    state = reduceChatStream(state, { type: "delta", messageId: "auto-a", delta: "Done.", at: 4 });
+    expect(reduceChatStream(state, started)).toBe(state);
+    state = reduceChatStream(state, { type: "done", messageId: "auto-a", completion: { finishReason: "stop", aborted: false } });
+    expect(reduceChatStream(state, started)).toBe(state);
+    expect(state.streaming).toBe(false);
+    expect(state.messages[2]?.parts).toEqual([{ type: "text", text: "Done." }]);
+  });
+
+  it("只有助手增量或本地提示已存在时，补齐缺少的一条并保留原内容", () => {
+    const reply = reduceChatStream(initialChatStreamState, { type: "delta", messageId: "auto-a", delta: "Started.", at: 5 });
+    expect(reduceChatStream(reply, started).messages).toEqual([event.prompt, reply.messages[0]]);
+    const prompt = { ...queued, id: event.prompt.id };
+    const local = reduceChatStream(initialChatStreamState, { type: "send-local", message: prompt });
+    expect(reduceChatStream(local, started).messages).toEqual([prompt, event.assistant]);
+  });
+
+  it("回读包含已完成的本轮及另一条排队输入，旧占位不覆盖完成记录", () => {
+    const state = reduceChatStream(initialChatStreamState, started);
+    const completed = { ...event.assistant, streaming: false, completion: { finishReason: "stop" as const, aborted: false } };
+    const loaded = [prior, event.prompt, completed, queued];
+    const next = reduceChatStream(state, { type: "load-history", messages: loaded });
+    expect(next.messages).toEqual(loaded);
+    expect(next.streaming).toBe(false);
+    expect(reduceChatStream(next, started)).toBe(next);
+  });
+
+  it("历史加载期间连续运行两条任务，按完整历史的位置插在后续输入之前", () => {
+    let state = reduceChatStream(initialChatStreamState, { type: "send-local", message: queued });
+    state = reduceChatStream(state, started);
+    state = reduceChatStream(state, { type: "done", messageId: event.assistant.id });
+    const second = { ...event, index: 3, prompt: { ...event.prompt, id: "u2" }, assistant: { ...event.assistant, id: "a2" } };
+    state = reduceChatStream(state, { type: "automation-started", event: second });
+    state = reduceChatStream(state, { type: "load-history", messages: [prior] });
+    expect(state.messages.map((message) => message.id)).toEqual(["prior", "auto-u", "auto-a", "u2", "a2", "queued"]);
+    expect(state.messages[2]?.streaming).toBe(false);
+    expect(state.streaming).toBe(true);
+  });
+});
 
 describe("reduceChatStream", () => {
   it("切回仍有助手占位的会话保持运行保护，结束后才允许分叉", () => {

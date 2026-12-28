@@ -64,6 +64,7 @@ export const IPC = {
   chatResend: "chat:resend",
   chatStop: "chat:stop",
   chatDelta: "chat:delta",
+  chatAutomationStarted: "chat:automation-started",
   chatDone: "chat:done",
   chatError: "chat:error",
   // Harness additions (M3) — additive only, existing channels untouched.
@@ -401,6 +402,16 @@ export interface ChatDeltaEvent {
   sessionId: string;
   messageId: string;
   delta: string;
+}
+
+/** 手动触发的任务真正进入执行后才插入时间线。位置是宿主队列中本轮的消息起点。 */
+export interface ChatAutomationStartedEvent {
+  sessionId: string;
+  index: number;
+  /** 宿主此时的消息顺序。客户端可能尚未收到前台回复的首个事件。 */
+  messageOrder?: string[];
+  prompt: ChatMessage;
+  assistant: ChatMessage;
 }
 
 export interface ChatDoneEvent {
@@ -903,6 +914,7 @@ export interface InnocenceCodeApi extends AppUpdateApi, ModelConnectionApi, Perm
   resendMessage(sessionId: string, fromMessageId: string, text: string, newMessageId?: string): Promise<{ messageId: string }>;
   stopMessage(sessionId: string, messageId: string): Promise<void>;
   onChatDelta(cb: (e: ChatDeltaEvent) => void): () => void;
+  onChatAutomationStarted(cb: (e: ChatAutomationStartedEvent) => void): () => void;
   onChatDone(cb: (e: ChatDoneEvent) => void): () => void;
   /** 上下文容量指示器：主路由计量快照推送（每步一条；切会话回放走查询）。 */
   onChatContextUsage(cb: (e: ChatContextUsageEvent) => void): () => void;

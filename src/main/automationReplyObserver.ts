@@ -10,6 +10,8 @@ export interface ObservedReply {
   text: string;
   errored: boolean;
   error?: string;
+  /** 仅由实际完成回调写入。未收到事件的回合没有终态。 */
+  terminal?: "completed" | "aborted";
 }
 
 const observedReplies = new Map<string, { reply: ObservedReply; collectText: boolean }>();
@@ -23,6 +25,12 @@ export function beginObservedReply(messageId: string, collectText = true): void 
 export function appendObservedReplyDelta(messageId: string, delta: string): void {
   const observed = observedReplies.get(messageId);
   if (observed?.collectText) observed.reply.text += delta;
+}
+
+export function markObservedReplyCompleted(messageId: string, aborted: boolean): void {
+  const reply = observedReplies.get(messageId)?.reply;
+  if (!reply || reply.terminal === "aborted") return;
+  reply.terminal = aborted ? "aborted" : "completed";
 }
 
 /** Flags the turn as errored; a no-op for ids that were never begun (or already ended). */

@@ -19,7 +19,7 @@ import { importAttachmentFromBytes, importAttachmentFromPath, validateAttachment
 import { discoverMcpFile, importMcpServers, parseMcpImport } from "./mcpImport";
 import { authorizeWorkspaceRoot } from "./mcpAuthorization";
 import { TaskIpcChannels } from "../shared/taskIpc";
-import type { AutomationUpdateRequest } from "../shared/automationIpc";
+import type { AutomationRunOnceRequest, AutomationUpdateRequest } from "../shared/automationIpc";
 import { broadcastTheme, getTheme, setTheme } from "./theme";
 import * as sessions from "./sessions";
 import { estimateSessionCost } from "@innocenceharness/harness-electron";
@@ -37,6 +37,7 @@ import {
   deleteAutomation,
   listAutomations,
   triggerAutomation,
+  runAutomationOnce,
   listProviderModelsById,
   testProviderConnection,
   enrichProviderModels,
@@ -539,6 +540,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.automationDelete, (_e, id: string) => deleteAutomation(id));
   ipcMain.handle(IPC.automationList, () => listAutomations());
   ipcMain.handle(IPC.automationTrigger, (_e, request) => triggerAutomation(request));
+  ipcMain.handle(IPC.automationRunOnce, (_e, request: AutomationRunOnceRequest) => runAutomationOnce(request));
   // 技能发现/导入：main 直连 discovery 模块（无会话状态，无需 boot）。
   ipcMain.handle(IPC.skillsDiscover, () =>
     getHarnessSettings().externalSkillDiscovery === false ? [] : discoverExternalSkills(),

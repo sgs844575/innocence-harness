@@ -1,8 +1,10 @@
 // 自动化页：加载已存任务，按行展示启停或删除的持久化结果。
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowLeft, CircleAlert, Trash2, Workflow } from "lucide-react";
-import type { AutomationDefinition } from "../../../shared/automationIpc";
+import { canRunOnce, type AutomationDefinition } from "../../../shared/automationIpc";
 import { api } from "../lib/ipc";
+import { useAutomationRun, type AutomationControls } from "../state/useAutomationRun";
+import { AutomationViewRun } from "./AutomationViewRun";
 import { Switch } from "./ui/Switch";
 
 type Translate = (key: string) => string;
@@ -17,11 +19,12 @@ function AutomationAlert({ message }: { message: string }): React.JSX.Element {
   );
 }
 
-function AutomationRow({ item, t, onSaved, onDeleted }: {
+function AutomationRow({ item, t, onSaved, onDeleted, controls }: {
   item: AutomationDefinition;
   t: Translate;
   onSaved: (saved: AutomationDefinition) => void;
   onDeleted: (id: string) => void;
+  controls: AutomationControls;
 }): React.JSX.Element {
   const [feedback, setFeedback] = useState<RowFeedback | null>(null);
   const busy = feedback === "saving" || feedback === "deleting";
@@ -54,8 +57,8 @@ function AutomationRow({ item, t, onSaved, onDeleted }: {
     }
   };
 
-  return (
-    <li className="flex items-center gap-3 rounded-(--radius-pop) border border-(--color-border) bg-(--color-raised) px-4 py-3 max-[600px]:gap-2 max-[600px]:px-3 [&_[role=switch]>span]:bg-(--color-foreground-strong) [&_[role=switch]:enabled:hover]:shadow-(--shadow-focus)">
+  const summary = (
+    <>
       <div className="min-w-0 flex-1">
         <div title={item.name} className="truncate font-medium text-(--color-foreground)">{item.name}</div>
         <p title={description} className="truncate text-(--color-faint)">{description}</p>
@@ -78,6 +81,7 @@ function AutomationRow({ item, t, onSaved, onDeleted }: {
       <button
         type="button"
         aria-label={`${t("automation.delete")} ${item.name}`}
+        title={`${t("automation.delete")} ${item.name}`}
         aria-describedby={feedback ? feedbackId : undefined}
         aria-busy={feedback === "deleting"}
         disabled={busy}
@@ -86,6 +90,15 @@ function AutomationRow({ item, t, onSaved, onDeleted }: {
       >
         <Trash2 size={14} strokeWidth={1.5} aria-hidden />
       </button>
+    </>
+  );
+  const card = "rounded-(--radius-pop) border border-(--color-border) bg-(--color-raised) px-4 py-3 max-[600px]:px-3 [&_[role=switch]>span]:bg-(--color-foreground-strong) [&_[role=switch]:enabled:hover]:shadow-(--shadow-focus)";
+  const header = "flex items-center gap-3 max-[600px]:gap-2";
+  if (!canRunOnce(item.candidate)) return <li className={`${card} ${header}`}>{summary}</li>;
+  return (
+    <li className={card}>
+      <div className={header}>{summary}</div>
+      <AutomationViewRun item={item} t={t} busy={busy} controls={controls} onSaved={onSaved} />
     </li>
   );
 }
@@ -95,6 +108,8 @@ export function AutomationView({ t, onBack }: { t: Translate; onBack: () => void
   const [load, setLoad] = useState<"loading" | "loaded" | "failed">("loading");
   const list = useRef<HTMLUListElement>(null);
   const focusFirst = useRef(false);
+  const hasManual = items.some((item) => canRunOnce(item.candidate));
+  const controls = useAutomationRun(hasManual, t("sidebar.noProject"));
 
   useEffect(() => {
     if (load !== "loading") return;
@@ -121,7 +136,7 @@ export function AutomationView({ t, onBack }: { t: Translate; onBack: () => void
   }, [items]);
 
   const onSaved = (saved: AutomationDefinition) => {
-    setItems((rows) => rows.map((row) => row.id === saved.id ? saved : row));
+    setItems((rows) => rows.map((row) => row.id === saved.id && row.updatedAt <= saved.updatedAt ? saved : row));
   };
   const onDeleted = (id: string) => {
     focusFirst.current = true;
@@ -162,10 +177,13 @@ export function AutomationView({ t, onBack }: { t: Translate; onBack: () => void
               {t("automation.empty")}
             </div>
           )}
+          {hasManual && (
+            <p className="mb-3 text-(length:--font-size-small) leading-(--line-height-small) text-(--color-muted)">{t("automation.runHint")}</p>
+          )}
           {items.length > 0 && (
             <ul ref={list} className="space-y-2">
               {items.map((item) => (
-                <AutomationRow key={item.id} item={item} t={t} onSaved={onSaved} onDeleted={onDeleted} />
+                <AutomationRow key={item.id} item={item} t={t} onSaved={onSaved} onDeleted={onDeleted} controls={controls} />
               ))}
             </ul>
           )}
