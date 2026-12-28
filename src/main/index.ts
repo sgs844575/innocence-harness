@@ -20,6 +20,7 @@ import {
   handleWorkbenchFocusNotice,
   applyHostSettingsSideEffects,
   bootPaths,
+  autoDownloadEnabled,
   getHarnessSettings,
   getTaskBridge,
   getTaskStorageDir,
@@ -221,7 +222,7 @@ if (!gotLock) {
       appUpdates = registerAppUpdates({
         controlled: testOverrides.enabled,
         firstRun: process.argv.includes("--squirrel-firstrun"),
-        autoDownload: () => getHarnessSettings().autoDownloadUpdates !== false,
+        autoDownload: autoDownloadEnabled,
         getOwner: () => getMainWindow()?.webContents,
         isBusy: hasRunningAgentTasks,
       });

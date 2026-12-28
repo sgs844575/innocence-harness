@@ -12,7 +12,9 @@ export interface CredentialStore {
 /** Stores provider credentials in the host's secured storage namespace. */
 export function createCredentialStore(storage: SecureStorage): CredentialStore {
   const assertReference = (ref: string): void => {
-    if (!CREDENTIAL_REF.test(ref)) throw new Error("invalid credential reference");
+    if (!CREDENTIAL_REF.test(ref)) {
+      throw Object.assign(new Error("invalid credential reference"), { code: "ERR_INVALID_CREDENTIAL_REF" });
+    }
   };
 
   return {

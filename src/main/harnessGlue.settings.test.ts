@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "@innocenceharness/harness-electron";
 import { IPC } from "../shared/ipc";
-import { getHarnessSettings, initHarness } from "./harnessGlue";
+import { autoDownloadEnabled, getHarnessSettings, initHarness } from "./harnessGlue";
 import { registerIpcHandlers } from "./ipc";
 
 const host = vi.hoisted(() => ({
@@ -32,8 +32,9 @@ vi.mock("electron", () => ({
 }));
 vi.mock("node:fs/promises", async (original) => ({
   ...(await original<typeof import("node:fs/promises")>()),
-  default: { readFile: host.read, writeFile: host.write },
+  default: { readFile: host.read },
 }));
+vi.mock("./writeSettingsAtomic", () => ({ writeSettingsAtomic: host.write }));
 vi.mock("@innocenceharness/secure-storage-node", () => ({ openSecureStorage: host.open }));
 vi.mock("./credentialStore", () => ({ createCredentialStore: () => host.credentials }));
 vi.mock("./appDataRoot", () => ({ appDataRoot: () => "fixture" }));
@@ -67,8 +68,12 @@ beforeAll(() => registerIpcHandlers());
 beforeEach(() => {
   vi.resetAllMocks();
   host.inventory.mockResolvedValue([]);
-  host.credentials.read.mockResolvedValue("saved-fixture");
-  host.credentials.write.mockResolvedValue("keys/new");
+  const values = new Map([["keys/one", "saved-fixture"]]);
+  host.credentials.read.mockImplementation(async (ref) => values.get(ref));
+  host.credentials.write.mockImplementation(async (_id, value) => {
+    values.set("keys/new", value);
+    return "keys/new";
+  });
 });
 
 describe("宿主设置恢复", () => {
@@ -76,9 +81,65 @@ describe("宿主设置恢复", () => {
     host.read.mockRejectedValue(missing());
     await initHarness();
     await expect(read()).resolves.toEqual(DEFAULT_SETTINGS);
+    expect(autoDownloadEnabled()).toBe(true);
     await expect(patch()).resolves.toMatchObject({ uiFontSize: 16 });
     expect(host.read).toHaveBeenCalledOnce();
     expect(host.write).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])("设置不可读时暂停自动下载，恢复后使用偏好 %s", async (autoDownloadUpdates) => {
+    host.read.mockResolvedValueOnce("{").mockResolvedValue(JSON.stringify({ ...saved, autoDownloadUpdates }));
+    await initHarness();
+    expect(autoDownloadEnabled()).toBe(false);
+    expect(host.read).toHaveBeenCalledOnce();
+    await expect(read()).resolves.toMatchObject({ autoDownloadUpdates });
+    expect(autoDownloadEnabled()).toBe(autoDownloadUpdates);
+    const next = !autoDownloadUpdates;
+    await invoke(IPC.settingsSet, { autoDownloadUpdates: next });
+    expect(autoDownloadEnabled()).toBe(next);
+  });
+
+  it("已验证的双份凭据只迁移一次，重启后仍可编辑原值", async () => {
+    const original = { ...saved, profiles: [{ ...saved.profiles[0], apiKey: "saved-fixture" }] };
+    host.read.mockResolvedValue(JSON.stringify(original));
+    await initHarness();
+    expect(host.write).toHaveBeenCalledOnce();
+    const disk = host.write.mock.calls[0]![1] as string;
+    expect(disk.includes("saved-fixture")).toBe(false);
+    expect(JSON.parse(disk).profiles[0].apiKeyRef).toBe("keys/one");
+    host.read.mockResolvedValue(disk);
+    await initHarness();
+    await initHarness();
+    expect(host.write).toHaveBeenCalledOnce();
+    expect(host.credentials.write).not.toHaveBeenCalled();
+    await expect(read()).resolves.toMatchObject({ profiles: [{ apiKey: "saved-fixture" }] });
+  });
+
+  it("旧副本与有效引用冲突时，普通设置变更保留副本，显式换密钥后才移除", async () => {
+    const original = { ...saved, profiles: [{ ...saved.profiles[0], apiKey: "prior-fixture" }] };
+    host.read.mockResolvedValue(JSON.stringify(original));
+    await initHarness();
+    expect(host.write).not.toHaveBeenCalled();
+    await expect(patch()).resolves.toMatchObject({ profiles: [{ apiKey: "saved-fixture" }] });
+    expect(JSON.parse(host.write.mock.calls[0]![1]).profiles[0].apiKey === "prior-fixture").toBe(true);
+    await key();
+    await patch();
+    expect(host.write.mock.calls.slice(1).some(([, value]) => value.includes("-fixture"))).toBe(false);
+  });
+
+  it("替换失败时保留旧内存、偏好和凭据，下一次写入可恢复", async () => {
+    host.read.mockResolvedValue(JSON.stringify({ ...saved, autoDownloadUpdates: false }));
+    await initHarness();
+    const original = await read();
+    host.write.mockRejectedValueOnce(new Error("locked")).mockRejectedValueOnce(new Error("locked"));
+    await expect(invoke(IPC.settingsSet, { autoDownloadUpdates: true })).rejects.toThrow("Could not save settings");
+    await expect(key()).rejects.toThrow("Could not save provider key");
+    expect(autoDownloadEnabled()).toBe(false);
+    await expect(read()).resolves.toEqual(original);
+    expect(host.credentials.delete).toHaveBeenCalledExactlyOnceWith("keys/new");
+    await expect(key()).resolves.toMatchObject({ profiles: [{ apiKey: "draft-fixture" }] });
+    expect(host.credentials.delete).toHaveBeenLastCalledWith("keys/one");
+    expect(host.write.mock.calls.some(([, value]) => /draft-fixture|saved-fixture/.test(value))).toBe(false);
   });
 
   it.each([
@@ -202,6 +263,22 @@ describe("宿主设置恢复", () => {
     await expect(patch()).rejects.toThrow(/^Could not save settings$/);
     expect(JSON.stringify(host.error.mock.calls)).not.toMatch(/private-fixture|draft-fixture/);
     expect(host.write).not.toHaveBeenCalled();
+  });
+
+  it("仅有凭据引用的设置临时不可读时，禁止空值覆盖并允许恢复", async () => {
+    host.read.mockResolvedValue(JSON.stringify(saved));
+    host.credentials.read.mockRejectedValue(Object.assign(new Error("private-fixture"), { code: "EBUSY" }));
+    await initHarness();
+    await expect(read()).rejects.toThrow(unavailable);
+    await expect(patch()).rejects.toThrow(unavailable);
+    await expect(key()).rejects.toThrow(unavailable);
+    expect(host.write).not.toHaveBeenCalled();
+    expect(host.credentials.delete).not.toHaveBeenCalled();
+    expect(autoDownloadEnabled()).toBe(false);
+    host.credentials.read.mockResolvedValue("saved-fixture");
+    await expect(read()).resolves.toMatchObject({ profiles: [{ apiKey: "saved-fixture" }] });
+    await expect(patch()).resolves.toMatchObject({ profiles: [{ apiKeyRef: "keys/one" }] });
+    expect(JSON.stringify(host.error.mock.calls)).not.toMatch(/private-fixture|saved-fixture/);
   });
 
   it("迁移写入失败时只撤回新凭据，保留规范化后的设置，日志不包含原始异常", async () => {

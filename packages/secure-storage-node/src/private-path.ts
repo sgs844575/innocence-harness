@@ -158,7 +158,7 @@ async function hardenDirectory(context: StorageContext, absolutePath: string): P
   await fs.chmod(absolutePath, DIR_MODE);
 }
 
-async function openSecureFile(absolutePath: string, flag: string, content: string | Uint8Array): Promise<void> {
+async function openSecureFile(absolutePath: string, flag: "a" | "w" | "wx", content: string | Uint8Array): Promise<void> {
   const handle = await fs.open(absolutePath, flag, FILE_MODE);
   try {
     // Explicit chmod defeats both a widened and a narrowed umask.
@@ -166,8 +166,12 @@ async function openSecureFile(absolutePath: string, flag: string, content: strin
     const data = typeof content === "string" ? Buffer.from(content, "utf8") : Buffer.from(content);
     await handle.writeFile(data);
     await handle.sync();
-  } finally {
     await handle.close();
+  } catch (error) {
+    if (handle.fd !== -1) await handle.close().catch(() => undefined);
+    // 仅独占创建成功的临时文件归本次写入所有，预先存在的目标绝不能删除。
+    if (flag === "wx") await fs.unlink(absolutePath).catch(() => undefined);
+    throw error;
   }
 }
 
@@ -276,11 +280,11 @@ export async function openSecureStorage(rootDir: string, options: SecureStorageO
       const tempRoot = resolveEntry("temp");
       await ensureDirAbsolute(context, tempRoot);
       const tempPath = path.join(tempRoot, `${randomUUID()}.tmp`);
-      await openSecureFile(tempPath, "w", content);
+      await openSecureFile(tempPath, "wx", content);
       try {
         await fs.rename(tempPath, absolute);
       } catch (error) {
-        await fs.rm(tempPath, { force: true });
+        await fs.unlink(tempPath).catch(() => undefined);
         throw error;
       }
       return absolute;

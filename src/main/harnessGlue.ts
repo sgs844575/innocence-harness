@@ -141,9 +141,10 @@ export function handleWorkbenchFocusNotice(notice: {
   }).catch(() => {/* LSP 焦点失败静默：TS 诊断已就位 */});
 }
 import { secureSettingsUpdate, setProfileCredential } from "./settingsCredentials";
-import { toPersistedSettings, toSettingsMirror } from "./settingsMirror";
+import { toSettingsMirror } from "./settingsMirror";
 import { createSettingsMutationGate } from "./settingsMutationGate";
 import { assertProfileIds, createSettingsRecovery } from "./settingsRecovery";
+import { writeSettingsAtomic } from "./writeSettingsAtomic";
 import { applySettingsPatch } from "./settingsPatchMutation";
 import type { HarnessSettingsPatch } from "../shared/settingsPatch";
 import { currentTestOverrides } from "./testOverrides";
@@ -411,7 +412,7 @@ function settingsFile(): string {
 }
 
 function persistSettings(snapshot: PkgSettings): Promise<void> {
-  return fs.writeFile(settingsFile(), JSON.stringify(toPersistedSettings(snapshot), null, 2), "utf8");
+  return writeSettingsAtomic(settingsFile(), JSON.stringify(snapshot, null, 2));
 }
 
 function credentialsDir(): string {
@@ -753,6 +754,11 @@ export async function initHarness(): Promise<void> {
 
 export const assertSettingsReady = settingsRecovery.assertReady;
 
+/** 设置读取失败时的默认值不能替用户开启自动更新。每次调度都重新检查恢复状态。 */
+export function autoDownloadEnabled(): boolean {
+  return settingsRecovery.ready && settings.autoDownloadUpdates !== false;
+}
+
 export function getHarnessSettings() {
   return toSettingsMirror(settings);
 }
@@ -813,7 +819,7 @@ export async function setHarnessSettings(next: HarnessSettingsPatch) {
     const candidate = applySettingsPatch(settings, next);
     assertProfileIds(candidate);
     try {
-      settings = await secureSettingsUpdate(previous, candidate, await credentialStore(), persistSettings);
+      settings = await secureSettingsUpdate(previous, candidate, await credentialStore(), settingsRecovery.persist);
     } catch {
       throw new Error("Could not save settings");
     }
@@ -855,7 +861,7 @@ export async function updateProviderApiKey(profileId: string, apiKey: string) {
   settingsRecovery.assertReady();
   return settingsMutationGate.enqueue(async () => {
     try {
-      settings = await setProfileCredential(settings, profileId, apiKey, await credentialStore(), persistSettings);
+      settings = await setProfileCredential(settings, profileId, apiKey, await credentialStore(), settingsRecovery.persist);
     } catch {
       throw new Error("Could not save provider key");
     }

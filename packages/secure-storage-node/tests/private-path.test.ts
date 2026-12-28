@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -118,6 +118,26 @@ describe("secure storage file primitives", () => {
     expect(await storage.readTextFile("checkpoints/cp.json")).toBe("v2");
     const temps = (await fs.readdir(path.join(storage.root, "temp"))).filter((name) => name.endsWith(".tmp"));
     expect(temps).toEqual([]);
+  });
+
+  it("凭据临时文件同步失败时撤回本次写入，保留原值", async () => {
+    const storage = await openSecureStorage(uniqueRoot(), { dirs: ["keys"] });
+    await storage.writeFileAtomic("keys/a.key", "first");
+    const open = fs.open;
+    const failure = new Error("sync failed");
+    const spy = vi.spyOn(fs, "open").mockImplementationOnce(async (...args) => {
+      const handle = await open(...args);
+      vi.spyOn(handle, "sync").mockRejectedValueOnce(failure);
+      return handle;
+    });
+    try {
+      await expect(storage.writeFileAtomic("keys/a.key", "next")).rejects.toBe(failure);
+      expect(await storage.readTextFile("keys/a.key")).toBe("first");
+      expect(await storage.listDir("temp")).toEqual([]);
+      expect(spy).toHaveBeenCalledWith(expect.any(String), "wx", 0o600);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("createTempDir returns a unique directory under temp", async () => {

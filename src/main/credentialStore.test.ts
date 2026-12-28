@@ -38,7 +38,9 @@ describe("credential store", () => {
     try {
       const storage = await openSecureStorage(root, { dirs: ["keys"] });
       const store = createCredentialStore(storage);
-      await expect(store.read("objects/not-a-key")).rejects.toThrow("invalid credential reference");
+      const invalid = { code: "ERR_INVALID_CREDENTIAL_REF", message: "invalid credential reference" };
+      await expect(store.read("objects/not-a-key")).rejects.toMatchObject(invalid);
+      await expect(store.delete("../outside")).rejects.toMatchObject(invalid);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
