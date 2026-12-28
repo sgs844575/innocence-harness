@@ -71,9 +71,11 @@ import { broadcastSessions, broadcastSidebar } from "./sessionEvents";
 import { TaskIpcHandlers } from "./taskIpcHandlers";
 import { createGitAdapter, type GitAdapter } from "@innocenceharness/task-git";
 import { resolveTerminalFont } from "@innocenceharness/terminal-pty";
-import { workspaceReviewFileDiff, workspaceReviewFiles } from "./workspaceReview";
+import { workspaceGitChangesStat, workspaceReviewFileDiff, workspaceReviewFiles } from "./workspaceReview";
 import { workspaceGitGraph } from "./workspaceGitGraph";
-import { countPorcelain, workspaceGitCommit, workspaceGitPush, workspaceGitStageAll, workspaceGitSummary } from "./workspaceCommit";
+import { workspaceGitCommit, workspaceGitPush, workspaceGitStageAll, workspaceGitSummary } from "./workspaceCommit";
+import zhCN from "./locales/zh-CN.json";
+import enUS from "./locales/en-US.json";
 import { getDataRoot, setDataRoot } from "./dataRoot";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -87,34 +89,6 @@ async function detectWorkspaceGitBranch(root: string): Promise<string | null> {
     gitAdapter ??= createGitAdapter();
     const info = await gitAdapter.detect(root);
     return info.branch ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/** Git 面板「更改」统计：porcelain 计文件数（含暂存/未暂存拆分），shortstat 取增删行（失败 → null）。 */
-async function workspaceGitChangesStat(
-  root: string,
-): Promise<{ changedFiles: number; additions: number; deletions: number; stagedFiles: number; unstagedFiles: number } | null> {
-  try {
-    const { stdout: status } = await execFileAsync("git", ["-C", root, "status", "--porcelain"], { windowsHide: true });
-    const counts = countPorcelain(status);
-    let shortstat = "";
-    try {
-      ({ stdout: shortstat } = await execFileAsync("git", ["-C", root, "diff", "--shortstat", "HEAD"], { windowsHide: true }));
-    } catch {
-      // 空仓无 HEAD：退化为工作区+暂存统计。
-      ({ stdout: shortstat } = await execFileAsync("git", ["-C", root, "diff", "--shortstat"], { windowsHide: true }));
-    }
-    const additions = /(\d+) insertion/.exec(shortstat);
-    const deletions = /(\d+) deletion/.exec(shortstat);
-    return {
-      changedFiles: counts.changed,
-      additions: additions ? Number(additions[1]) : 0,
-      deletions: deletions ? Number(deletions[1]) : 0,
-      stagedFiles: counts.staged,
-      unstagedFiles: counts.unstaged,
-    };
   } catch {
     return null;
   }
@@ -439,10 +413,10 @@ export function registerIpcHandlers(): void {
   );
 
   // 提交面板：AI 生成提交信息（无更改 → nothing to commit；模型/供应商失败 → error）。
-  ipcMain.handle(IPC.workspaceGitCommitMessage, async (_e, root: string) => {
+  ipcMain.handle(IPC.workspaceGitCommitMessage, async (_e, root: string, includeUnstaged?: boolean) => {
     if (typeof root !== "string" || root.trim() === "") return { ok: false, error: "invalid arguments" };
     try {
-      const summary = await workspaceGitSummary(root.trim());
+      const summary = await workspaceGitSummary(root.trim(), { stagedOnly: includeUnstaged === false });
       if (summary === null) return { ok: false, error: "nothing to commit" };
       return { ok: true, message: await generateCommitMessage(summary) };
     } catch (error) {
@@ -450,14 +424,16 @@ export function registerIpcHandlers(): void {
     }
   });
 
-  // 提交面板：提交（stageAll 时先 add -A；message 为空时自动生成提交信息）。
-  ipcMain.handle(IPC.workspaceGitCommit, (_e, root: string, message: unknown, stageAll: unknown) =>
-    typeof root === "string" && root.trim() !== ""
-      ? workspaceGitCommit(root.trim(), typeof message === "string" ? message : "", stageAll === true, {
-          generate: generateCommitMessage,
-        })
-      : { ok: false, error: "invalid arguments" },
-  );
+  ipcMain.handle(IPC.workspaceGitCommit, async (_e, root: string, message: unknown, stageAll: unknown) => {
+    if (typeof root !== "string" || !root.trim()) return { ok: false, error: "invalid arguments" };
+    const result = await workspaceGitCommit(root.trim(), typeof message === "string" ? message : "", stageAll === true, {
+      generate: generateCommitMessage,
+    });
+    if (!result.scopeError) return result;
+    const locale = getHarnessSettings().locale || app.getLocale();
+    const dictionary = locale.toLowerCase().startsWith("zh") ? zhCN : enUS;
+    return { ok: false, error: dictionary[`commit.${result.scopeError}`] };
+  });
 
   // 提交面板：推送（无上游时自动 --set-upstream origin HEAD）。
   ipcMain.handle(IPC.workspaceGitPush, (_e, root: string) =>

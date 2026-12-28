@@ -78,6 +78,18 @@ describe("ReviewView 更改页", () => {
     expect(loadDiff).toHaveBeenCalledWith("D:/repo", "unstaged", "src/a.ts");
   });
 
+  it("纯改名的补丁元数据仍可通过原有差异行查阅", async () => {
+    const renamed = { ...stagedFile, path: "new file.ts", previousPath: "旧 文件.ts", additions: 0 };
+    const loadDiff = vi.fn(async () => ({
+      kind: "patch" as const,
+      patch: "diff --git a/旧 文件.ts b/new file.ts\nsimilarity index 100%\nrename from 旧 文件.ts\nrename to new file.ts\n",
+    }));
+    render(<ReviewView t={t} workspaceRoot="D:/repo" loadFiles={filesByScope([], [renamed])} loadDiff={loadDiff} />);
+    fireEvent.click(await screen.findByRole("button", { name: "new file.ts" }));
+    expect(await screen.findByText("旧 文件.ts → new file.ts")).toBeTruthy();
+    expect(screen.queryByText("dock.review.noDiff")).toBeNull();
+  });
+
   it("未跟踪文件展开为全文新增行", async () => {
     const loadDiff = vi.fn(async () => ({ kind: "untracked" as const, text: "first line\nsecond line\n" }));
     render(

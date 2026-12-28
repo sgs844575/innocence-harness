@@ -22,7 +22,10 @@ function fakeExec(map: Record<string, { stdout?: string; stderr?: string } | Err
   const calls: string[][] = [];
   const exec = async (_file: string, args: string[]) => {
     calls.push(args.slice(2));
-    const hit = map[args.slice(2).join(" ")];
+    const command = args.slice(2).join(" ");
+    const probe = command === "rev-parse --show-prefix" ||
+      command === "diff --cached --raw --no-abbrev --no-renames --no-relative --ignore-submodules=none -z -- .";
+    const hit = map[command] ?? (probe ? { stdout: "\n" } : undefined);
     if (hit === undefined) throw new Error(`unexpected git call: ${args.slice(2).join(" ")}`);
     if (hit instanceof Error) throw hit;
     return { stdout: hit.stdout ?? "", stderr: hit.stderr ?? "" };
@@ -49,13 +52,13 @@ describe("lastLine", () => {
 
 describe("workspaceGitStageAll", () => {
   it("执行 add -A 并返回成功结果", async () => {
-    const { exec, calls } = fakeExec({ "add -A": {} });
+    const { exec, calls } = fakeExec({ "add -A -- .": {} });
     expect(await workspaceGitStageAll("D:/x", { exec })).toEqual({ ok: true });
-    expect(calls.map((args) => args.join(" "))).toEqual(["add -A"]);
+    expect(calls.map((args) => args.join(" "))).toEqual(["add -A -- ."]);
   });
 
   it("add 失败返回 stderr 末行且不抛异常", async () => {
-    const { exec } = fakeExec({ "add -A": gitError("fatal: line one\nerror: locked index\n") });
+    const { exec } = fakeExec({ "add -A -- .": gitError("fatal: line one\nerror: locked index\n") });
     expect(await workspaceGitStageAll("D:/x", { exec })).toEqual({ ok: false, error: "error: locked index" });
   });
 
@@ -89,19 +92,19 @@ describe("workspaceGitStageAll", () => {
 describe("workspaceGitCommit", () => {
   it("stageAll 时先 add -A 再 commit，成功回传 stdout 末行摘要", async () => {
     const { exec, calls } = fakeExec({
-      "add -A": {},
+      "add -A -- .": {},
       'commit -m my message': { stdout: "[main abc123] my message\n 1 file changed, 2 insertions(+)\n" },
     });
     const result = await workspaceGitCommit("D:/x", "my message", true, { exec });
     expect(result).toEqual({ ok: true, summary: "1 file changed, 2 insertions(+)" });
-    expect(calls.map((args) => args.join(" "))).toEqual(["add -A", "commit -m my message"]);
+    expect(calls.map((args) => args.join(" "))).toEqual(["rev-parse --show-prefix", "add -A -- .", "commit -m my message"]);
   });
 
   it("stageAll=false 时不调用 add", async () => {
     const { exec, calls } = fakeExec({ "commit -m msg": { stdout: "done\n" } });
     const result = await workspaceGitCommit("D:/x", "msg", false, { exec });
     expect(result.ok).toBe(true);
-    expect(calls.map((args) => args.join(" "))).toEqual(["commit -m msg"]);
+    expect(calls.map((args) => args.join(" "))).toEqual(["rev-parse --show-prefix", "commit -m msg"]);
   });
 
   it("commit 失败取 stderr 末行；stderr 空时退化 stdout 末行", async () => {
@@ -114,15 +117,15 @@ describe("workspaceGitCommit", () => {
   });
 
   it("add -A 失败即返错，不再 commit", async () => {
-    const { exec, calls } = fakeExec({ "add -A": gitError("fatal: locked index") });
+    const { exec, calls } = fakeExec({ "add -A -- .": gitError("fatal: locked index") });
     expect(await workspaceGitCommit("D:/x", "msg", true, { exec })).toEqual({ ok: false, error: "fatal: locked index" });
-    expect(calls.map((args) => args.join(" "))).toEqual(["add -A"]);
+    expect(calls.map((args) => args.join(" "))).toEqual(["rev-parse --show-prefix", "add -A -- ."]);
   });
 
   it("空提交信息：先取摘要交给 generate，生成结果作为提交信息", async () => {
     const { exec } = fakeExec({
-      "status --porcelain": { stdout: " M a.ts\n" },
-      "diff --stat HEAD": { stdout: " a.ts | 2 +-\n" },
+      "diff --cached --relative --name-status -- .": { stdout: "M\ta.ts\n" },
+      "diff --relative --stat --cached -- .": { stdout: " a.ts | 2 +-\n" },
       "commit -m generated subject": { stdout: "ok\n" },
     });
     const seen: string[] = [];
@@ -134,13 +137,13 @@ describe("workspaceGitCommit", () => {
       },
     });
     expect(result.ok).toBe(true);
-    expect(seen).toEqual(["## git status\nM a.ts\n\n## git diff --stat\na.ts | 2 +-"]);
+    expect(seen).toEqual(["## git status\nM\ta.ts\n\n## git diff --stat\na.ts | 2 +-"]);
   });
 
   it("空提交信息且无更改 → nothing to commit（不调用 generate）", async () => {
     const { exec } = fakeExec({
-      "status --porcelain": { stdout: "\n" },
-      "diff --stat HEAD": { stdout: "\n" },
+      "diff --cached --relative --name-status -- .": { stdout: "\n" },
+      "diff --relative --stat --cached -- .": { stdout: "\n" },
     });
     const generate = vi.fn(async () => "unused");
     expect(await workspaceGitCommit("D:/x", "", false, { exec, generate })).toEqual({
@@ -157,8 +160,8 @@ describe("workspaceGitCommit", () => {
 
   it("generate 抛错 → ok:false 且错误字符串化", async () => {
     const { exec } = fakeExec({
-      "status --porcelain": { stdout: " M a.ts\n" },
-      "diff --stat HEAD": { stdout: "" },
+      "diff --cached --relative --name-status -- .": { stdout: "M\ta.ts\n" },
+      "diff --relative --stat --cached -- .": { stdout: "" },
     });
     const result = await workspaceGitCommit("D:/x", "", false, {
       exec,
@@ -173,17 +176,17 @@ describe("workspaceGitCommit", () => {
 describe("workspaceGitSummary", () => {
   it("空仓无 HEAD：diff --stat HEAD 失败后退化 diff --stat", async () => {
     const { exec, calls } = fakeExec({
-      "status --porcelain": { stdout: "?? new.ts\n" },
-      "diff --stat HEAD": gitError("fatal: ambiguous argument 'HEAD'"),
-      "diff --stat": { stdout: "" },
+      "status --porcelain -uall -- .": { stdout: "?? new.ts\n" },
+      "diff --relative --stat HEAD -- .": gitError("fatal: ambiguous argument 'HEAD'"),
+      "diff --relative --stat -- .": { stdout: "" },
     });
     const summary = await workspaceGitSummary("D:/x", { exec });
     expect(summary).toBe("## git status\n?? new.ts\n\n## git diff --stat\n");
-    expect(calls.map((args) => args.join(" "))).toEqual(["status --porcelain", "diff --stat HEAD", "diff --stat"]);
+    expect(calls.map((args) => args.join(" "))).toEqual(["status --porcelain -uall -- .", "diff --relative --stat HEAD -- .", "diff --relative --stat -- ."]);
   });
 
   it("status 失败 → null", async () => {
-    const { exec } = fakeExec({ "status --porcelain": gitError("fatal: not a git repository") });
+    const { exec } = fakeExec({ "status --porcelain -uall -- .": gitError("fatal: not a git repository") });
     expect(await workspaceGitSummary("D:/x", { exec })).toBeNull();
   });
 });

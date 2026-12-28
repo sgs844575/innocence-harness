@@ -25,5 +25,10 @@
   "menu.window": "窗口",
   "menu.window.minimize": "最小化",
   "menu.window.zoom": "缩放",
-  "menu.window.bringAllToFront": "全部置前"
+  "menu.window.bringAllToFront": "全部置前",
+  "commit.scope-unavailable": "无法确认当前分支或暂存区，请重新打开工作区。",
+  "commit.scope-operation": "仓库操作尚未完成或暂存区正被占用，请稍后重试。",
+  "commit.scope-changed": "工作区、分支或暂存内容已改变，请重新核对后提交。",
+  "commit.scope-outside": "无法排除当前目录外的暂存文件，已取消提交。",
+  "commit.scope-empty": "当前目录没有可提交的暂存改动。"
 }

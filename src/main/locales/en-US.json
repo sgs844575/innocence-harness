@@ -25,5 +25,10 @@
   "menu.window": "Window",
   "menu.window.minimize": "Minimize",
   "menu.window.zoom": "Zoom",
-  "menu.window.bringAllToFront": "Bring All to Front"
+  "menu.window.bringAllToFront": "Bring All to Front",
+  "commit.scope-unavailable": "The current branch or staging area could not be verified. Reopen the workspace.",
+  "commit.scope-operation": "A repository operation is in progress or the staging area is locked. Try again later.",
+  "commit.scope-changed": "The workspace, branch or staged changes have changed. Review them before committing.",
+  "commit.scope-outside": "The commit was cancelled because staged files outside this directory could not be excluded.",
+  "commit.scope-empty": "There are no staged changes to commit in this directory."
 }

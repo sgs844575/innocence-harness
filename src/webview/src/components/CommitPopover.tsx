@@ -145,7 +145,7 @@ export function CommitPopover({
     if (busy !== null) return;
     setBusy("generate");
     void api
-      .workspaceGitCommitMessage(root)
+      .workspaceGitCommitMessage(root, includeUnstaged)
       .then((result) => {
         if (result.ok && result.message) {
           setMessage(result.message);

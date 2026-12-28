@@ -326,6 +326,8 @@ export type ReviewScope = "unstaged" | "staged";
 /** 审查面板文件条目（untracked = 未跟踪新文件）。 */
 export interface ReviewFileEntry {
   path: string;
+  /** 重命名前的工作区相对路径。path 始终是实际的新路径。 */
+  previousPath?: string;
   additions: number;
   deletions: number;
   untracked?: boolean;
@@ -956,7 +958,7 @@ export interface InnocenceCodeApi extends AppUpdateApi, ModelConnectionApi, Perm
   /** 推送当前分支（无上游时自动 --set-upstream origin HEAD）。 */
   workspaceGitPush(root: string): Promise<WorkspaceGitActionResult>;
   /** AI 生成提交信息（基于 status + diff --stat 摘要；无更改 → 失败结果）。 */
-  workspaceGitCommitMessage(root: string): Promise<WorkspaceGitCommitMessageResult>;
+  workspaceGitCommitMessage(root: string, includeUnstaged?: boolean): Promise<WorkspaceGitCommitMessageResult>;
   /** 侧栏文件树：单级目录列举（目录在前、按名排序）。 */
   listWorkspaceDir(root: string, relDir: string): Promise<WorkspaceDirEntry[]>;
   /** 侧栏文件树：读取文本文件（超限截断；二进制只回标记）。 */

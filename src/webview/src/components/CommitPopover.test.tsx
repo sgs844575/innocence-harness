@@ -158,7 +158,16 @@ describe("CommitPopover", () => {
         "feat: add commit popover",
       ),
     );
-    expect(bridge.workspaceGitCommitMessage).toHaveBeenCalledWith("D:/x");
+    expect(bridge.workspaceGitCommitMessage).toHaveBeenCalledWith("D:/x", true);
+  });
+
+  it("关闭包含未暂存后，手动生成说明只请求已暂存摘要", async () => {
+    const bridge = mockBridge();
+    renderPopover({ changes: { changedFiles: 2, additions: 2, deletions: 0, stagedFiles: 1, unstagedFiles: 1 } });
+    await openPopover();
+    fireEvent.click(screen.getByRole("checkbox", { name: "commit.includeUnstaged" }));
+    fireEvent.click(screen.getByRole("button", { name: "commit.generate" }));
+    await waitFor(() => expect(bridge.workspaceGitCommitMessage).toHaveBeenCalledWith("D:/x", false));
   });
 
   it("生成失败：错误回调带失败前缀", async () => {

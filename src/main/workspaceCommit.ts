@@ -4,6 +4,12 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { WorkspaceGitActionResult } from "../shared/ipc";
+import {
+  assertCommitScope, commitScope, commitSubdirectory, CommitScopeError, readOptions, stagedStamp,
+  type WorkspaceCommitScopeError,
+} from "./workspaceCommitScope";
+
+export type { WorkspaceCommitScopeError };
 
 const execFileAsync = promisify(execFile);
 
@@ -40,21 +46,27 @@ export interface WorkspaceGitExecOptions {
   exec?: typeof execFileAsync;
 }
 
-/** AI 提交信息摘要：status --porcelain + diff --stat HEAD（空仓退化为工作区统计）。
+/** AI 提交信息摘要：工作区状态与相对路径统计，选择仅提交暂存内容时只读取暂存差异。
  *  各封顶（status 200 行 / stat 4000 字符）；git 失败或两者皆空 → null。 */
 export async function workspaceGitSummary(
   root: string,
-  opts: WorkspaceGitExecOptions = {},
+  opts: WorkspaceGitExecOptions & { stagedOnly?: boolean } = {},
 ): Promise<string | null> {
   const exec = opts.exec ?? execFileAsync;
   try {
-    const { stdout: status } = await exec("git", ["-C", root, "status", "--porcelain"], { windowsHide: true });
+    const args = opts.stagedOnly
+      ? ["diff", "--cached", "--relative", "--name-status"]
+      : ["status", "--porcelain", "-uall"];
+    const { stdout: status } = await exec("git", ["-C", root, ...args, "--", "."], readOptions());
     let stat = "";
     try {
-      ({ stdout: stat } = await exec("git", ["-C", root, "diff", "--stat", "HEAD"], { windowsHide: true }));
+      ({ stdout: stat } = await exec("git", [
+        "-C", root, "diff", "--relative", "--stat", opts.stagedOnly ? "--cached" : "HEAD", "--", ".",
+      ], readOptions()));
     } catch {
-      // 空仓无 HEAD：退化为工作区+暂存统计。
-      ({ stdout: stat } = await exec("git", ["-C", root, "diff", "--stat"], { windowsHide: true }));
+      if (opts.stagedOnly) return null;
+      // 空仓无 HEAD，仍使用路径限定。
+      ({ stdout: stat } = await exec("git", ["-C", root, "diff", "--relative", "--stat", "--", "."], readOptions()));
     }
     const statusText = status.split("\n").slice(0, 200).join("\n").trim();
     const statText = stat.slice(0, 4000).trim();
@@ -72,7 +84,7 @@ export async function workspaceGitStageAll(
 ): Promise<WorkspaceGitActionResult> {
   const exec = opts.exec ?? execFileAsync;
   try {
-    await exec("git", ["-C", root, "add", "-A"], { windowsHide: true });
+    await exec("git", ["-C", root, "add", "-A", "--", "."], { windowsHide: true });
     return { ok: true };
   } catch (error) {
     return { ok: false, error: lastLine(errorText(error, "stderr")) || "add failed" };
@@ -85,27 +97,36 @@ export async function workspaceGitCommit(
   message: string,
   stageAll: boolean,
   opts: WorkspaceGitExecOptions & { generate?: (summary: string) => Promise<string> } = {},
-): Promise<{ ok: boolean; summary?: string; error?: string }> {
+): Promise<{ ok: boolean; summary?: string; error?: string; scopeError?: WorkspaceCommitScopeError }> {
   const exec = opts.exec ?? execFileAsync;
   let text = message.trim();
-  if (text === "") {
-    if (!opts.generate) return { ok: false, error: "empty commit message" };
-    const summary = await workspaceGitSummary(root, { exec });
-    if (summary === null) return { ok: false, error: "nothing to commit" };
-    try {
-      text = await opts.generate(summary);
-    } catch (error) {
-      return { ok: false, error: String(error) };
-    }
-  }
-  if (stageAll) {
-    const staged = await workspaceGitStageAll(root, { exec });
-    if (!staged.ok) return staged;
-  }
+  if (!text && !opts.generate) return { ok: false, error: "empty commit message" };
   try {
-    const { stdout } = await exec("git", ["-C", root, "commit", "-m", text], { windowsHide: true });
+    const scope = await commitScope(root, exec);
+    const reviewed = !stageAll && !text ? await stagedStamp(root, exec) : undefined;
+    if (!text && opts.generate) {
+      const summary = await workspaceGitSummary(root, { exec, stagedOnly: !stageAll });
+      if (summary === null) return { ok: false, error: "nothing to commit" };
+      try {
+        text = await opts.generate(summary);
+      } catch (error) {
+        return { ok: false, error: String(error) };
+      }
+      if (scope) await assertCommitScope(root, exec, scope);
+      if (reviewed && !reviewed.equals(await stagedStamp(root, exec))) {
+        throw new CommitScopeError("scope-changed");
+      }
+    }
+    if (stageAll) {
+      const staged = await workspaceGitStageAll(root, { exec });
+      if (!staged.ok) return staged;
+    }
+    const { stdout } = scope
+      ? await commitSubdirectory(root, text, exec, scope, reviewed)
+      : await exec("git", ["-C", root, "commit", "-m", text], { windowsHide: true });
     return { ok: true, summary: lastLine(stdout) };
   } catch (error) {
+    if (error instanceof CommitScopeError) return { ok: false, scopeError: error.code };
     return {
       ok: false,
       error: lastLine(errorText(error, "stderr")) || lastLine(errorText(error, "stdout")) || "commit failed",

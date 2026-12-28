@@ -27,6 +27,12 @@ export function parseUnifiedPatch(patch: string): ReviewDiffHunk[] {
   }
   const hunks: ReviewDiffHunk[] = [];
   for (const file of files) {
+    // 纯改名只有补丁头。使用已有的上下文行承载路径，不计入内容增删。
+    if (file.isRename && file.oldFileName && file.newFileName) {
+      const before = file.oldFileName.replace(/^a\//, "");
+      const after = file.newFileName.replace(/^b\//, "");
+      hunks.push({ header: "", rows: [{ type: "context", oldNo: null, newNo: null, text: `${before} → ${after}` }] });
+    }
     for (const hunk of file.hunks) {
       const rows: ReviewDiffRow[] = [];
       let oldNo = hunk.oldStart;

@@ -1,133 +1,134 @@
-// 审查面板的 Git 工作区查询：改动文件列表（numstat + 未跟踪补充）与单文件
-// unified diff 文本。全部走只读 git 命令（-c core.quotepath=false 保中文路径），
-// 绝不触碰用户 index（未跟踪文件的 diff 用读文件兜底，不用 git add -N）。
+// 审查、统计和暂存都以用户打开的工作区为边界，所有查询禁止刷新索引。
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
-import path from "node:path";
+import { buffer } from "node:stream/consumers";
 import { promisify } from "node:util";
+import { checkedFilePath, isSafeRelativePath } from "@innocenceharness/secure-storage-node";
 import type { ReviewFileDiffResult, ReviewFileEntry, ReviewScope } from "../shared/ipc";
+import { countPorcelain } from "./workspaceCommit";
 
 const execFileAsync = promisify(execFile);
-
-/** 单文件 diff 文本上限（防御截断；超出部分不展示）。 */
 const MAX_PATCH_CHARS = 400_000;
-/** 未跟踪文件读取上限。 */
-const MAX_UNTRACKED_CHARS = 256_000;
+const MAX_UNTRACKED_BYTES = 256_000;
 
 async function git(root: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-c", "core.quotepath=false", "-C", root, ...args], {
-    windowsHide: true,
-    maxBuffer: 16 * 1024 * 1024,
-  });
+  const { stdout } = await execFileAsync("git", [
+    "--no-optional-locks", "--literal-pathspecs", "-c", "core.quotepath=false", "-C", root, ...args,
+  ], { windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
   return stdout;
 }
 
-async function isGitRepo(root: string): Promise<boolean> {
-  try {
-    await git(root, ["rev-parse", "--is-inside-work-tree"]);
-    return true;
-  } catch {
-    return false;
-  }
-}
+const diffOptions = ["diff", "--no-ext-diff", "--no-textconv", "--relative", "--find-renames"];
 
-/** numstat 行：`add\tdel\tpath`（二进制为 `-`）；重命名显示原样的 {old => new}。 */
-function parseNumstat(text: string): ReviewFileEntry[] {
+/** -z 保留原始文件名。重命名的计数后是空路径，再跟独立的旧、新路径。 */
+async function trackedChanges(root: string, revision: string[]): Promise<ReviewFileEntry[]> {
+  const output = await git(root, [...diffOptions, ...revision, "--numstat", "-z", "--", "."]);
+  const fields = output.split("\0");
   const files: ReviewFileEntry[] = [];
-  for (const line of text.split("\n")) {
-    if (line.trim() === "") continue;
-    const parts = line.split("\t");
-    if (parts.length < 3) continue;
-    const [add, del, ...rest] = parts;
+  for (let i = 0; i < fields.length - 1; i++) {
+    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(fields[i]!);
+    if (!match) throw new Error("Invalid change record");
+    const previousPath = match[3] === "" ? fields[++i] : undefined;
+    const path = previousPath === undefined ? match[3] : fields[++i];
+    if (!path) throw new Error("Missing change path");
     files.push({
-      path: rest.join("\t"),
-      additions: add === "-" ? 0 : Number(add) || 0,
-      deletions: del === "-" ? 0 : Number(del) || 0,
+      path,
+      additions: Number(match[1]) || 0,
+      deletions: Number(match[2]) || 0,
+      ...(previousPath && { previousPath }),
     });
   }
   return files;
 }
 
-/** 未跟踪文件（porcelain -z 的 `??` 条目；目录条目跳过——v1 不展开目录）。 */
-async function untrackedFiles(root: string): Promise<ReviewFileEntry[]> {
-  const status = await git(root, ["status", "--porcelain", "-z"]);
-  const entries = status.split("\0").filter((entry) => entry.startsWith("?? "));
-  const files: ReviewFileEntry[] = [];
-  for (const entry of entries) {
-    const relPath = entry.slice(3);
-    if (relPath.endsWith("/")) continue; // 整目录未跟踪：v1 不展开
-    let additions = 0;
-    try {
-      const buffer = await fs.readFile(path.join(root, relPath));
-      const text = buffer.subarray(0, MAX_UNTRACKED_CHARS).toString("utf8");
-      // 含 NUL 视为二进制：不计行数（列表显示 +0）。
-      if (!text.includes(String.fromCharCode(0))) additions = text.length === 0 ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
-    } catch {
-      // 读不到（权限/竞态删除）：按 0 行计入列表。
-    }
-    files.push({ path: relPath, additions, deletions: 0, untracked: true });
-  }
-  return files;
+async function untrackedPaths(root: string, path = "."): Promise<string[]> {
+  const output = await git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", path]);
+  return output.split("\0").filter(Boolean);
 }
 
-/** 补文件修改时间；单条 stat 失败（如已暂存删除）只省略 mtime，不丢列表条目。 */
-async function withFileMtime(root: string, file: ReviewFileEntry): Promise<ReviewFileEntry> {
+async function readUntracked(file: string): Promise<string | null> {
+  const handle = await fs.open(file, "r");
   try {
-    const stat = await fs.stat(path.resolve(root, file.path));
+    const bytes = await buffer(handle.createReadStream({ start: 0, end: MAX_UNTRACKED_BYTES - 1, autoClose: false }));
+    return bytes.includes(0) ? null : bytes.toString("utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
+async function withMetadata(root: string, file: ReviewFileEntry): Promise<ReviewFileEntry> {
+  try {
+    const absolute = await checkedFilePath(root, file.path);
+    const stat = await fs.stat(absolute);
+    if (file.untracked) {
+      const text = await readUntracked(absolute);
+      const additions = text ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 0;
+      return { ...file, additions, mtime: stat.mtimeMs };
+    }
     return { ...file, mtime: stat.mtimeMs };
   } catch {
+    // 已删除、链接或暂不可读的文件仍属于审查清单。
     return file;
   }
 }
 
-/** 审查面板文件列表；非 Git 仓库 → null（面板空态）。 */
 export async function workspaceReviewFiles(
   root: string,
   scope: ReviewScope,
 ): Promise<{ files: ReviewFileEntry[] } | null> {
-  if (!(await isGitRepo(root))) return null;
   try {
-    const numstat = await git(root, scope === "staged" ? ["diff", "--cached", "--numstat"] : ["diff", "--numstat"]);
-    const files = parseNumstat(numstat);
-    if (scope === "unstaged") files.push(...(await untrackedFiles(root)));
-    return { files: await Promise.all(files.map((file) => withFileMtime(root, file))) };
+    const files = await trackedChanges(root, scope === "staged" ? ["--cached"] : []);
+    if (scope === "unstaged") {
+      for (const path of await untrackedPaths(root)) files.push({ path, additions: 0, deletions: 0, untracked: true });
+    }
+    // 新目录可能包含数千个文件，限制同时打开的句柄。
+    const results: ReviewFileEntry[] = [];
+    for (let i = 0; i < files.length; i += 8) {
+      results.push(...await Promise.all(files.slice(i, i + 8).map((file) => withMetadata(root, file))));
+    }
+    return { files: results };
   } catch {
     return null;
   }
 }
 
-/** 渲染端路径防越界：只接受仓库相对路径。 */
-function sanitizeRelPath(relPath: string): string | null {
-  const normalized = path.normalize(relPath);
-  if (path.isAbsolute(relPath) || normalized === ".." || normalized.startsWith(`..${path.sep}`)) return null;
-  return normalized;
-}
-
-/** 单文件 diff；未跟踪文件返回全文（kind: "untracked"），非仓库/失败 → null。 */
 export async function workspaceReviewFileDiff(
   root: string,
   scope: ReviewScope,
   relPath: string,
 ): Promise<ReviewFileDiffResult> {
-  const safe = sanitizeRelPath(relPath);
-  if (safe === null || !(await isGitRepo(root))) return null;
+  if (!isSafeRelativePath(relPath) || relPath.split("/").some((part) => part.toLowerCase() === ".git")) return null;
   try {
-    // 未跟踪文件（未被 index 认识）没有 git diff：读工作区全文按全新增展示。
-    let tracked = true;
-    try {
-      await git(root, ["ls-files", "--error-unmatch", "--", safe]);
-    } catch {
-      tracked = false;
+    const revision = scope === "staged" ? ["--cached"] : [];
+    // 删除记录只存在于差异里。重命名必须同时限定两端，不能按新路径展示全文件新增。
+    const file = (await trackedChanges(root, revision)).find((entry) => entry.path === relPath);
+    if (file) {
+      const paths = file.previousPath ? [file.previousPath, file.path] : [file.path];
+      const patch = await git(root, [...diffOptions, ...revision, "--src-prefix=a/", "--dst-prefix=b/", "--", ...paths]);
+      return patch ? { kind: "patch", patch: patch.slice(0, MAX_PATCH_CHARS) } : null;
     }
-    if (!tracked) {
-      if (scope === "staged") return null;
-      const buffer = await fs.readFile(path.join(root, safe));
-      const text = buffer.subarray(0, MAX_UNTRACKED_CHARS).toString("utf8");
-      return { kind: "untracked", text };
-    }
-    const args = scope === "staged" ? ["diff", "--cached", "--", safe] : ["diff", "--", safe];
-    const patch = (await git(root, args)).slice(0, MAX_PATCH_CHARS);
-    return { kind: "patch", patch };
+    if (scope !== "unstaged" || !(await untrackedPaths(root, relPath)).includes(relPath)) return null;
+    const text = await readUntracked(await checkedFilePath(root, relPath));
+    return text === null ? null : { kind: "untracked", text };
+  } catch {
+    return null;
+  }
+}
+
+/** 同一路径同时有已暂存和未暂存修改时，项目计数只算一次。 */
+export async function workspaceGitChangesStat(root: string) {
+  try {
+    const status = await git(root, ["status", "--porcelain", "--untracked-files=all", "--find-renames", "--", "."]);
+    const counts = countPorcelain(status);
+    // 空仓没有 HEAD，仍然可以统计已暂存变更。
+    const files = await trackedChanges(root, ["HEAD"]).catch(() => trackedChanges(root, ["--cached"]));
+    return {
+      changedFiles: counts.changed,
+      additions: files.reduce((sum, entry) => sum + entry.additions, 0),
+      deletions: files.reduce((sum, entry) => sum + entry.deletions, 0),
+      stagedFiles: counts.staged,
+      unstagedFiles: counts.unstaged,
+    };
   } catch {
     return null;
   }
