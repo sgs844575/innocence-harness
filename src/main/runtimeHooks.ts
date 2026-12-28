@@ -150,6 +150,9 @@ export function createRuntimeHooks(
     },
     onCompleted: (sessionId, messageId, completion) => {
       receipts.delete(turnKey(sessionId, messageId));
+      if (completion.aborted || completion.finishReason === "error") {
+        markObservedReplyError(messageId, "Turn did not complete");
+      }
       const mirrored: ChatCompletionMetadata = {
         ...(completion.providerId ? { providerId: completion.providerId } : {}),
         ...(completion.modelId ? { modelId: completion.modelId } : {}),

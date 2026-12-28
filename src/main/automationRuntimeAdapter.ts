@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   AutomationDispatchPort,
   AutomationDispatchRequest,
@@ -17,8 +18,8 @@ export interface AutomationRuntimePort {
     routeId: string;
     text: string;
     messageId: string;
+    signal: AbortSignal;
   }): Promise<void>;
-  stop(sessionId: string, routeId: string): void;
 }
 
 /** 自动化触达外部的最小通知面（由通知通道包提供实现）。 */
@@ -78,14 +79,14 @@ interface TurnTarget {
   messageId: string;
 }
 
-/** 发送一个回合：中止信号挂到宿主 stop，与既有通道完全一致。 */
+/** 取消信号归单次请求所有。共享会话的前台和其他队列项有各自的生命周期。 */
 async function sendTurn(
   options: AutomationRuntimeDispatchOptions,
   request: AutomationDispatchRequest,
   target: TurnTarget,
-): Promise<void> {
-  const stop = () => options.runtime.stop(request.sessionId, target.routeId);
-  request.signal.addEventListener("abort", stop, { once: true });
+  collectText: boolean,
+): Promise<ObservedReply> {
+  beginObservedReply(target.messageId, collectText);
   try {
     await options.runtime.send({
       sessionId: request.sessionId,
@@ -93,10 +94,13 @@ async function sendTurn(
       routeId: target.routeId,
       text: target.text,
       messageId: target.messageId,
+      signal: request.signal,
     });
-  } finally {
-    request.signal.removeEventListener("abort", stop);
+  } catch (error) {
+    endObservedReply(target.messageId);
+    throw error;
   }
+  return endObservedReply(target.messageId);
 }
 
 /** notify 动作逐条即发即忘，单条失败只留观测面。 */
@@ -126,20 +130,17 @@ async function dispatchLoopTurn(
   request: AutomationDispatchRequest,
   target: TurnTarget,
 ): Promise<DispatchOutcome> {
-  beginObservedReply(target.messageId);
   let reply: ObservedReply;
   try {
-    await sendTurn(options, request, target);
-    reply = endObservedReply(target.messageId);
+    reply = await sendTurn(options, request, target, true);
   } catch {
     // 防御分支：runtime.send 吞异常不 rethrow，此路仅在宿主端口自身抛出时可达；
     // 回合内失败经 onError 的错误标记在下方判定。
-    endObservedReply(target.messageId);
     return { productive: false };
   }
   // 错误标记优先：失败回合即使镜像了告警文本（或先行流出的标记行）也判为
   // 空转，让步频退避而不是加速。
-  if (reply.errored) return { productive: false };
+  if (request.signal.aborted || reply.errored) return { productive: false };
   const replyText = ownReplyText(reply.text);
   if (!carriesCompletionMarker(replyText)) {
     return { productive: replyText.trim().length > 0 };
@@ -156,10 +157,11 @@ async function dispatchLoopTurn(
 export function createAutomationRuntimeDispatch(options: AutomationRuntimeDispatchOptions): AutomationDispatchPort {
   return {
     async dispatch(request: AutomationDispatchRequest): Promise<DispatchOutcome | void> {
+      if (request.signal.aborted) return { productive: false };
       if (!options.sessionExists(request.sessionId)) throw new Error("automation session not found");
       const binding = options.taskRouteFor(request.sessionId);
       const routeId = binding?.routeId ?? "main";
-      const messageId = `automation_${request.automationId}_${Date.now().toString(36)}`;
+      const messageId = `automation_${request.automationId}_${randomUUID()}`;
       const loop = options.loop;
       const loopTarget = loop?.definitionFor(request.automationId);
       if (loop && loopTarget) {
@@ -171,7 +173,10 @@ export function createAutomationRuntimeDispatch(options: AutomationRuntimeDispat
         });
       }
       const actions = request.candidate.actions.map((action) => `${action.kind}: ${action.command}`).join("\n");
-      await sendTurn(options, request, { taskId: binding?.taskId ?? "", routeId, text: `受控自动化：${actions}`, messageId });
+      const reply = await sendTurn(options, request, {
+        taskId: binding?.taskId ?? "", routeId, text: `Controlled automation: ${actions}`, messageId,
+      }, false);
+      if (request.signal.aborted || reply.errored) return { productive: false };
       // notify 动作在回合发出后投递；既有非 loop 回合行为保持不变。
       deliverNotifications(options, request, `自动化 ${request.automationId} 已触发`);
     },

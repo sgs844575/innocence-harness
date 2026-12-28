@@ -108,9 +108,12 @@ function enqueueAppend(file: string, write: () => Promise<void>): Promise<void> 
   return next;
 }
 
-async function appendLine(file: string, line: string): Promise<void> {
+async function appendLine(file: string, line: string, promptSignal?: AbortSignal): Promise<void> {
   return enqueueAppend(file, async () => {
+    // 只有尚未开始执行的提示可撤销。工具记录和终稿必须原样落盘。
+    promptSignal?.throwIfAborted();
     await fs.mkdir(path.dirname(file), { recursive: true });
+    promptSignal?.throwIfAborted();
     await fs.appendFile(file, line, "utf8");
   });
 }
@@ -136,6 +139,7 @@ export async function persistTurn(
     /** Present on final rows; interim snapshots omit it (turn still open). */
     completion?: TurnCompletion;
   },
+  promptSignal?: AbortSignal,
 ): Promise<boolean> {
   const { sessionId, turnId, messages } = input;
   const routeId = input.routeId || DEFAULT_ROUTE_ID;
@@ -162,9 +166,10 @@ export async function persistTurn(
             messages,
             completion: input.completion,
           });
-    await appendLine(file, line);
+    await appendLine(file, line, promptSignal);
     return true;
   } catch (err) {
+    if (promptSignal?.aborted) return false;
     options.log("warn", "persist failed", String(err));
     return false;
   }
@@ -186,8 +191,9 @@ export function persistTurnSnapshot(
     routeId: string;
     messages: Message[];
   },
+  signal?: AbortSignal,
 ): Promise<boolean> {
-  return persistTurn(options, input);
+  return persistTurn(options, input, signal);
 }
 
 /**

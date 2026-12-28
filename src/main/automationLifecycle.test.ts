@@ -20,6 +20,22 @@ const definition = (overrides: Partial<AutomationDefinition> = {}): AutomationDe
   ...overrides,
 });
 
+it("关闭时同时结束手动和调度请求，并等待两者释放", async () => {
+  const controlledService = service([]);
+  let settle!: () => void;
+  const pending = new Promise<void>((resolve) => { settle = resolve; });
+  const manual = vi.fn(() => pending);
+  const lifecycle = createAutomationLifecycle({ controlledService: { ...controlledService, cancelPending: manual }, isIdle: () => false });
+  const closed = vi.fn();
+  const shutdown = lifecycle.dispose().then(closed);
+  await Promise.resolve();
+  expect(manual).toHaveBeenCalledOnce();
+  expect(closed).not.toHaveBeenCalled();
+  settle();
+  await shutdown;
+  expect(closed).toHaveBeenCalledOnce();
+});
+
 function service(definitions: AutomationDefinition[]): AutomationService {
   return {
     generateCandidate: vi.fn(),

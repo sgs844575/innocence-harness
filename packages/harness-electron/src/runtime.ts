@@ -3,13 +3,13 @@
 // rebuilds a route's session when settings change, and translates harness
 // events into the host's streaming UI hooks. Types live in runtime-types.ts,
 // transcript persistence in turn-persistence.ts.
+import { addAbortListener } from "node:events";
 import type { TurnCompletion } from "@innocenceharness/harness-providers";
 import type { ExecutionScopeIdentity } from "@innocenceharness/harness-tools";
 import type { Route } from "@innocenceharness/task-core";
-import type { Message } from "@innocenceharness/harness-session";
 import type { PermissionOrigin } from "@innocenceharness/harness-permissions";
 import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
-import { createPendingInputMailbox, type PendingInputMailbox } from "@innocenceharness/harness-agent-loop";
+import { RuntimeSendQueue } from "./runtime-send-queue";
 import { AgentSession } from "./session";
 import { createTurnWrites } from "./runtime-turn-writes";
 import { forwardHarnessEvent } from "./runtime-events";
@@ -32,16 +32,6 @@ let seq = 0;
 const nextId = (prefix: string) => `${prefix}_${Date.now().toString(36)}_${(seq++).toString(36)}`;
 
 /**
- * A send parked behind a busy route (queue FIFO entry / steer mailbox data):
- * settle() resolves the parked send() promise exactly once — when the
- * request's own turn settles, or immediately when dispose drops it.
- */
-interface ParkedSend {
-  request: RuntimeSendRequest;
-  settle(): void;
-}
-
-/**
  * Owns one AgentSession per chat-session route, rebuilt when settings
  * change, and translates harness events into the host's streaming UI hooks.
  */
@@ -52,13 +42,8 @@ export class HarnessRuntime {
   /** 只追踪已启动落盘的回合，构建中的会话仍由缓存的有界释放机制管理。 */
   private readonly turnWrites = new Map<string, Promise<void>>();
   private readonly closing = new Set<{ sessionId: string; routeId?: string }>();
-  /** Per-route FIFO of sends parked while the route runs a turn (queue lane). */
-  private readonly queues = new Map<string, ParkedSend[]>();
-  /** Per-route steer mailboxes, shared by every session build of the key. */
-  private readonly pendingInputs = new Map<string, PendingInputMailbox>();
-  /** Steer sends parked during the currently active run of each route
-   *  (same ParkedSend objects the mailbox carries as data). */
-  private readonly steerParked = new Map<string, ParkedSend[]>();
+  private readonly sends = new RuntimeSendQueue();
+  private readonly cancellable = new Set<string>();
   /** 会话级上下文计量缓存累计（事件内 cache 是步级值，这里折叠成会话级）。 */
   private readonly contextUsageCache = new Map<string, { inputTokens: number; cachedInputTokens: number }>();
 
@@ -71,7 +56,7 @@ export class HarnessRuntime {
         buildContexts: this.buildContexts,
         nextId,
         settleDispose: (disposeKey, session) => this.settleDispose(disposeKey, session),
-        pendingInputsFor: (pendingKey) => this.mailboxFor(pendingKey),
+        pendingInputsFor: (pendingKey) => this.sends.mailboxFor(pendingKey),
       }, key),
       settleDispose: (key, session) => this.settleDispose(key, session),
       log: (level, msg, data) => this.options.hooks.log(level, msg, data),
@@ -95,6 +80,8 @@ export class HarnessRuntime {
    * queued one, immediately with onError when dispose drops it).
    */
   async send(request: RuntimeSendRequest): Promise<void> {
+    const { signal } = request;
+    if (signal?.aborted) return;
     const routeId = request.routeId || DEFAULT_ROUTE_ID;
     const key = routeCacheKey(request.sessionId, routeId);
     // 清空队列后到达的请求也不能排队，释放期间整场会话或单条路由按原范围拒绝。
@@ -104,41 +91,48 @@ export class HarnessRuntime {
       return;
     }
     if (this.cache.isRunning(key)) {
-      return new Promise<void>((resolve) => {
-        const parked: ParkedSend = { request, settle: resolve };
-        if ((request.interactionMode ?? "queue") === "steer") {
-          this.steerIntoRun(key, parked);
-        } else {
-          this.enqueue(key, parked);
-        }
-      });
+      return this.sends.park(key, request, this.cancellable.has(key));
     }
-    request.onDisposition?.("started");
     const controller = new AbortController();
+    // 监听只捕获本轮控制器，永远不按路由查找“当前”控制器。
+    let cancelWait!: () => void;
+    const cancelled = signal && new Promise<undefined>((resolve) => { cancelWait = () => resolve(undefined); });
+    const cancellation = signal && addAbortListener(signal, () => {
+      controller.abort();
+      cancelWait();
+    });
+    if (signal) this.cancellable.add(key);
     let writer: ReturnType<typeof createTurnWrites> | undefined;
     let routeTrace: ReturnType<NonNullable<RuntimeOptions["telemetry"]>["startSessionRoute"]> | undefined;
     this.cache.startRun(key, controller);
 
     try {
-      const agent = await this.agentFor(
+      request.onDisposition?.("started");
+      signal?.throwIfAborted();
+      // 构建仍归路由缓存管理。取消只结束本次等待，不拆掉下一条请求可复用的构建。
+      const building = this.agentFor(
         request.sessionId,
         routeId,
         request.taskId,
         request.messageId,
         request.origin,
       );
-      const origin = request.origin ?? await this.options.permissionOriginFor?.({
+      const agent = await (cancelled ? Promise.race([building, cancelled]) : building);
+      if (!agent || signal?.aborted) return;
+      const resolving = request.origin ?? this.options.permissionOriginFor?.({
         sessionId: request.sessionId,
         routeId,
         taskId: request.taskId || undefined,
         messageId: request.messageId,
         workspaceRoot: agent.workspaceRoot,
-      }) ?? {
+      });
+      const origin = await (cancelled ? Promise.race([resolving, cancelled]) : resolving) ?? {
         kind: "main" as const,
         routeId,
         ...(request.taskId ? { taskId: request.taskId } : {}),
       };
       // 解析来源期间会话可能已释放，迟到的请求不能重新创建转录。
+      signal?.throwIfAborted();
       if (this.cache.peek(key)?.session !== agent) throw sessionDisposedError(key);
       const writes = createTurnWrites(this.options, request, routeId, agent.history);
       writer = writes;
@@ -151,7 +145,9 @@ export class HarnessRuntime {
       });
       let fatalError: string | undefined;
       let doneCompletion: TurnCompletion | undefined;
+      signal?.throwIfAborted();
       await writes.prompt();
+      signal?.throwIfAborted();
       if (this.cache.peek(key)?.session !== agent) throw sessionDisposedError(key);
       const unsubscribe = agent.on((event) => {
         if (event.type === "error" && event.fatal) fatalError = event.message;
@@ -191,34 +187,36 @@ export class HarnessRuntime {
         ? { ...completionBase, finishReason: "error" as const, aborted: false }
         : completionBase;
       await writes.enqueue(completion);
-      routeTrace?.complete(completion);
-      this.options.hooks.onCompleted(request.sessionId, request.messageId, completion);
+      // 终稿写入时仍可能收到取消。保留已执行的历史，宿主按取消处理，避免误报成功。
+      const outcome = signal?.aborted ? { ...completion, finishReason: "aborted" as const, aborted: true } : completion;
+      routeTrace?.complete(outcome);
+      this.options.hooks.onCompleted(request.sessionId, request.messageId, outcome);
       if (fatalError) {
         this.options.hooks.onError(request.sessionId, request.messageId, fatalError);
       }
     } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
       routeTrace?.complete({
         finishReason: controller.signal.aborted ? "aborted" : "error",
         aborted: controller.signal.aborted,
       });
+      if (signal?.aborted) return;
+      const error = err instanceof Error ? err.message : String(err);
       this.options.hooks.onError(
         request.sessionId,
         request.messageId,
         error,
       );
     } finally {
+      cancellation?.[Symbol.dispose]();
       if (writer) {
         await writer.finish();
         this.turnWrites.delete(key);
       }
-      // endRun + the queue/steer continuation live in ONE outer finally:
-      // a build failure (agentFor throw) reaches here too, so the busy face
-      // never pins a dead route, and advanceRoute's startRun lands in the
-      // same synchronous stretch (isRouteRunning has no idle gap while
-      // parked work remains).
+      // 结束和出队保持同步，即使构建失败或取消也不会卡住队列或产生忙闲空档。
+      this.cancellable.delete(key);
       this.cache.endRun(key);
-      this.advanceRoute(key);
+      const next = this.sends.next(key);
+      if (next) void this.send(next.request).then(next.settle, next.settle);
     }
   }
 
@@ -347,12 +345,12 @@ export class HarnessRuntime {
     try {
       if (scope.routeId === undefined) {
         const prefix = routeKeyPrefix(sessionId);
-        this.dropRouteIntents(prefix);
+        this.sends.drop(prefix, this.options.hooks);
         await this.cache.disposeSession(sessionId);
         await Promise.all([...this.turnWrites].filter(([key]) => key.startsWith(prefix)).map(([, done]) => done));
       } else {
         const key = routeCacheKey(sessionId, scope.routeId);
-        this.dropRouteIntents(key, true);
+        this.sends.drop(key, this.options.hooks, true);
         await this.cache.dispose(key);
         await this.turnWrites.get(key);
       }
@@ -363,13 +361,14 @@ export class HarnessRuntime {
 
   /** Releases every cached agent session and every in-flight build (e.g. app shutdown). */
   async disposeAll(): Promise<void> {
-    this.dropRouteIntents("");
+    this.sends.drop("", this.options.hooks);
     await this.cache.disposeAll();
     await Promise.all(this.turnWrites.values());
   }
 
   private async settleDispose(key: string, session: AgentSession): Promise<void> {
-    this.buildContexts.delete(key);
+    // 重建已提交新会话时，旧会话的释放不能移除后继请求的权限上下文。
+    if (!this.cache.peek(key)) this.buildContexts.delete(key);
     try {
       await session.dispose();
     } catch (err) {
@@ -398,114 +397,6 @@ export class HarnessRuntime {
       if (this.buildContexts.get(key) === context) this.buildContexts.delete(key);
       throw err;
     }
-  }
-
-  /** The route key's steer mailbox, created on first session build. */
-  private mailboxFor(key: string): PendingInputMailbox {
-    let mailbox = this.pendingInputs.get(key);
-    if (!mailbox) {
-      mailbox = createPendingInputMailbox();
-      this.pendingInputs.set(key, mailbox);
-    }
-    return mailbox;
-  }
-
-  /** Queue lane: park the send in the route's FIFO (drained at run settle). */
-  private enqueue(key: string, parked: ParkedSend): void {
-    const queue = this.queues.get(key) ?? [];
-    queue.push(parked);
-    this.queues.set(key, queue);
-    parked.request.onDisposition?.("queued");
-  }
-
-  /**
-   * Steer lane: park the message in the running loop's mailbox. Only the
-   * session built for THIS route key drains that mailbox, so injection
-   * always lands in a run of the same route session. The mailbox is created
-   * eagerly here: a steer can arrive while the route's session build is
-   * still in flight (the build binds the same mailbox when it lands). A
-   * session that never drains (a replaced agentFactory build) simply leaves
-   * the input for the settle upgrade — it becomes a queued follow-up.
-   */
-  private steerIntoRun(key: string, parked: ParkedSend): void {
-    const request = parked.request;
-    const message: Message = typeof request.text === "string"
-      ? { role: "user", parts: [{ type: "text", text: request.text }] }
-      : { role: request.text.role, parts: [...request.text.parts] };
-    this.mailboxFor(key).push(message, parked);
-    const list = this.steerParked.get(key) ?? [];
-    list.push(parked);
-    this.steerParked.set(key, list);
-    request.onDisposition?.("steered");
-  }
-
-  /**
-   * Run-settle continuation of one route, called synchronously with endRun so
-   * isRouteRunning never shows an idle gap while parked work remains: steers
-   * the run DRAINED mid-run settle their parked send() promises (their
-   * messages rode the just-settled turn); steers it never drained become
-   * ordinary queued follow-ups (user intent outlives the run — including an
-   * aborted one: stop() halts the current turn only, the queue still runs);
-   * then the FIFO head starts and its own send() settles the parked promise.
-   */
-  private advanceRoute(key: string): void {
-    const remainder = this.pendingInputs.get(key)?.drain() ?? [];
-    const remainderSet = new Set(remainder.map((input) => input.data));
-    const parkedSteers = this.steerParked.get(key) ?? [];
-    this.steerParked.delete(key);
-    for (const parked of parkedSteers) {
-      if (!remainderSet.has(parked)) parked.settle();
-    }
-    for (const input of remainder) {
-      const parked = input.data as ParkedSend | undefined;
-      if (parked) this.enqueue(key, parked);
-    }
-    const queue = this.queues.get(key);
-    const next = queue?.shift();
-    if (queue && queue.length === 0) this.queues.delete(key);
-    if (next) void this.send(next.request).then(next.settle, next.settle);
-  }
-
-  /**
-   * Drops parked sends/steer inputs of the matched routes (dispose paths).
-   * `exact` matches one route key; otherwise `match` is a key prefix (""
-   * sweeps all). Dropped requests settle through onError (so host-side
-   * assistant placeholders never hang) and their parked send() promises
-   * resolve; steers already injected into a live turn settle silently — the
-   * aborted turn's own completion covers them.
-   */
-  private dropRouteIntents(match: string, exact = false): void {
-    const matches = (key: string) => (exact ? key === match : key.startsWith(match));
-    const dropped: ParkedSend[] = [];
-    const silent: ParkedSend[] = [];
-    for (const [key, queue] of this.queues) {
-      if (matches(key)) {
-        dropped.push(...queue);
-        this.queues.delete(key);
-      }
-    }
-    for (const [key, mailbox] of this.pendingInputs) {
-      if (!matches(key)) continue;
-      const remainderSet = new Set<unknown>();
-      for (const input of mailbox.drain()) {
-        if (input.data) {
-          remainderSet.add(input.data);
-          dropped.push(input.data as ParkedSend);
-        }
-      }
-      for (const parked of this.steerParked.get(key) ?? []) {
-        if (!remainderSet.has(parked)) silent.push(parked);
-      }
-      this.steerParked.delete(key);
-      this.pendingInputs.delete(key);
-    }
-    for (const parked of dropped) {
-      const { request } = parked;
-      const key = routeCacheKey(request.sessionId, request.routeId || DEFAULT_ROUTE_ID);
-      this.options.hooks.onError(request.sessionId, request.messageId, sessionDisposedError(key).message);
-      parked.settle();
-    }
-    for (const parked of silent) parked.settle();
   }
 
 }

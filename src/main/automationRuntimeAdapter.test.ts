@@ -45,7 +45,7 @@ describe("automation runtime dispatch adapter", () => {
     expect(JSON.stringify(sent)).not.toContain("untrusted-task");
   });
 
-  it("rejects an unknown session and stops the host route when its signal aborts", async () => {
+  it("拒绝未知会话，取消只传递给对应请求，不停止整条路由", async () => {
     const runtime = { send: vi.fn<(input: { sessionId: string; taskId: string; routeId: string; text: string; messageId: string }) => Promise<void>>(async () => {}), stop: vi.fn() };
     const dispatch = createAutomationRuntimeDispatch({
       runtime,
@@ -63,7 +63,28 @@ describe("automation runtime dispatch adapter", () => {
     const done = active.dispatch(request(controller.signal));
     controller.abort();
     await done;
-    expect(runtime.stop).toHaveBeenCalledWith("session-1", "route-1");
+    expect(runtime.send).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }));
+    expect(runtime.stop).not.toHaveBeenCalled();
+  });
+
+  it("取消、超时或执行失败的普通任务不发送触发成功通知", async () => {
+    const controller = new AbortController();
+    const notify = { send: vi.fn(async () => {}) };
+    const runtime = { send: vi.fn(async (input: SendInput) => {
+      if (!controller.signal.aborted) controller.abort();
+      else markObservedReplyError(input.messageId, "aborted");
+    }), stop: vi.fn() };
+    const dispatch = createAutomationRuntimeDispatch({
+      runtime, notify, sessionExists: () => true, taskRouteFor: () => undefined,
+    });
+    const candidate = request(controller.signal);
+    candidate.candidate.actions = [{ kind: "notify", command: "fixture" }];
+    await dispatch.dispatch(candidate);
+    await dispatch.dispatch(candidate);
+    await dispatch.dispatch({ ...candidate, signal: new AbortController().signal });
+    expect(runtime.send).toHaveBeenCalledTimes(2);
+    expect(runtime.stop).not.toHaveBeenCalled();
+    expect(notify.send).not.toHaveBeenCalled();
   });
 
   it("delivers candidate notify actions through the sink after the turn is sent", async () => {
@@ -137,6 +158,23 @@ const loopDefinitionFor = (id: string): { name: string; loopFile: string } | und
   id === "automation-loop-1" ? { name: "deploy watch", loopFile: ".innocence/loop.md" } : undefined;
 
 describe("automation loop dispatch adapter", () => {
+  it("取消后忽略已流出的完成标记，不触发停用及完成通知", async () => {
+    const controller = new AbortController();
+    const notify = { send: vi.fn(async () => {}) };
+    const disable = vi.fn();
+    const runtime = { send: vi.fn(async (input: SendInput) => {
+      appendObservedReplyDelta(input.messageId, "[loop-complete]");
+      controller.abort();
+    }), stop: vi.fn() };
+    const dispatch = createAutomationRuntimeDispatch({
+      runtime, notify, sessionExists: () => true, taskRouteFor: () => undefined,
+      loop: { definitionFor: loopDefinitionFor, disable },
+    });
+    expect(await dispatch.dispatch(loopRequest(controller.signal))).toEqual({ productive: false });
+    expect(disable).not.toHaveBeenCalled();
+    expect(notify.send).not.toHaveBeenCalled();
+  });
+
   it("sends an English loop envelope turn carrying the checklist path and the termination marker", async () => {
     const runtime = { send: vi.fn<(input: SendInput) => Promise<void>>(async () => {}), stop: vi.fn() };
     const dispatch = createAutomationRuntimeDispatch({
@@ -176,7 +214,7 @@ describe("automation loop dispatch adapter", () => {
     const outcome = await dispatch.dispatch(request());
 
     const sent = runtime.send.mock.calls[0]![0];
-    expect(sent.text).toBe("受控自动化：review: Review pending tasks");
+    expect(sent.text).toBe("Controlled automation: review: Review pending tasks");
     expect(outcome).toBeUndefined();
     expect(disable).not.toHaveBeenCalled();
   });

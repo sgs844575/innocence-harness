@@ -155,12 +155,15 @@ export interface RuntimeSendRequest {
   routeId: string;
   text: string | Message;
   messageId: string;
+  /** 仅取消这一次发送。排队时撤回并结清，运行中仅中止本请求的控制器。 */
+  signal?: AbortSignal;
   /**
    * Behavior when the target route is already running a turn (host passes the
    * session's settings snapshot value; absent normalizes to "queue"):
    * "queue" parks the request in the per-route FIFO, "steer" parks it in the
    * running loop's mailbox for mid-run injection. A busy route NEVER starts a
-   * second concurrent run regardless of mode.
+   * second concurrent run regardless of mode. If either request has a signal,
+   * steer is queued so cancellation never affects another request.
    */
   interactionMode?: InteractionMode;
   /** Actual initiator; omitted means a normal main-route turn. */

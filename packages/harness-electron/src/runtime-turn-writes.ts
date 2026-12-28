@@ -50,7 +50,7 @@ export function createTurnWrites(
         messages: [typeof request.text === "string"
           ? { role: "user", parts: [{ type: "text", text: request.text }] }
           : { role: request.text.role, parts: [...request.text.parts] }],
-      });
+      }, request.signal);
     },
     enqueue(completion?: TurnCompletion) {
       const run = () => flush(completion);

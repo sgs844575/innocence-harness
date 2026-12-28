@@ -65,6 +65,7 @@ const result = await runtime.send({ sessionId, taskId: "", routeId: "main", text
 
 ## 关键行为与约束
 
+- `RuntimeSendRequest.signal` 仅取消本次发送。启动前或排队中取消会静默结清，不写转录、不发完成事件。进入运行后只中止本回合，已记录的执行历史保留。当前回合或新请求带有取消信号时，引导请求也按顺序排队，避免与另一回合共享取消范围。常规引导仍可并入当前回合，`stop` 仍只影响正在运行的回合。
 - 会话重建：设置序列化结果变化即重建，重建时先拷贝旧 history 再释放旧会话；重启仅 main 路由从转录回填 history。
 - `persistTurn` 跳过任务轮次（taskId 非空，任务侧自行提交 turn-v3 行）；持久化 best-effort，失败仅告警。
 - 权限来源：`RuntimeSendRequest.origin` 由宿主显式赋值；缺省为 `main` 并带实际 route/task，绝不按路由名推断。宿主可用 `permissionOriginFor` 补齐后台或具名队友事实。子代理共享父引擎时由实际 `childId` 覆盖来源，询问绑定当前 messageId 与有效 workspaceRoot。

@@ -348,7 +348,8 @@ export async function disposeAutomationLifecycle(): Promise<void> {
   automationStartupPending = false;
   const lifecycle = automationLifecycle;
   automationLifecycle = null;
-  await lifecycle?.dispose();
+  if (lifecycle) await lifecycle.dispose();
+  else await automationService?.cancelPending?.();
 }
 
 export function generateAutomationCandidate(prompt: string): Promise<AutomationCandidate> {
@@ -400,7 +401,8 @@ export function listAutomations() {
   return getAutomationService().list();
 }
 
-export function triggerAutomation(input: Parameters<AutomationService["trigger"]>[1] & { id: string }) {
+export async function triggerAutomation(input: Parameters<AutomationService["trigger"]>[1] & { id: string }) {
+  if (automationLifecycle === null) throw new Error("Automation lifecycle disposed");
   return getAutomationService().trigger(input.id, input);
 }
 

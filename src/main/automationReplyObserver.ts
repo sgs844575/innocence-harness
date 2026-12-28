@@ -12,23 +12,22 @@ export interface ObservedReply {
   error?: string;
 }
 
-const observedReplies = new Map<string, ObservedReply>();
+const observedReplies = new Map<string, { reply: ObservedReply; collectText: boolean }>();
 
 /** Starts collecting deltas for one automation message id (resets any stale entry). */
-export function beginObservedReply(messageId: string): void {
-  observedReplies.set(messageId, { text: "", errored: false });
+export function beginObservedReply(messageId: string, collectText = true): void {
+  observedReplies.set(messageId, { reply: { text: "", errored: false }, collectText });
 }
 
 /** Appends one delta; a no-op for ids that were never begun (or already ended). */
 export function appendObservedReplyDelta(messageId: string, delta: string): void {
-  const reply = observedReplies.get(messageId);
-  if (!reply) return;
-  reply.text += delta;
+  const observed = observedReplies.get(messageId);
+  if (observed?.collectText) observed.reply.text += delta;
 }
 
 /** Flags the turn as errored; a no-op for ids that were never begun (or already ended). */
 export function markObservedReplyError(messageId: string, error: string): void {
-  const reply = observedReplies.get(messageId);
+  const reply = observedReplies.get(messageId)?.reply;
   if (!reply) return;
   reply.errored = true;
   reply.error = error;
@@ -36,7 +35,7 @@ export function markObservedReplyError(messageId: string, error: string): void {
 
 /** Ends collection and returns the reply with its error flag (empty/never-errored for unknown ids). */
 export function endObservedReply(messageId: string): ObservedReply {
-  const reply = observedReplies.get(messageId) ?? { text: "", errored: false };
+  const reply = observedReplies.get(messageId)?.reply ?? { text: "", errored: false };
   observedReplies.delete(messageId);
   return reply;
 }

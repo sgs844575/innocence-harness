@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AutomationCandidate, AutomationCandidateService } from "@innocenceharness/harness-ai-runtime";
 import type { ProviderModel } from "@innocenceharness/harness-providers";
 import { isTimed, parseStoredCandidate, requireCurrentCandidate, type StoredAutomationCandidate } from "./candidate";
@@ -87,6 +88,8 @@ export interface AutomationService {
   setEnabled(id: string, enabled: boolean): Promise<AutomationDefinition>;
   deleteDefinition(id: string): boolean;
   list(): AutomationDefinition[];
+  /** 取消并等待本服务当前的手动及自动触发，供宿主停机清理。 */
+  cancelPending?(): Promise<void>;
   trigger(id: string, input: {
     trigger: "manual" | "schedule" | "idle";
     sessionId: string;
@@ -112,7 +115,26 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const now = options.now ?? Date.now;
   const nextId = options.id ?? (() => `automation_${Date.now().toString(36)}`);
-  const running = new Set<string>();
+  const running = new Map<string, {
+    definition: AutomationDefinition;
+    controller: AbortController;
+    settled: Promise<void>;
+  }>();
+
+  function sameExecution(a: AutomationDefinition, b: AutomationDefinition): boolean {
+    return a.enabled === b.enabled && a.targetSessionId === b.targetSessionId && a.name === b.name
+      && isDeepStrictEqual(a.candidate, b.candidate) && isDeepStrictEqual(a.loop, b.loop);
+  }
+
+  function save(definition: AutomationDefinition, current?: AutomationDefinition): AutomationDefinition {
+    // 调度器以更新时间识别替换。重复启用与原样保存不应重置定时器或中止正在执行的回合。
+    if (current && sameExecution(current, definition)) return current;
+    const active = running.get(definition.id);
+    options.store.save(definition);
+    // 持久化成功后才取消旧请求，不能等待它退出，循环任务可能在自己的完成回调中停用。
+    if (active && !sameExecution(active.definition, definition)) active.controller.abort();
+    return definition;
+  }
 
   function currentForUpdate(rawId: string, enabled: boolean): AutomationDefinition {
     const id = requiredText(rawId, "automation id is required");
@@ -152,8 +174,7 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
         createdAt: timestamp,
         updatedAt: timestamp,
       };
-      options.store.save(definition);
-      return definition;
+      return save(definition);
     },
 
     async updateDefinition(rawId, rawCandidate, rawName, rawTargetSessionId, enabled) {
@@ -174,8 +195,7 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
         createdAt: current.createdAt,
         updatedAt: now(),
       };
-      options.store.save(definition);
-      return definition;
+      return save(definition, current);
     },
 
     async setEnabled(rawId, enabled) {
@@ -184,13 +204,21 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
       if (!candidate) throw new Error("invalid automation candidate");
       if (enabled && isTimed(candidate)) requiredText(current.targetSessionId, "automation target session is required");
       // 只改开关与更新时间，保留原定义中的扩展字段和旧表达式。
-      const definition = { ...current, enabled, updatedAt: now() };
-      options.store.save(definition);
-      return definition;
+      return save({ ...current, enabled, updatedAt: now() }, current);
     },
 
     deleteDefinition(rawId) {
-      return options.store.remove(requiredText(rawId, "automation id is required"));
+      const id = requiredText(rawId, "automation id is required");
+      const active = running.get(id);
+      const removed = options.store.remove(id);
+      if (removed) active?.controller.abort();
+      return removed;
+    },
+
+    async cancelPending() {
+      const pending = [...running.values()];
+      for (const request of pending) request.controller.abort();
+      await Promise.all(pending.map((request) => request.settled));
     },
 
     list() {
@@ -201,7 +229,8 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
 
     async trigger(rawId, input) {
       const id = requiredText(rawId, "automation id is required");
-      if (input.signal?.aborted) return;
+      const { signal } = input;
+      if (signal?.aborted) return;
       if (typeof input.sessionId !== "string" || !input.sessionId.trim()) throw new Error("automation session is required");
       if (input.trigger !== "manual" && input.trigger !== "schedule" && input.trigger !== "idle") {
         throw new Error("invalid automation trigger");
@@ -214,15 +243,16 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
       if (!definition.enabled) throw new Error("automation is disabled");
       if (input.trigger !== "manual" && !isTimed(candidate)) throw new Error("invalid automation trigger");
       if (running.has(id)) throw new Error("automation already running");
-      running.add(id);
       const controller = new AbortController();
       const abort = () => controller.abort();
-      input.signal?.addEventListener("abort", abort, { once: true });
-      if (input.signal?.aborted) controller.abort();
+      signal?.addEventListener("abort", abort, { once: true });
       const timer = setTimeout(abort, timeoutMs);
-      let outcome: DispatchOutcome | void;
+      let finish!: () => void;
+      const settled = new Promise<void>((resolve) => { finish = resolve; });
+      running.set(id, { definition, controller, settled });
       try {
-        outcome = await options.dispatch.dispatch({
+        if (signal?.aborted) return;
+        return await options.dispatch.dispatch({
           automationId: definition.id,
           candidate,
           trigger: input.trigger,
@@ -234,11 +264,11 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
         });
       } finally {
         clearTimeout(timer);
-        input.signal?.removeEventListener("abort", abort);
+        signal?.removeEventListener("abort", abort);
         if (!controller.signal.aborted) controller.abort();
         running.delete(id);
+        finish();
       }
-      return outcome;
     },
   };
 }

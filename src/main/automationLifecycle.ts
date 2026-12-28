@@ -63,6 +63,8 @@ export function createAutomationLifecycle(options: AutomationLifecycleOptions): 
       return removed;
     },
 
-    dispose: () => dispatcher.dispose(),
+    async dispose() {
+      await Promise.all([dispatcher.dispose(), options.controlledService.cancelPending?.()]);
+    },
   };
 }

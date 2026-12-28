@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
 import { IPC, type ChatCompletionMetadata, type ChatMessage } from "../shared/ipc";
+import { beginObservedReply, endObservedReply } from "./automationReplyObserver";
 
 const state = vi.hoisted(() => {
   const messages = new Map<string, ChatMessage>([
@@ -182,6 +183,15 @@ describe("runtime completion bridge", () => {
     receipt("project", "stale");
     hooks.onCompleted("s", "assistant", { finishReason: "stop", aborted: false });
     expect(result("stale")).not.toHaveProperty("permissionSource");
+    state.messages.get("assistant")!.parts = [];
+  });
+
+  it("运行时中止的自动化不把已输出的完成标记当成成功", () => {
+    const hooks = createRuntimeHooks(new Map());
+    beginObservedReply("assistant");
+    hooks.onDelta("session", "assistant", "[loop-complete]");
+    hooks.onCompleted("session", "assistant", { finishReason: "aborted", aborted: true });
+    expect(endObservedReply("assistant")).toMatchObject({ text: "[loop-complete]", errored: true });
     state.messages.get("assistant")!.parts = [];
   });
 
