@@ -30,18 +30,40 @@ describe("桌面发行流水线", () => {
     expect(JSON.stringify(publish.steps)).toMatch(/download-artifact.*sha256sum.*GITHUB_SHA.*gh release create.*--verify-tag/);
   });
 
+  it("发布只允许向导程序、差分图、便携包、两套更新文件和校验清单", () => {
+    const { build, publish } = workflow.jobs;
+    expect(build.steps.at(-1).with).toMatchObject({ path: "out/release/", "if-no-files-found": "error" });
+    expect(publish.steps[0].with["digest-mismatch"]).toBe("error");
+    const command: string = publish.steps.at(-1).run;
+    const names = command.match(/assets=\(([^)]+)\)/)?.[1]?.trim().split(/\s+/);
+    expect(names).toEqual([
+      '"InnocenceHarness-$version-win-x64.exe"',
+      '"InnocenceHarness-$version-win-x64.exe.blockmap"',
+      "latest.yml",
+      '"InnocenceHarness-win32-x64-$version.zip"',
+      '"InnocenceHarness-$version-full.nupkg"',
+      "RELEASES",
+    ]);
+    expect(command).toContain("set -euo pipefail");
+    expect(command).toContain('sha256sum "${assets[@]}" | cmp - SHA256SUMS');
+    expect(command).toContain('gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS');
+    expect(command).not.toContain("InnocenceHarnessSetup.exe");
+  });
+
   it("制作前加载真实插件并运行稳定性回归，制作后核验成品资源与窗口", () => {
     const steps: { run?: string; env?: Record<string, string>; if?: string; "continue-on-error"?: boolean }[] = workflow.jobs.build.steps;
     const index = (pattern: RegExp) => steps.findIndex((step) => pattern.test(step.run ?? ""));
     const stage = index(/npm run build:plugins/);
     const regression = index(/vitest run.*harness-agent-loop/);
-    const make = index(/npm run make/);
+    const make = index(/^npm run make -- --platform=win32 --arch=x64$/);
+    const installer = index(/^node --experimental-strip-types scripts\/packaging\/verifyInstaller\.ts$/);
+    const legacy = index(/^npm run make:legacy-feed$/);
     const resources = index(/verifyRuntimeResources\.ts/);
     const smoke = index(/npm run package:smoke/);
     const ui = index(/vitest run.*external-ui/);
     const exit = index(/vitest run.*packaged-exit/);
     const release = index(/releaseAssets\.ts stage/);
-    const order = [stage, regression, make, resources, smoke, ui, exit, release];
+    const order = [stage, regression, make, installer, legacy, resources, smoke, ui, exit, release];
     for (const [i, step] of order.entries()) {
       expect(step).toBeGreaterThan(order[i - 1] ?? -1);
       expect(steps[step]?.["continue-on-error"]).not.toBe(true);
@@ -50,6 +72,7 @@ describe("桌面发行流水线", () => {
     const command = steps[regression]!.run!;
     expect(command).not.toMatch(/passWithNoTests|--exclude|\|\|/);
     const filters = command.split(/\s+/).filter((value) => /^(src|packages)\//.test(value));
+    expect(filters).toContain("src/main/appUpdate");
     for (const file of [
       "src/main/sessionHistoryRead.test.ts", "src/main/sessionDeletion.test.ts", "src/main/sessionFork.test.ts",
       "src/main/automationCancellation.integration.test.ts", "src/main/harnessGlue.settings.test.ts",

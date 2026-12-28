@@ -95,12 +95,10 @@ describe("pruneNodePtyPrebuilds", () => {
     };
     // asar 解包 glob：node-pty + 附件图像规范化的原生二进制（@napi-rs）。
     expect(packagerConfig.asar?.unpack).toBe("**/node_modules/{node-pty,@napi-rs}/**");
-    const squirrelMaker = config.makers?.[0] as { prepareConfig?: (arch: "x64") => Promise<void>; config?: { name?: string; setupExe?: string } };
-    await squirrelMaker.prepareConfig?.("x64");
-    expect(squirrelMaker.config).toMatchObject({
-      name: packagingArtifactNames.makerName,
-      setupExe: packagingArtifactNames.setupExe,
-    });
+    expect(packagerConfig.executableName).toBe("InnocenceHarness");
+    expect(packagerConfig.executableName).toBe(packagingArtifactNames.executableName);
+    // 此阶段仅制作便携包，向导与旧更新源由相互独立的后续步骤生成。
+    expect(config.makers).toMatchObject([{ name: "zip" }]);
 
     expect(packagerConfig.extraResource).toEqual([
       "build/dist/resources/plugins",

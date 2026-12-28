@@ -1,15 +1,12 @@
 import path from "node:path";
 import type { HookFunction } from "@electron/packager";
 import type { ForgeConfig } from "@electron-forge/shared-types";
-import { MakerSquirrel } from "@electron-forge/maker-squirrel";
 import { MakerZIP } from "@electron-forge/maker-zip";
 import { VitePlugin } from "@electron-forge/plugin-vite";
 import { pruneNodePtyPrebuilds } from "./scripts/packaging/nodePtyPrebuilds";
 
 export const packagingArtifactNames = {
   executableName: "InnocenceHarness",
-  makerName: "InnocenceHarness",
-  setupExe: "InnocenceHarnessSetup.exe",
 } as const;
 
 const pruneWindowsX64NodePtyPrebuilds: HookFunction = (buildPath, _electronVersion, platform, arch, callback) => {
@@ -76,17 +73,8 @@ export const config: ForgeConfig = {
   // fallback, so skipping its rebuild is safe; other native modules are
   // unaffected and still rebuild.
   rebuildConfig: { ignoreModules: ["cpu-features"] },
-  makers: [
-    new MakerSquirrel({
-      name: packagingArtifactNames.makerName,
-      setupExe: packagingArtifactNames.setupExe,
-      // The setup exe and the uninstaller icon (iconUrl) use our own icon —
-      // Squirrel otherwise falls back to the platform default.
-      setupIcon: path.resolve(__dirname, "assets", "icon.ico"),
-      iconUrl: "https://raw.githubusercontent.com/sgs844575/innocence-harness/main/assets/icon.ico",
-    }),
-    new MakerZIP({}, ["win32"]),
-  ],
+  // 安装向导使用同一份成品的独立副本，便携包不携带安装更新配置。
+  makers: [new MakerZIP({}, ["win32"])],
   plugins: [
     new VitePlugin({
       // Bundles land in .vite/build/ (package.json "main": .vite/build/main.js).

@@ -2,7 +2,8 @@ import { app, autoUpdater, ipcMain, net, type WebContents } from "electron";
 import { lstatSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { appUpdateChannels, type AppUpdateState } from "../shared/appUpdateIpc";
-import { isUpdateInstall, latestStable, releaseFeed } from "./appUpdateFeed";
+import { installedUpdateKind, latestStable, releaseFeed } from "./appUpdateFeed";
+import { createInstallerUpdates } from "./appUpdateInstaller";
 import { createAppUpdateService } from "./appUpdateService";
 
 interface HostOptions {
@@ -51,17 +52,18 @@ function downloadNative(version: string): Promise<boolean> {
 
 export function registerAppUpdates(options: HostOptions) {
   const version = app.getVersion();
-  const supported = isUpdateInstall({
+  const kind = installedUpdateKind({
     platform: process.platform, arch: process.arch, packaged: app.isPackaged, executable: process.execPath,
     version, controlled: options.controlled,
     isFile(file) {
       try { return lstatSync(file).isFile(); } catch { return false; }
     },
   });
+  const installer = kind === "wizard" ? createInstallerUpdates(version) : undefined;
   // 安装程序首启仍可能持有更新锁，手动检查也避开这个窗口。
   const readyAt = options.firstRun ? Date.now() + 15_000 : 0;
   const service = createAppUpdateService({
-    supported,
+    supported: kind !== undefined,
     autoDownload: options.autoDownload,
     isBusy: options.isBusy,
     async latest(signal) {
@@ -69,7 +71,7 @@ export function registerAppUpdates(options: HostOptions) {
       if (wait > 0) await delay(wait, undefined, { signal });
       return latestStable(version, (url, init) => net.fetch(url, init), signal);
     },
-    download: downloadNative,
+    download: installer?.download ?? downloadNative,
     quit: () => app.quit(),
     change(state) {
       const owner = options.getOwner();
@@ -99,6 +101,7 @@ export function registerAppUpdates(options: HostOptions) {
       if (stopped) return;
       stopped = true;
       service.stop();
+      installer?.stop();
       for (const channel of Object.keys(handlers)) ipcMain.removeHandler(channel);
     },
     // 原生重启会直接拉起新进程。先经宿主原有的关机门禁释放会话、终端和单实例锁。
@@ -106,7 +109,10 @@ export function registerAppUpdates(options: HostOptions) {
       if (!stopped || handedOff || !service.restartRequested()) return false;
       handedOff = true;
       try {
+        // 用户确认后到清理结束前可能又有回合启动。交接时仍忙则只退出本进程。
+        if (options.isBusy()) return false;
         app.releaseSingleInstanceLock();
+        if (installer) return installer.install();
         autoUpdater.quitAndInstall();
         return true;
       } catch {

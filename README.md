@@ -25,7 +25,11 @@ InnocenceHarness 是一个本地优先、自带密钥、不绑定平台的桌面
 
 ### 已发布安装包
 
-从 [Releases](https://github.com/sgs844575/innocence-harness/releases) 下载 `InnocenceHarnessSetup.exe` 安装。需要免安装运行时，下载文件名含 `win32-x64` 的 ZIP，完整解压后启动 `InnocenceHarness.exe`。下载页还提供更新包和 `RELEASES` 清单，手动安装无需下载这两项。可将下载文件的 SHA-256 与同一版本下的 `SHA256SUMS` 核对。
+从[发布页](https://github.com/sgs844575/innocence-harness/releases)下载 `InnocenceHarness-<版本>-win-x64.exe`，按向导选择仅为自己或为所有用户安装。首次安装请选择数据目录以外的空目录。升级时沿用已识别的安装范围和位置。向导会显示进度和详情，完成后可直接启动应用。
+
+旧版发布页中的安装程序名为 `InnocenceHarnessSetup.exe`。已安装的旧版可沿用原更新通道。要手动切换到新向导，请退出应用，备份完整的数据目录（默认为 `~/.innocence/`，含凭据目录 `provider-credentials/`），卸载旧版后再使用新向导安装。
+
+免安装运行时，下载文件名含 `win32-x64` 的 ZIP，完整解压后启动 `InnocenceHarness.exe`。可将下载文件的 SHA-256 与同一版本下的 `SHA256SUMS` 核对。手动安装无需下载 `.blockmap`、`latest.yml`、`.nupkg` 或 `RELEASES`。
 
 维护者推送形如 `v1.2.3` 的稳定版标签时，[发布流水线](.github/workflows/release.yml) 从标签提取版本，在临时工作区生成安装包和 ZIP。通过类型检查、打包测试、冒烟与退出验收后，流水线校验文件并发布到对应标签。普通分支推送不会发布。
 
@@ -84,7 +88,7 @@ npm start
 - **智能预审（实验）**。默认关闭。在「设置 → 权限与安全」切换后从下一轮生效。预审可自动允许或拒绝调用，当前模型服务可能收到工具名、完整参数、操作对象、影响和近期拒绝摘要，额外调用可能计费。预审无法判定时由你决定。计划模式下，计划仍由你审批。判定理由只在当前会话界面显示，不写入历史记录。
 - **MCP 随会话连接**。服务器在会话构建时连接，在会话作用域释放时断开，不是宿主生命周期内的常驻进程。
 - **任务审查没有渲染层入口**。仓库保留任务 worktree 适配层，但当前界面没有任务 worktree / hunk 审查工作流，README 不把它作为可用功能介绍。
-- **应用更新仅支持 64 位安装版的稳定通道**。在「设置 → 常规」检查更新。默认自动检查并下载，关闭「自动下载更新」后可手动检查和下载。任务运行中不能重启安装。下载完成后可选择「重启并安装」，也可在下次正常启动时使用新版本。开发版与免安装版需手动更新。
+- **应用更新仅支持 64 位安装版的稳定通道**。在「设置 → 常规」检查更新。默认自动检查并下载，关闭「自动下载更新」后可手动检查和下载。等待任务结束和下载完成后，选择「重启并安装」应用更新。开发版与免安装版需手动更新。
 
 ## 工作区指令
 
@@ -122,7 +126,9 @@ scripts/          构建、staging 与打包脚本
 | `npm run typecheck` | 应用侧类型检查 |
 | `npm run typecheck:packages` | 各 workspace 包类型检查 |
 | `npm run package` | 打包；成功后会自增根 `package.json` 的 patch 版本 |
-| `npm run make` | 生成分发安装包 |
+| `npm run make` | 在 64 位系统上生成分步安装向导（`out/make/nsis/x64`）和便携包（`out/make/zip/win32/x64`） |
+| `node --experimental-strip-types scripts/packaging/verifyInstaller.ts` | 解包核对程序、更新配置及运行资源，无需执行安装 |
+| `npm run make:legacy-feed` | 在 `make` 后额外生成旧安装版所需的完整更新包和清单（`out/make/legacy/x64`） |
 | `npm run package:smoke` | 运行打包产物冒烟验收 |
 
 领域行为必须有非 UI 的 Node 测试覆盖，UI 测试只作补充。提交前运行 `npm test`、`npm run typecheck` 与 `npm run typecheck:packages`；完整约束见 [AGENTS.md](./AGENTS.md)。
