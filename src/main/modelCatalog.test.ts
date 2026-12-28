@@ -1,10 +1,42 @@
 // 模型清单宿主适配测试：净化（不可信插件输出）、boot 装载降级、cherry +
 // 清单按字段合并。
-import { describe, expect, it, vi } from "vitest";
-import { matchModelCatalog, mergeModelMeta, sanitizeCatalogMeta } from "./modelCatalog";
-import { MODEL_CATALOG, matchCatalogEntry } from "@innocenceharness/plugin-model-catalog";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import { matchModelCatalog, mergeModelMeta, resolveCatalogModel, sanitizeCatalogMeta } from "./modelCatalog";
+import services from "../../packages/harness-electron/src/presets/provider-models.json";
+import { MODEL_CATALOG, matchCatalogEntry, type CatalogModelMeta } from "@innocenceharness/plugin-model-catalog";
+
+describe("按服务接口补齐模型元数据", () => {
+  it("服务未提供可调档位时，家族匹配不能重新放开档位", () => {
+    let count = 0;
+    for (const entry of services.overrides) {
+      const contracts = Object.entries(entry.reasoningContracts ?? {});
+      for (const [protocol, contract] of contracts) {
+        if (contract?.support?.controls?.length !== 0) continue;
+        const apiFormat = protocol.endsWith("-messages") ? "messages" :
+          protocol.endsWith("-responses") ? "responses" : "chat-completions";
+        const model = resolveCatalogModel(entry.providerId, entry.apiModelId ?? entry.modelId, apiFormat, {
+          id: "family", meta: {
+            reasoningEfforts: ["low", "high"], defaultReasoningEffort: "high",
+            reasoningParamMap: { high: "deep" }, reasoningTokenBudget: 1024, name: "sample",
+          },
+        });
+        expect(model.name).toBe("sample");
+        expect(model.reasoningEfforts).toBeUndefined();
+        expect(model.defaultReasoningEffort).toBeUndefined();
+        expect(model.reasoningParamMap).toBeUndefined();
+        expect(model.reasoningTokenBudget).toBeUndefined();
+        count++;
+      }
+    }
+    expect(count).toBeGreaterThan(0);
+  });
+});
 
 describe("sanitizeCatalogMeta", () => {
+  it("清单声明与宿主可接收的字段保持一致", () => {
+    expectTypeOf<CatalogModelMeta>().toEqualTypeOf<ReturnType<typeof sanitizeCatalogMeta>>();
+  });
+
   it("保留合法字段、剔除非法形状", () => {
     expect(
       sanitizeCatalogMeta({
@@ -36,6 +68,35 @@ describe("sanitizeCatalogMeta", () => {
     expect(sanitizeCatalogMeta([])).toEqual({});
     expect(sanitizeCatalogMeta("gpt-5")).toEqual({});
   });
+
+  it("保留显式关闭、分组和空集合，清单不提供价格或自定义请求参数", () => {
+    const meta = {
+      name: " Model ", group: " General ", inputModalities: ["text", "image", "audio", "video", "document"],
+      outputModalities: ["vector"], capabilities: ["tools", "parallelTools", "reasoning", "structuredOutput"],
+      nativeCapabilities: [], maxInput: 80, maxOutput: 40, contextWindow: 100,
+      reasoningEfforts: [" high ", "high", "deep"], defaultReasoningEffort: "deep",
+      reasoningParamMap: { " deep ": " high " }, reasoningTokenBudget: 20,
+      streaming: false, systemMessage: false, audio: false, webSearch: false, parallelTools: false,
+    } satisfies CatalogModelMeta;
+    const sanitized = sanitizeCatalogMeta({
+      ...meta, source: "manual", dirty: true, id: "other", priceInput: 0, priceOutput: 1, priceCachedInput: 2,
+      get customParameters() { throw new Error("unsupported field must not be read"); },
+    });
+    expect(sanitized).toEqual({
+      ...meta, name: "Model", group: "General", reasoningEfforts: ["high", "deep"], reasoningParamMap: { deep: "high" },
+    });
+  });
+
+  it("不转发继承的字段、异常数字、超限值或非法的档位与映射", () => {
+    const raw = Object.assign(Object.create({ tools: true }), {
+      contextWindow: 200, maxInput: 201, maxOutput: Infinity, reasoningTokenBudget: 2.5,
+      reasoningEfforts: ["  ok ", "ok", "a".repeat(129), "bad\nname", "__proto__", "constructor", "prototype"],
+      reasoningParamMap: { ["__proto__"]: "bad" }, defaultReasoningEffort: "missing",
+    });
+    expect(sanitizeCatalogMeta(raw)).toEqual({ contextWindow: 200, reasoningEfforts: ["ok"] });
+    expect(sanitizeCatalogMeta({ contextWindow: Number.MAX_SAFE_INTEGER + 1, maxInput: 0.5, maxOutput: NaN })).toEqual({});
+    expect(sanitizeCatalogMeta({ contextWindow: 32, maxInput: 16, maxOutput: 64 })).toEqual({ contextWindow: 32, maxInput: 16 });
+  });
 });
 
 describe("matchModelCatalog（boot 装载）", () => {
@@ -66,6 +127,15 @@ describe("matchModelCatalog（boot 装载）", () => {
     await expect(matchModelCatalog(failing, "gpt-5")).resolves.toBeUndefined();
     const noFace = { importPlugin: async () => ({ name: "other" }) };
     await expect(matchModelCatalog(noFace, "gpt-5")).resolves.toBeUndefined();
+  });
+
+  it("插件匹配或元数据读取失败时整条降级，不中断其他模型", async () => {
+    const broken = { importPlugin: async () => ({ matchModel: () => { throw new Error("broken"); } }) };
+    await expect(matchModelCatalog(broken, "sample")).resolves.toBeUndefined();
+    const malformed = { importPlugin: async () => ({
+      matchModel: () => ({ id: "sample", meta: { get vision() { throw new Error("bad value"); } } }),
+    }) };
+    await expect(matchModelCatalog(malformed, "sample")).resolves.toBeUndefined();
   });
 
   it("每次匹配都经 boot 装载（resolver 的 ESM 模块缓存保证幂等）", async () => {
@@ -100,5 +170,47 @@ describe("mergeModelMeta", () => {
 
   it("仅清单命中也产出 preset 对象", () => {
     expect(mergeModelMeta(undefined, { vision: true }, "x")).toMatchObject({ source: "preset", vision: true });
+  });
+
+  it("旧布尔字段只修改预设对应项，显式关闭不会被组同步重新打开", () => {
+    const preset = {
+      inputModalities: ["text", "image", "video"], capabilities: ["tools", "parallelTools", "reasoning", "streaming"],
+      nativeCapabilities: ["webSearch", "image"], outputModalities: ["text"], contextWindow: 1000, maxInput: 800,
+    } satisfies CatalogModelMeta;
+    const snapshot = structuredClone(preset);
+    expect(mergeModelMeta(preset, {
+      vision: false, pdf: true, audio: true, reasoning: false, streaming: false, webSearch: false, contextWindow: 600,
+    }, "sample")).toMatchObject({
+      inputModalities: ["text", "video", "audio", "document"], capabilities: ["tools", "parallelTools"], nativeCapabilities: ["image"],
+      outputModalities: ["text"], contextWindow: 600, vision: false, reasoning: false, streaming: false, webSearch: false,
+    });
+    expect(mergeModelMeta(preset, { contextWindow: 600 }, "sample")).not.toHaveProperty("maxInput");
+    expect(mergeModelMeta(preset, { tools: false }, "sample")).toMatchObject({
+      tools: false, parallelTools: false, capabilities: ["reasoning", "streaming"],
+    });
+    expect(preset).toEqual(snapshot);
+  });
+
+  it("当前清单的能力分组优先于旧标记；未声明组仍由旧布尔决定", () => {
+    const merged = mergeModelMeta(
+      { vision: true, reasoning: true, webSearch: true },
+      { inputModalities: [], capabilities: [], nativeCapabilities: [], tools: true, vision: true },
+      "sample",
+    );
+    expect(merged).toMatchObject({ inputModalities: [], capabilities: [], nativeCapabilities: [],
+      vision: false, tools: false, reasoning: false, webSearch: false });
+    expect(mergeModelMeta(undefined, { tools: false }, "sample")).toEqual({ id: "sample", source: "preset", tools: false });
+    expect(mergeModelMeta(undefined, { customParameters: { temperature: 0.9 } }, "sample"))
+      .toEqual({ id: "sample", source: "fetch" });
+  });
+
+  it("清单的限制和默认级别超出已有预设时保留有效值", () => {
+    const preset = {
+      contextWindow: 200, maxInput: 180, maxOutput: 60, reasoningTokenBudget: 32,
+      reasoningEfforts: ["low", "medium"], defaultReasoningEffort: "low",
+    };
+    const catalog = { maxInput: 250, maxOutput: 300, reasoningTokenBudget: 90, defaultReasoningEffort: "high" };
+    expect(mergeModelMeta(preset, catalog, "sample")).toMatchObject(preset);
+    expect(mergeModelMeta(preset, { maxOutput: 16 }, "sample")).not.toHaveProperty("reasoningTokenBudget");
   });
 });

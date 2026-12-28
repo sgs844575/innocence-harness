@@ -553,10 +553,8 @@ export function registerIpcHandlers(): void {
       throw new Error("Could not fetch models");
     }
   });
-  ipcMain.handle(IPC.settingsEnrichModels, (_e, providerName: string, ids: string[]) =>
-    // 渲染层无法 import harness-electron（node 侧包），预设元数据在 main 补全：
-    // cherry 预设层 + 模型清单插件按字段覆盖合并；未命中 → 最小 fetch 对象。
-    enrichProviderModels(providerName, ids),
+  ipcMain.handle(IPC.settingsEnrichModels, (_e, providerName: string, ids: string[], apiFormat?: unknown) =>
+    enrichProviderModels(providerName, ids, apiFormat),
   );
 
   ipcMain.handle(IPC.menuPopup, (_e, id: MenuId) => {

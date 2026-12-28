@@ -1,12 +1,13 @@
 import { mergeSettings, type HarnessSettings, type ProviderProfile } from "@innocenceharness/harness-electron";
 import type { HarnessSettingsPatch } from "../shared/settingsPatch";
+import { applyModelConfiguration } from "./modelConfigurationMutation";
 
 /** Applies a renderer mutation to the settings value committed immediately before it. */
 export function applySettingsPatch(
   current: HarnessSettings,
   patch: HarnessSettingsPatch,
 ): HarnessSettings {
-  const { providerProfiles, pluginToggleChanges, modelRates, ...fields } = patch;
+  const { providerProfiles, pluginToggleChanges, modelRates, modelConfiguration, ...fields } = patch;
   const mergedFields = pluginToggleChanges
     ? { ...fields, pluginToggles: { ...(current.pluginToggles ?? {}), ...pluginToggleChanges } }
     : fields;
@@ -37,6 +38,10 @@ export function applySettingsPatch(
       const orderedIds = new Set(ordered.map((profile) => profile.id));
       profiles = [...ordered, ...profiles.filter((profile) => !orderedIds.has(profile.id))];
     }
+  }
+
+  if (modelConfiguration !== undefined) {
+    profiles = applyModelConfiguration(profiles, modelConfiguration, patch);
   }
 
   if (modelRates !== undefined) {

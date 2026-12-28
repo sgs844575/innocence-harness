@@ -1,4 +1,4 @@
-import type { HarnessSettings, ModelPrices, ProviderProfile } from "./ipc";
+import type { HarnessSettings, ModelInfo, ModelPrices, ProviderProfile } from "./ipc";
 
 /** Rebasable profile-level mutations. `create` is used only for a new id. */
 export interface ProviderProfileMutation {
@@ -14,9 +14,26 @@ export interface ProviderProfilesMutation {
   order?: string[];
 }
 
+/** 仅传用户修改的字段。外层 null 表示清空，参数对象内部的 null 保留原义。 */
+export type ModelConfigurationChanges = {
+  [Key in Exclude<keyof ModelInfo, "id" | "source" | "dirty">]?: ModelInfo[Key] | null;
+};
+
+export type ModelConfigurationMutation =
+  | { op: "add"; profileId: string; models: ModelInfo[] }
+  | {
+      op: "edit";
+      profileId: string;
+      modelId: string;
+      changes: ModelConfigurationChanges;
+      /** 可选的原始字段值。保存时只检查提供的字段，null 表示原来没有该值。 */
+      expected?: ModelConfigurationChanges;
+    };
+
 /** A host-rebasable settings mutation. Omitted fields preserve latest committed values. */
 export type HarnessSettingsPatch = Partial<Omit<HarnessSettings, "profiles" | "pluginToggles">> & {
   providerProfiles?: ProviderProfilesMutation;
+  modelConfiguration?: ModelConfigurationMutation;
   /** 对最新配置中唯一的目标模型替换三项单价；省略的单价清空。 */
   modelRates?: { profileId: string; modelId: string; prices: ModelPrices };
   /** Per-key toggle writes, merged with the latest committed toggle map. */

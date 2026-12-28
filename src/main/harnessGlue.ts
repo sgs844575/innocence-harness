@@ -14,7 +14,7 @@ import { createAutomationRuntimeDispatch } from "./automationRuntimeAdapter";
 import { createManualAutomation } from "./manualAutomation";
 import { createLazyNotifySink } from "./notifySink";
 import { createAutomationCandidateService, createCommitMessageService, createStructuredOutputPort, type CommitMessageService } from "@innocenceharness/harness-ai-runtime";
-import type { ProviderModel } from "@innocenceharness/harness-providers";
+import { normalizeApiFormat, type ProviderModel } from "@innocenceharness/harness-providers";
 import { app, dialog, Notification, powerMonitor, shell } from "electron";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -24,7 +24,6 @@ import {
   HarnessRuntime,
   DEFAULT_SETTINGS,
   listModels,
-  resolvePresetMeta,
   type HarnessSettings as PkgSettings,
   type ModelInfo,
 } from "@innocenceharness/harness-electron";
@@ -33,7 +32,7 @@ import type { Message } from "@innocenceharness/harness-session";
 import { attachmentStore, createAttachmentResolver } from "./attachments";
 import type { PluginBoot } from "./pluginBoot";
 import { createSessionComposition } from "./pluginBoot";
-import { matchModelCatalog, mergeModelMeta } from "./modelCatalog";
+import { matchModelCatalog, resolveCatalogModel } from "./modelCatalog";
 import { classifyModelConnectionError, probeModelConnection } from "./modelConnection";
 import { connectionSettingsSnapshot, resolveConnectionTarget } from "./modelConnectionTarget";
 import { isWorktreeSession } from "./taskWorktreePredicate";
@@ -936,7 +935,8 @@ export async function testProviderConnection(
  * 按"无清单"降级（cherry 层照常），未命中两层 → 最小 fetch 对象（不再误标
  * preset）。
  */
-export async function enrichProviderModels(providerName: string, ids: string[]): Promise<ModelInfo[]> {
+export async function enrichProviderModels(providerName: string, ids: string[], format?: unknown): Promise<ModelInfo[]> {
+  const apiFormat = normalizeApiFormat(format);
   let boot: Pick<PluginBoot, "importPlugin"> | undefined;
   try {
     boot = await ensureBoot();
@@ -945,9 +945,8 @@ export async function enrichProviderModels(providerName: string, ids: string[]):
   }
   return Promise.all(
     ids.map(async (id) => {
-      const preset = resolvePresetMeta(providerName, id);
       const catalog = boot ? await matchModelCatalog(boot, id) : undefined;
-      return mergeModelMeta(preset, catalog?.meta, id);
+      return resolveCatalogModel(providerName, id, apiFormat, catalog);
     }),
   );
 }

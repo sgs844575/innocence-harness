@@ -56,8 +56,7 @@ describe("cherry registry 适配层", () => {
     expect(resolvePresetMeta("自定义网关", "deepseek-chat")?.contextWindow).toBeGreaterThan(0);
   });
   it("reasoningEfforts 从 cherry reasoning 元数据提取", () => {
-    // 走全局路径（中转站名）拿 cherry 原始条目——厂家表里的 gpt-5 是手工层
-    // （无 efforts 字段），恰好同时验证"手工层只覆盖自己声明的字段"这一事实。
+    // 通过全局路径核对原始条目的非标准档位。
     const meta = resolvePresetMeta("我的中转站", "gpt-5");
     expect(meta?.reasoning).toBe(true);
     expect(meta?.reasoningEfforts).toContain("high");

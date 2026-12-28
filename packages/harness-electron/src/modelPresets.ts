@@ -1,63 +1,26 @@
-// packages/harness-electron/src/modelPresets.ts
-// 模型预设元数据：上下文/输出/能力/思考档位默认值。
-//
-// 数据分三层合并（后者覆盖前者同名条目）：
-//   1. cherry 规范模型表（presets/models.json，ownedBy 厂牌归属）
-//   2. cherry 厂商别名表（presets/provider-models.json，API 原始 id → 规范 id）
-//   3. MANUAL 手工层（cherry 未覆盖/需校正的条目，优先级最高）
-// 全部数据来自 cherry-studio packages/provider-registry（MIT）的完整编译产物，
-// 再生成方法见 presets/README.md。
-//
-// 查找是【厂家无关】的：先按厂家表精确命中，之后回退到全局索引（精确 →
-// 点/下划线归一化）——中转站/网关厂商名下出现任何家的模型 id 都能拿到元数据。
-// 所有数值只是默认值，用户在编辑抽屉里改过的字段以 dirty 标记保护（见 settings v3）。
+// 模型预设按字段合并规范表、服务别名与手工校正，后者优先。
+// 目录来源与再生成方式见 presets/README.md。服务之外的通用回退不应带入其他服务的专属限制。
 
+import type { ApiFormat } from "@innocenceharness/harness-providers";
 import cherryModelsJson from "./presets/models.json";
 import cherryOverridesJson from "./presets/provider-models.json";
+import type { ModelConfiguration } from "./modelConfiguration";
+import { presetMetadata, reasoningContract, type CatalogAlias, type CatalogModel } from "./modelPresetMetadata";
 
-export interface PresetModelMeta {
+export interface PresetModelMeta extends ModelConfiguration {
   name?: string;
   group?: string;
   contextWindow?: number;
   maxInput?: number;
   maxOutput?: number;
   vision?: boolean;
-  /** 视频输入能力标记（展示用）。 */
+  /** 视频输入能力标记。 */
   video?: boolean;
-  /** PDF 文档输入能力标记（展示用）。 */
+  /** 文档输入能力标记。 */
   pdf?: boolean;
   tools?: boolean;
   reasoning?: boolean;
-  /** 支持的思考档位（openai reasoning_effort 风格，如 minimal/low/medium/high）。 */
-  reasoningEfforts?: string[];
-  /** 思考档位 → 接口参数值映射（键为档位名）；装配 provider 时覆盖默认档位。 */
-  reasoningParamMap?: Record<string, string>;
-  /** 模型能力标记：结构化输出 / 原生联网搜索 / 对话中系统消息。 */
-  structuredOutput?: boolean;
-  webSearch?: boolean;
-  systemMessage?: boolean;
-}
-
-export type ModelSource = "preset" | "fetch" | "manual";
-
-export interface ModelInfo {
-  id: string;
-  name?: string;
-  group?: string;
-  contextWindow?: number;
-  maxInput?: number;
-  maxOutput?: number;
-  /** 每百万 token 的单价；0 是合法价格，缺失表示未配置。 */
-  priceInput?: number;
-  priceCachedInput?: number;
-  priceOutput?: number;
-  vision?: boolean;
-  /** 视频输入能力标记（展示用）。 */
-  video?: boolean;
-  /** PDF 文档输入能力标记（展示用）。 */
-  pdf?: boolean;
-  tools?: boolean;
-  reasoning?: boolean;
+  /** 预设或用户声明的思考级别。 */
   reasoningEfforts?: string[];
   /** 思考档位 → 接口参数值映射（键为档位名）；装配 provider 时覆盖默认档位。 */
   reasoningParamMap?: Record<string, string>;
@@ -66,39 +29,22 @@ export interface ModelInfo {
   webSearch?: boolean;
   systemMessage?: boolean;
   streaming?: boolean;
+}
+
+export type ModelSource = "preset" | "fetch" | "manual";
+
+export interface ModelInfo extends PresetModelMeta {
+  id: string;
+  /** 每百万 token 的单价；0 是合法价格，缺失表示未配置。 */
+  priceInput?: number;
+  priceCachedInput?: number;
+  priceOutput?: number;
   source: ModelSource;
   /** 用户手改保护：enrich 不覆盖已 dirty 模型的任何字段。 */
   dirty?: boolean;
 }
 
-// ---- cherry registry 数据形状（用到的字段） ----------------------------------
-
-interface CherryReasoning {
-  supportedEfforts?: string[];
-  controls?: { kind?: string; values?: string[] }[];
-}
-
-interface CherryModel {
-  id: string;
-  name?: string;
-  ownedBy?: string;
-  contextWindow?: number;
-  maxOutputTokens?: number;
-  capabilities?: string[];
-  reasoning?: CherryReasoning;
-}
-
-interface CherryOverride {
-  providerId: string;
-  modelId: string;
-  apiModelId?: string;
-  name?: string;
-}
-
-/** 我们的预设厂家名 → cherry 定位（id 用于别名表；owners 是规范模型的
- *  ownedBy 厂牌 id——上游 ownedBy 用厂牌而非供应商，如 gemini→google、
- *  Grok→xai、Qwen→alibaba；网关型厂商（硅基/OpenRouter/Ollama）无自有
- *  规范条目，纯靠别名表）。 */
+/** 预设名称对应的服务标识及规范表归属。网关没有自有模型，使用服务别名。 */
 const CHERRY_PROVIDER: Record<string, { id: string; owners: string[] }> = {
   OpenAI: { id: "openai", owners: ["openai"] },
   Anthropic: { id: "anthropic", owners: ["anthropic"] },
@@ -114,55 +60,7 @@ const CHERRY_PROVIDER: Record<string, { id: string; owners: string[] }> = {
   "Ollama 本地": { id: "ollama", owners: [] },
 };
 
-function effortsOf(e: CherryModel): string[] | undefined {
-  if (!e.reasoning) return undefined;
-  const list = e.reasoning.supportedEfforts ?? e.reasoning.controls?.find((c) => c.kind === "effort")?.values;
-  return list && list.length > 0 ? list : undefined;
-}
-
-function toMeta(e: CherryModel): PresetModelMeta | null {
-  const caps = e.capabilities ?? [];
-  const meta: PresetModelMeta = {};
-  if (typeof e.contextWindow === "number") meta.contextWindow = e.contextWindow;
-  if (typeof e.maxOutputTokens === "number") meta.maxOutput = e.maxOutputTokens;
-  if (e.name) meta.name = e.name;
-  if (caps.includes("function-call")) meta.tools = true;
-  if (caps.includes("image-recognition")) meta.vision = true;
-  if (caps.includes("reasoning")) {
-    meta.reasoning = true;
-    const efforts = effortsOf(e);
-    if (efforts) meta.reasoningEfforts = efforts;
-  }
-  return Object.keys(meta).length > 0 ? meta : null;
-}
-
-const CHERRY_MODELS = (cherryModelsJson as { models: CherryModel[] }).models;
-const CHERRY_OVERRIDES = (cherryOverridesJson as { overrides: CherryOverride[] }).overrides;
-
-/** 规范 id → 元数据（全库）。 */
-const CANONICAL = new Map<string, PresetModelMeta>();
-for (const e of CHERRY_MODELS) {
-  const meta = toMeta(e);
-  if (meta) CANONICAL.set(e.id, meta);
-}
-
-/** cherry 厂商 id →（API 原始 id → 规范元数据）。 */
-const ALIASES = new Map<string, Map<string, PresetModelMeta>>();
-/** 全局别名索引：任何 API 原始 id → 规范元数据（厂家无关回退用）。 */
-const GLOBAL_ALIAS = new Map<string, PresetModelMeta>();
-for (const o of CHERRY_OVERRIDES) {
-  const meta = CANONICAL.get(o.modelId);
-  if (!meta) continue;
-  const withName = o.name ? { ...meta, name: o.name } : meta;
-  const per = ALIASES.get(o.providerId) ?? new Map<string, PresetModelMeta>();
-  per.set(o.apiModelId ?? o.modelId, withName);
-  ALIASES.set(o.providerId, per);
-  GLOBAL_ALIAS.set(o.apiModelId ?? o.modelId, GLOBAL_ALIAS.get(o.apiModelId ?? o.modelId) ?? withName);
-}
-
-// ---- 手工层：cherry 数据的缺口与校正（优先级最高） ----------------------------
-// （表内容见下；reasoning 档位不手工指定——统一交给 cherry 数据或 UI 通用档位）
-
+/** 手工层只校正显式标注的上下文、输出上限及能力。 */
 const MANUAL: Record<string, Record<string, PresetModelMeta>> = {
   OpenAI: {
     "gpt-5": { contextWindow: 400000, maxOutput: 128000, tools: true, reasoning: true },
@@ -258,64 +156,89 @@ const MANUAL: Record<string, Record<string, PresetModelMeta>> = {
   },
 };
 
-// ---- 三层合并 ------------------------------------------------------------------
+/** 点、下划线和大小写变体共用同一服务内的数据。 */
+const norm = (id: string): string => id.replace(/[._]/g, "-").toLowerCase();
+const models: CatalogModel[] = cherryModelsJson.models as CatalogModel[];
+const overrides = cherryOverridesJson.overrides as CatalogAlias[];
+const canonical = new Map(models.map((item) => [norm(item.id), item]));
+const services = new Map<string, Map<string, CatalogAlias>>();
+const generic = new Map<string, CatalogModel | undefined>(canonical);
+for (const alias of overrides) {
+  const service = services.get(alias.providerId) ?? new Map<string, CatalogAlias>();
+  const key = norm(alias.apiModelId ?? alias.modelId);
+  service.set(key, alias);
+  services.set(alias.providerId, service);
+  // 通用索引只存规范模型。别名缺少规范条目或多个服务指向不同条目时不猜测。
+  if (canonical.has(key)) continue;
+  const common = canonical.get(norm(alias.modelId));
+  if (!generic.has(key)) generic.set(key, common);
+  else if (generic.get(key) !== common) generic.set(key, undefined);
+}
+
+function resolveEntry(key: string, alias?: CatalogAlias, manual?: PresetModelMeta, format?: ApiFormat): PresetModelMeta {
+  const base = alias ? canonical.get(norm(alias.modelId)) : generic.get(key);
+  return presetMetadata(base, alias, manual, format);
+}
+
+interface ProviderEntry {
+  meta: PresetModelMeta;
+  alias?: CatalogAlias;
+  manual?: PresetModelMeta;
+}
+
+const byProvider = new Map<string, Map<string, ProviderEntry>>();
 
 export const PRESET_MODELS: Record<string, Record<string, PresetModelMeta>> = (() => {
-  const out: Record<string, Record<string, PresetModelMeta>> = {};
+  const out: Record<string, Record<string, PresetModelMeta>> = Object.create(null);
   for (const [name, { id, owners }] of Object.entries(CHERRY_PROVIDER)) {
-    const table: Record<string, PresetModelMeta> = {};
-    const ownerSet = new Set(owners);
-    for (const e of CHERRY_MODELS) {
-      if (!e.ownedBy || !ownerSet.has(e.ownedBy)) continue;
-      const meta = toMeta(e);
-      if (meta) table[e.id] = meta;
+    const aliases = services.get(id);
+    const table: Record<string, PresetModelMeta> = Object.create(null);
+    const ids = new Set(models.filter((item) => item.ownedBy && owners.includes(item.ownedBy)).map((item) => item.id));
+    for (const item of aliases?.values() ?? []) ids.add(item.apiModelId ?? item.modelId);
+    const corrections = new Map<string, PresetModelMeta>();
+    for (const [key, manual] of Object.entries(MANUAL[name] ?? {})) {
+      ids.add(key);
+      corrections.set(norm(key), manual);
     }
-    for (const [apiId, meta] of ALIASES.get(id) ?? []) {
-      table[apiId] ??= meta; // 别名不覆盖同名规范条目
+    const normalized = new Map<string, ProviderEntry>();
+    for (const key of ids) {
+      const lookup = norm(key);
+      const alias = aliases?.get(lookup);
+      const manual = corrections.get(lookup);
+      const meta = resolveEntry(lookup, alias, manual);
+      table[key] = meta;
+      normalized.set(lookup, { meta, alias, manual });
     }
-    Object.assign(table, MANUAL[name] ?? {}); // 手工层最优先
     out[name] = table;
+    byProvider.set(name, normalized);
+    byProvider.set(id, normalized);
   }
-  for (const name of Object.keys(MANUAL)) out[name] ??= MANUAL[name]!;
-  // Native generative uses the same catalog as the compatible preset but a
-  // distinct wire protocol and profile id.
+  // 原生协议和兼容协议共用模型目录。
   out["Native generative"] = { ...out.Gemini };
+  byProvider.set("Native generative", new Map(Object.entries(out["Native generative"]).map(([key, meta]) => [norm(key), { meta }])));
   return out;
 })();
 
-/** 点/下划线 → 连字符、小写：cherry 规范 id 是连字符风格（gemini-2-5-pro），
- *  API 原始 id 常是点风格（gemini-2.5-pro）——归一化后做模糊回退。 */
-const norm = (id: string): string => id.replace(/[._]/g, "-").toLowerCase();
-
-const NORMALIZED: Record<string, Map<string, PresetModelMeta>> = {};
-for (const [name, table] of Object.entries(PRESET_MODELS)) {
-  const map = new Map<string, PresetModelMeta>();
-  for (const [id, meta] of Object.entries(table)) map.set(norm(id), meta);
-  NORMALIZED[name] = map;
+/** 先按服务查找，再查通用表。返回独立副本，避免设置编辑修改预设及其他配置。 */
+export function resolvePresetMeta(providerName: string, modelId: string, apiFormat?: ApiFormat): PresetModelMeta | undefined {
+  const key = norm(modelId);
+  const entry = byProvider.get(providerName)?.get(key);
+  if (entry && (!apiFormat || !entry.alias?.reasoningContracts)) return structuredClone(entry.meta);
+  const alias = entry?.alias ?? services.get(providerName)?.get(key);
+  if (!alias && !generic.get(key)) return undefined;
+  return resolveEntry(key, alias, entry?.manual, apiFormat);
 }
 
-/** 全局归一化索引（别名 ∪ 规范，厂家无关）。 */
-const GLOBAL_NORM = new Map<string, PresetModelMeta>();
-for (const [id, meta] of [...GLOBAL_ALIAS, ...CANONICAL]) {
-  const key = norm(id);
-  GLOBAL_NORM.set(key, GLOBAL_NORM.get(key) ?? meta);
-}
-
-/** 厂家无关的元数据解析：厂家表精确 → 厂家归一化 → 全局别名 → 全局规范 →
- *  全局归一化。中转站（自定义厂家）名下的任何家模型 id 都能命中。 */
-export function resolvePresetMeta(providerName: string, modelId: string): PresetModelMeta | undefined {
-  return (
-    PRESET_MODELS[providerName]?.[modelId] ??
-    NORMALIZED[providerName]?.get(norm(modelId)) ??
-    GLOBAL_ALIAS.get(modelId) ??
-    CANONICAL.get(modelId) ??
-    GLOBAL_NORM.get(norm(modelId))
-  );
+/** 指定接口明确不提供可调档位时，不能用家族匹配的通用档位回填。 */
+export function presetEffortFixed(providerName: string, modelId: string, apiFormat?: ApiFormat): boolean {
+  const key = norm(modelId);
+  const alias = byProvider.get(providerName)?.get(key)?.alias ?? services.get(providerName)?.get(key);
+  const contract = reasoningContract(alias, apiFormat);
+  return contract?.wire?.disabled === true || contract?.support?.controls?.length === 0 ||
+    contract?.support?.supportedEfforts?.length === 0;
 }
 
 /** 由预设生成落库模型对象；无元数据时生成仅含 id 的最小对象。 */
-export function modelFromPreset(providerName: string, modelId: string): ModelInfo {
-  const meta = resolvePresetMeta(providerName, modelId);
-  if (!meta) return { id: modelId, source: "preset" };
-  return { id: modelId, source: "preset", ...meta };
+export function modelFromPreset(providerName: string, modelId: string, apiFormat?: ApiFormat): ModelInfo {
+  return { id: modelId, source: "preset", ...resolvePresetMeta(providerName, modelId, apiFormat) };
 }

@@ -1089,7 +1089,7 @@ export function App(): React.JSX.Element {
                 hasBridge()
                   ? async (profile) => {
                       const ids = await api.listProviderModels(profile.id);
-                      const enriched = await api.enrichModels(profile.name, ids).catch(() => []);
+                      const enriched = await api.enrichModels(profile.name, ids, profile.apiFormat).catch(() => []);
                       return enriched.length > 0
                         ? enriched
                         : ids.map((id) => ({ id, name: id, source: "fetch" as const }));
@@ -1100,7 +1100,7 @@ export function App(): React.JSX.Element {
                 hasBridge()
                   ? async (profile, modelId) => {
                       // 智能配置：清单/预设命中（source "preset"）才回填表单。
-                      const [hit] = await api.enrichModels(profile.name, [modelId]).catch(() => []);
+                      const [hit] = await api.enrichModels(profile.name, [modelId], profile.apiFormat).catch(() => []);
                       return hit && hit.source === "preset" ? hit : null;
                     }
                   : undefined

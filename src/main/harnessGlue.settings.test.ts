@@ -93,6 +93,37 @@ beforeEach(() => {
 });
 
 describe("宿主设置恢复", () => {
+  it("模型参数通过设置通道保存、失败重试和重启回读，凭据仍单独保存", async () => {
+    host.read.mockResolvedValue(JSON.stringify(saved));
+    await initHarness();
+    const model = {
+      id: "custom", source: "manual", name: "测试", contextWindow: 8192, maxInput: 7000, maxOutput: 2048,
+      inputModalities: ["text", "audio"], outputModalities: ["text"], nativeCapabilities: ["audio"],
+      capabilities: ["reasoning", "streaming"], reasoningEfforts: ["off", "deep"], defaultReasoningEffort: "deep",
+      reasoningTokenBudget: 500, reasoningParamMap: { deep: "strong" }, priceOutput: 0,
+      customParameters: { temperature: 0, nested: [null, false, { extra: "fixture-value" }] },
+    };
+    const add = () => invoke(IPC.settingsSet, {
+      modelConfiguration: { op: "add", profileId: "one", models: [model] },
+    });
+    host.write.mockRejectedValueOnce(new Error("fixture failure"));
+    await expect(add()).rejects.toThrow("Could not save settings");
+    expect(getHarnessSettings().profiles[0].models).toHaveLength(0);
+    await expect(add()).resolves.toMatchObject({ profiles: [{ models: [{ ...model, tools: false, audio: true }] }] });
+    const persisted = host.write.mock.calls.at(-1)![1] as string;
+    expect(persisted).not.toContain("saved-fixture");
+    host.read.mockResolvedValue(persisted);
+    host.write.mockClear();
+    await initHarness();
+    expect(host.write).not.toHaveBeenCalled();
+    await expect(read()).resolves.toMatchObject({ profiles: [{ models: [model], apiKeyRef: "keys/one" }] });
+    await expect(invoke(IPC.settingsSet, {
+      modelConfiguration: { op: "edit", profileId: "one", modelId: "custom", changes: { customParameters: null } },
+    })).resolves.toMatchObject({ profiles: [{ models: [{ reasoningTokenBudget: 500 }] }] });
+    expect(getHarnessSettings().profiles[0].models[0].customParameters).toBeUndefined();
+    expect(JSON.stringify(host.error.mock.calls)).not.toContain("fixture-value");
+  });
+
   it("构建中的会话始终按同一份设置组装插件，后续修改仅供下次构建", async () => {
     host.read.mockResolvedValue(JSON.stringify(saved));
     await initHarness();

@@ -212,8 +212,8 @@ const api: InnocenceCodeApi = {
   testProviderConnection: (profileId, modelId) => ipcRenderer.invoke(IPC.settingsTestConnection, profileId, modelId),
   getSessionCost: (sessionId) => ipcRenderer.invoke(IPC.sessionCost, sessionId),
   listProviderModels: (profileId) => ipcRenderer.invoke(IPC.settingsModelsList, profileId),
-  enrichModels: (providerName, ids) =>
-    ipcRenderer.invoke(IPC.settingsEnrichModels, providerName, ids),
+  enrichModels: (providerName, ids, apiFormat) =>
+    ipcRenderer.invoke(IPC.settingsEnrichModels, providerName, ids, apiFormat),
   onMenuNewSession: (cb) => subscribe(IPC.uiNewSession, cb as never),
   popupMenu: (id) => ipcRenderer.invoke(IPC.menuPopup, id),
 };

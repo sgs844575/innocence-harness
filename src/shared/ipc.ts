@@ -605,6 +605,8 @@ export interface McpImportResultMirror {
 // （shared 不 import 包），修改任何一侧时必须同步另一侧。
 export type ModelSource = "preset" | "fetch" | "manual";
 
+export type ModelParameterValue = null | boolean | number | string | ModelParameterValue[] | { [key: string]: ModelParameterValue };
+
 export interface ModelInfo extends ModelPrices {
   id: string;
   name?: string;
@@ -612,6 +614,16 @@ export interface ModelInfo extends ModelPrices {
   contextWindow?: number;
   maxInput?: number;
   maxOutput?: number;
+  inputModalities?: ("text" | "image" | "audio" | "video" | "document")[];
+  outputModalities?: ("text" | "image" | "audio" | "video" | "vector")[];
+  capabilities?: ("tools" | "parallelTools" | "reasoning" | "streaming" | "structuredOutput" | "systemMessage" |
+    "embedding" | "rerank" | "computerUse")[];
+  nativeCapabilities?: ("webSearch" | "document" | "image" | "audio" | "video" | "tools" | "structuredOutput" | "reasoning")[];
+  audio?: boolean;
+  parallelTools?: boolean;
+  defaultReasoningEffort?: string;
+  reasoningTokenBudget?: number;
+  customParameters?: Record<string, ModelParameterValue>;
   vision?: boolean;
   /** 视频输入能力标记（展示用）。 */
   video?: boolean;
@@ -1007,7 +1019,7 @@ export interface InnocenceCodeApi extends AppUpdateApi, ModelConnectionApi, Perm
   discoverMcpFile(root: string): Promise<string | null>;
   listProviderModels(profileId: string): Promise<string[]>;
   /** 用 harness-electron 预设目录补全模型元数据（main 侧 modelFromPreset）。 */
-  enrichModels(providerName: string, ids: string[]): Promise<ModelInfo[]>;
+  enrichModels(providerName: string, ids: string[], apiFormat?: ProviderProfile["apiFormat"]): Promise<ModelInfo[]>;
   onMenuNewSession(cb: () => void): () => void;
   popupMenu(id: MenuId): Promise<void>;
 }

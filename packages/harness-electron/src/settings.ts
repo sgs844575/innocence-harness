@@ -3,7 +3,8 @@
 // free of Electron imports so the runtime stays unit-testable.
 
 import { apiFormatKind, normalizeApiFormat } from "@innocenceharness/harness-providers";
-import { modelFromPreset, resolvePresetMeta, type ModelInfo } from "./modelPresets";
+import { modelFromPreset, type ModelInfo } from "./modelPresets";
+import { normalizeModel } from "./modelSettings";
 import { BROWSER_SETTINGS_DEFAULTS, normalizeBrowserSettings, type BrowserSettings } from "./browserSettings";
 import { COMPUTER_SETTINGS_DEFAULTS, normalizeComputerSettings, type ComputerSettings } from "./computerSettings";
 import type { PluginToggleSource } from "../../../src/shared/ipc";
@@ -409,65 +410,6 @@ export function newCustomProfile(name = "自定义平台"): ProviderProfile {
   };
 }
 
-/** 归一化思考档位列表：字符串数组过滤空白项；非数组 → undefined。 */
-function normalizeReasoningEfforts(raw: unknown): string[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const list = raw.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim());
-  return list.length > 0 ? list : undefined;
-}
-
-/** 归一化思考参数映射：纯 string→string 对象；其余形状 → undefined。 */
-function normalizeReasoningParamMap(raw: unknown): Record<string, string> | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof value !== "string" || value === "") return undefined;
-    out[key] = value;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-/** Normalizes one model entry: v2 strings migrate (preset-hit enriches,
- *  anything else is manual), v3 objects keep their fields as-is. */
-function normalizeModel(raw: unknown, providerName: string): ModelInfo | null {
-  if (typeof raw === "string" && raw.length > 0) {
-    // v2 迁移：预设命中记 preset 并 enrich 元数据，否则记 manual（用户自己加过的）。
-    const meta = resolvePresetMeta(providerName, raw);
-    return meta ? { id: raw, source: "preset", ...meta } : { id: raw, source: "manual" };
-  }
-  if (typeof raw !== "object" || raw === null) return null;
-  const src = raw as Partial<ModelInfo>;
-  if (typeof src.id !== "string" || !src.id) return null;
-  const num = (v: unknown) => (typeof v === "number" && v > 0 ? v : undefined);
-  const price = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
-  const normalized: ModelInfo = {
-    id: src.id,
-    name: typeof src.name === "string" && src.name ? src.name : undefined,
-    group: typeof src.group === "string" && src.group ? src.group : undefined,
-    contextWindow: num(src.contextWindow),
-    maxInput: num(src.maxInput),
-    maxOutput: num(src.maxOutput),
-    vision: src.vision === true || undefined,
-    video: src.video === true || undefined,
-    pdf: src.pdf === true || undefined,
-    tools: src.tools === true || undefined,
-    reasoning: src.reasoning === true || undefined,
-    reasoningEfforts: normalizeReasoningEfforts(src.reasoningEfforts),
-    reasoningParamMap: normalizeReasoningParamMap(src.reasoningParamMap),
-    structuredOutput: src.structuredOutput === true || undefined,
-    webSearch: src.webSearch === true || undefined,
-    systemMessage: src.systemMessage === true || undefined,
-    streaming: src.streaming === false ? false : undefined,
-    source: src.source === "fetch" || src.source === "manual" ? src.source : "preset",
-    dirty: src.dirty === true || undefined,
-  };
-  for (const key of ["priceInput", "priceCachedInput", "priceOutput"] as const) {
-    const value = price(src[key]);
-    if (value !== undefined) normalized[key] = value;
-  }
-  return normalized;
-}
-
 function normalizeProfile(raw: unknown): ProviderProfile | null {
   if (typeof raw !== "object" || raw === null) return null;
   const src = raw as Partial<ProviderProfile>;
@@ -483,7 +425,7 @@ function normalizeProfile(raw: unknown): ProviderProfile | null {
     enabled: src.enabled === true,
     models: Array.isArray(src.models)
       ? src.models
-          .map((m) => normalizeModel(m, src.name ?? ""))
+          .map((m) => normalizeModel(m, src.name || src.id!, normalizeApiFormat(src.apiFormat)))
           .filter((m): m is ModelInfo => m !== null)
       : [],
     preset: src.preset === true,

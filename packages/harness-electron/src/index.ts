@@ -50,7 +50,13 @@ export {
   type TraceRouteInput,
   type TraceToolInput,
 } from "@innocenceharness/harness-ai-runtime";
-export { modelFromPreset, resolvePresetMeta, type ModelInfo, type ModelSource, type PresetModelMeta } from "./modelPresets";
+export { modelFromPreset, resolvePresetMeta, presetEffortFixed, type ModelInfo, type ModelSource, type PresetModelMeta } from "./modelPresets";
+export { normalizeModel } from "./modelSettings";
+export {
+  MODEL_CAPABILITY_FLAGS, mergeModelCapabilities, normalizeModelConfiguration, normalizeReasoningEfforts,
+  normalizeReasoningParamMap, syncModelCapabilities, validateModelConfiguration,
+  type ModelConfiguration, type ModelConfigurationIssue,
+} from "./modelConfiguration";
 export {
   estimateSessionCost,
   type ModelCostCompletion,
