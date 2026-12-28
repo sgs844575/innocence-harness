@@ -218,11 +218,30 @@ describe("platform hardening branches", () => {
 });
 
 describe.runIf(process.platform === "win32")("real Windows ACL hardening", () => {
+  // 文本描述可能把本地管理员的 SID 写成 LA。先核对原始单条规则，避免规则合并
+  // 掩盖重复授权。只有遇到别名时才请系统解析身份，同一个别名只需解析一次。
+  async function expectPrivateAccess(sid: string, descriptors: string[]) {
+    const accounts = new Set<string>();
+    for (const descriptor of descriptors) {
+      const match = /^D:P(?:AI)?\(A;OICI;FA;;;([A-Za-z0-9-]+)\)$/.exec(descriptor);
+      expect(match, descriptor).not.toBeNull();
+      if (match) accounts.add(match[1]);
+    }
+    for (const account of accounts) {
+      if (account === sid) continue;
+      const { stdout } = await exec("powershell.exe", [
+        "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+        "[System.Security.AccessControl.RawSecurityDescriptor]::new($env:IH_TEST_DACL).DiscretionaryAcl[0].SecurityIdentifier.Value",
+      ], { windowsHide: true, env: { ...process.env, IH_TEST_DACL: `D:P(A;OICI;FA;;;${account})` } });
+      expect(stdout.trim()).toBe(sid);
+    }
+  }
+
   it("removes unrelated explicit grants on reopen and keeps existing content", async () => {
     const root = uniqueRoot() + " [存储] & 'private'";
     await fs.mkdir(root);
     const sid = (await exec("whoami", ["/user", "/fo", "csv", "/nh"])).stdout.match(/S-1-\d+(?:-\d+)*/)?.[0];
-    expect(sid).toBeTruthy();
+    if (!sid) throw new Error("missing current account SID");
     const aclFile = uniqueRoot() + ".acl";
     const access = async (directory: string) => {
       await exec("icacls", [directory, "/save", aclFile]);
@@ -232,13 +251,12 @@ describe.runIf(process.platform === "win32")("real Windows ACL hardening", () =>
     expect(await access(root)).toContain(";;;BA)");
     const storage = await openSecureStorage(root, { dirs: ["objects"] });
     await storage.writeFile("objects/data", "kept");
-    const expected = new RegExp(`^D:P(?:AI)?\\(A;OICI;FA;;;${sid}\\)$`);
-    expect(await access(root)).toMatch(expected);
-    expect(await access(storage.resolve("objects"))).toMatch(expected);
+    const initial = await access(root);
+    const child = await access(storage.resolve("objects"));
     await exec("icacls", [root, "/grant", "*S-1-5-32-545:(OI)(CI)(R)"]);
     expect(await access(root)).toContain(";;;BU)");
     const reopened = await openSecureStorage(root, { dirs: [] });
-    expect(await access(root)).toMatch(expected);
+    await expectPrivateAccess(sid, [initial, child, await access(root)]);
     expect(await reopened.readTextFile("objects/data")).toBe("kept");
   });
 
