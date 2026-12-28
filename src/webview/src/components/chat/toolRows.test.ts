@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { MessagePart, PermissionSource } from "../../../../shared/ipc";
 import { buildToolRows, latestTodos, runToolsToTimelineRows } from "./toolRows";
 import { segmentParts } from "./segmentParts";
+import { pairedRunTools } from "../../state/subagentTools";
+import { groupToolRows } from "./toolGrouping";
 
 describe("segmentParts", () => {
   it("同类相邻 part 合并，工具段连续归并", () => {
@@ -51,6 +53,37 @@ describe("segmentParts", () => {
 });
 
 describe("buildToolRows", () => {
+  const previewRef = { key: `sha256:${"a".repeat(64)}`, mediaType: "image/png", byteLength: 100 };
+
+  it("实况乱序和重放复用同一工具编号时，快照不会显示在被拒绝的行下", () => {
+    const call = (path: string, invocationId?: string): MessagePart => ({
+      type: "toolCall", id: "read", toolName: "Read", args: { path }, invocationId,
+    });
+    const result = (isError: boolean, invocationId?: string): MessagePart => ({
+      type: "toolResult", toolCallId: "read", isError, content: isError ? "denied" : "ok", previewRef, invocationId,
+    });
+    for (const parts of [
+      [call("a", "i1"), call("b", "i2"), result(false, "i2"), result(true, "i1")],
+      [call("a"), call("b"), result(true), result(false)],
+    ]) {
+      const rows = buildToolRows(parts);
+      expect(rows[0]).toMatchObject({ filePath: "a", isError: true });
+      expect(rows[0]!.previewRef).toBeUndefined();
+      expect(rows[1]).toMatchObject({ filePath: "b", previewRef, isError: false });
+      expect(groupToolRows(rows, { explore: true, changes: true, terminal: true }).map((item) => item.kind)).toEqual(["row", "row"]);
+    }
+  });
+
+  it("子代理读取的快照仅投影到对应的已完成调用", () => {
+    const rows = runToolsToTimelineRows(pairedRunTools([
+      { name: "Read", phase: "call", at: 1, invocationId: "a", args: { path: "first.png" } },
+      { name: "Read", phase: "call", at: 2, invocationId: "b", args: { path: "second.png" } },
+      { name: "Read", phase: "result", at: 3, invocationId: "b", previewRef, result: "image" },
+    ]));
+    expect(rows[0]!.previewRef).toBeUndefined();
+    expect(rows[1]).toMatchObject({ previewRef, filePath: "second.png", running: false });
+  });
+
   it("编辑行：文件名 + 目录 + ±行数；无结果 = 运行中", () => {
     const parts: MessagePart[] = [
       { type: "toolCall", id: "c1", toolName: "Edit", args: { file_path: "D:/x/src/app.css", old_string: "a\nb", new_string: "a\nc\nd" } },

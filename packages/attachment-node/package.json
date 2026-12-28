@@ -12,8 +12,16 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@e965/xlsx": "0.20.3",
     "@innocenceharness/attachment-runtime": "^0.1.0",
-    "@innocenceharness/harness-session": "^0.1.0"
+    "@innocenceharness/harness-session": "^0.1.0",
+    "saxes": "6.0.0",
+    "word-extractor": "1.0.4",
+    "yauzl": "2.10.0"
+  },
+  "devDependencies": {
+    "@types/word-extractor": "1.0.6",
+    "@types/yauzl": "2.10.3"
   },
   "license": "AGPL-3.0-only",
   "author": "逆流无邪",

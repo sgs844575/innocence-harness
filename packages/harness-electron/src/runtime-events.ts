@@ -51,6 +51,7 @@ export function forwardHarnessEvent(
         type: "toolResult",
         toolCallId: event.toolCallId,
         content: event.content,
+        ...(event.previewRef ? { previewRef: event.previewRef } : {}),
         isError: event.isError === true,
         durationMs: event.durationMs,
         invocationId: event.invocationId,

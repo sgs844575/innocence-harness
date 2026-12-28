@@ -96,6 +96,7 @@ function toCanonicalPart(part: MessagePart): CanonicalPart {
     type: "toolResult",
     toolCallId: part.toolCallId,
     content: part.content,
+    ...(part.previewRef ? { previewRef: part.previewRef } : {}),
     isError: part.isError,
   };
 }

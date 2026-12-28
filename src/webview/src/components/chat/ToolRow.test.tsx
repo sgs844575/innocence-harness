@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ToolRow } from "./ToolRow";
+import { contentUrl } from "../composer/AttachmentChips";
+import { ToolRow, ToolTimeline } from "./ToolRow";
 import type { ToolRowModel } from "./toolRows";
 
 afterEach(cleanup);
@@ -20,6 +21,19 @@ const editRow: ToolRowModel = {
   isError: false,
   resultText: "done",
   diff: { removed: "old line", added: "new line\nnewer line" },
+};
+
+const imageRow: ToolRowModel = {
+  id: "image",
+  toolName: "Read",
+  verbKey: "tool.verb.read",
+  title: "icon.png",
+  detail: "assets",
+  filePath: "assets/icon.png",
+  running: false,
+  isError: false,
+  resultText: "Read image/png at 512x512 pixels.",
+  previewRef: { key: `sha256:${"a".repeat(64)}`, mediaType: "image/png", byteLength: 321 },
 };
 
 describe("ToolRow", () => {
@@ -75,6 +89,78 @@ describe("ToolRow", () => {
     expect(container.querySelector(".acc-panel")?.getAttribute("data-open")).toBe("true");
     expect(screen.getByText("file body")).toBeTruthy();
   });
+
+  it("流式 Read 收到图片后自动展开，缩略图和文件名均打开对应的文件标签", () => {
+    const onOpenFile = vi.fn();
+    const running = { ...imageRow, running: true, resultText: undefined, previewRef: undefined };
+    const { container, rerender } = render(<ToolRow t={t} row={running} onOpenFile={onOpenFile} />);
+    expect(screen.getByTitle("tool.preview")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByAltText(imageRow.title)).toBeNull();
+    rerender(<ToolRow t={t} row={imageRow} onOpenFile={onOpenFile} />);
+    expect(screen.getByTitle("tool.preview")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("sidebar.files.loading");
+    const image = screen.getByAltText(imageRow.title);
+    expect(image).toHaveAttribute("src", contentUrl(imageRow.previewRef!.key));
+    fireEvent.load(image);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("img", { name: imageRow.title })).toBeVisible();
+    expect(container.querySelector("pre, code")).toBeNull();
+    expect(screen.queryByText(imageRow.resultText!)).toBeNull();
+    fireEvent.click(image);
+    fireEvent.click(screen.getByTitle(imageRow.filePath!));
+    expect(onOpenFile.mock.calls).toEqual([[imageRow], [imageRow]]);
+    expect(screen.getByTitle("tool.preview")).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("手动折叠后预览不可聚焦，后续刷新不会强制重新展开", () => {
+    const { rerender } = render(<ToolRow t={t} row={imageRow} onOpenFile={vi.fn()} />);
+    const image = screen.getByAltText(imageRow.title);
+    fireEvent.load(image);
+    fireEvent.click(screen.getByTitle("tool.preview"));
+    rerender(<ToolRow t={t} row={{ ...imageRow }} onOpenFile={vi.fn()} />);
+    const panel = image.closest(".acc-panel");
+    expect(panel).toHaveAttribute("data-open", "false");
+    expect(panel).toHaveAttribute("inert");
+    expect(screen.queryByRole("img")).toBeNull();
+    fireEvent.click(screen.getByText("tool.verb.read"));
+    expect(panel).not.toHaveAttribute("inert");
+    expect(screen.getByRole("img")).toBeVisible();
+  });
+
+  it("模型复用调用编号时，根据执行编号保留各图片的展开状态", () => {
+    const first = { ...imageRow, invocationId: "i1" };
+    const second = { ...imageRow, invocationId: "i2", title: "other.png", filePath: "other.png" };
+    const { rerender } = render(<ToolTimeline t={t} rows={[first, second]} />);
+    fireEvent.click(screen.getAllByTitle("tool.preview")[0]!);
+    rerender(<ToolTimeline t={t} rows={[second, first]} />);
+    expect(screen.getAllByTitle("tool.preview")[0]).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getAllByTitle("tool.preview")[1]).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("加载失败时提示预览不可用，切换图片可恢复，均不显示代码或结果文本", () => {
+    const { container, rerender } = render(<ToolRow t={t} row={imageRow} />);
+    fireEvent.error(screen.getByAltText(imageRow.title));
+    expect(screen.getByRole("status")).toHaveTextContent("tool.imageUnavailable");
+    expect(container.querySelector("img, pre, code")).toBeNull();
+    expect(screen.queryByText(imageRow.resultText!)).toBeNull();
+    const previewRef = { ...imageRow.previewRef!, key: `sha256:${"b".repeat(64)}` };
+    rerender(<ToolRow t={t} row={{ ...imageRow, previewRef }} />);
+    const next = screen.getByAltText(imageRow.title);
+    fireEvent.load(next);
+    expect(next).toBeVisible();
+    expect(next.closest("button")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it.each([{ key: "../icon.png" }, { mediaType: "text/plain" }, { byteLength: -1 }])(
+    "无效图片引用 %j 不发起加载",
+    (invalid) => {
+      const row = { ...imageRow, previewRef: { ...imageRow.previewRef!, ...invalid } };
+      const { container } = render(<ToolRow t={t} row={row} />);
+      expect(screen.getByRole("status")).toHaveTextContent("tool.imageUnavailable");
+      expect(container.querySelector("img, pre, code")).toBeNull();
+    },
+  );
 
   it("Read 文件预览使用设置中的代码主题和行号偏移", async () => {
     const { container } = render(

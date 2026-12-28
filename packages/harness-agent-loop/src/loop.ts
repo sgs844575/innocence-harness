@@ -19,7 +19,7 @@ import {
   type ToolOutcome,
 } from "@innocenceharness/harness-tools";
 import type { Message, MessagePart, ToolCallPart, ToolResultPart } from "@innocenceharness/harness-session";
-import type { Tool, ToolContext, ToolImage, ToolsService } from "@innocenceharness/harness-tools";
+import type { Tool, ToolContext, ToolResult, ToolsService } from "@innocenceharness/harness-tools";
 import { bindSubagentSpawner, type SubagentSpawner } from "@innocenceharness/harness-agent";
 import { classifyModelRequestError, formatUnknownError, streamOneHarnessStep, type AttachmentResolver, type TraceAdapter } from "@innocenceharness/harness-ai-runtime";
 import {
@@ -509,23 +509,25 @@ export async function runLoop(
           content: string,
           isError: boolean,
           outcome: ToolOutcome,
-          { images, denialNote }: { images?: ToolImage[]; denialNote?: string } = {},
+          { images, previewRef, denialNote }: Pick<ToolResult, "images" | "previewRef"> & { denialNote?: string } = {},
         ) => {
           // 子代理事件会被归档，附注只随本次工具结果进入子代理的模型历史。
           const modelContent = denialNote === undefined ? content : `${content}\n\nUser note:\n${denialNote}`;
-          // 图像只进历史（provider 映射消费），事件保持精简：UI/IPC 面
-          // 不承载几百 KB 的 base64。
+          // 内联字节只进模型历史。已保存的图像通过同一引用回放和预览。
+          const preview = previewRef && !isError ? { previewRef } : {};
           resultParts[index] = {
             type: "toolResult",
             toolCallId: part.id,
             content: modelContent,
             ...(images && images.length > 0 ? { images } : {}),
+            ...preview,
             isError: isError || undefined,
           };
           onEvent({
             type: "toolResult",
             toolCallId: part.id,
             content: isChildRun ? content : modelContent,
+            ...preview,
             isError: isError || undefined,
             durationMs: Date.now() - started,
             invocationId,
@@ -650,7 +652,7 @@ export async function runLoop(
               result.content,
               result.isError === true,
               result.isError === true ? "error" : "success",
-              { images: result.images },
+              { images: result.images, previewRef: result.previewRef },
             );
           } catch (err) {
             // Tool failures feed back to the model instead of killing the loop.

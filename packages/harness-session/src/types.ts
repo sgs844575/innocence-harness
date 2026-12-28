@@ -38,6 +38,8 @@ export interface ToolResultPart {
   content: string;
   /** 随工具结果进历史并映射到 provider 的图像；事件/UI 面不携带。 */
   images?: ToolResultImage[];
+  /** 已存储的文件预览，事件与历史共享同一份引用。 */
+  previewRef?: ContentRef;
   isError?: boolean;
   /** Matches the toolCall part of the same invocation, when known. */
   invocationId?: string;
@@ -101,6 +103,8 @@ export function messageText(message: Message): string {
 
 /** `sha256:<64 hex>` 引用键形态（附件 CAS 键的规范化判定）。 */
 const CONTENT_KEY_RE = /^sha256:[0-9a-f]{64}$/;
+
+export const DOCUMENT_PREVIEW_TYPE = "application/vnd.innocenceharness.preview+json";
 
 /** 形态校验的 ContentRef（防转录/IPC 侧伪造畸形引用）。 */
 export function isContentRef(value: unknown): value is ContentRef {

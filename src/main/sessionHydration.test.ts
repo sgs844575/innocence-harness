@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hydrateSessionMessages } from "./sessionHydration";
+import { forkSeedMessage } from "./sessionFork";
 import type { SessionRecord } from "./sessionIndexStore";
 import type { ChatMessage } from "../shared/ipc";
 
@@ -57,6 +58,31 @@ function textsOf(message: ChatMessage): string {
 }
 
 describe("hydrateSessionMessages", () => {
+  it("restores and forks the original image reference, discarding invalid or denied previews", () => {
+    const previewRef = { key: `sha256:${"1".repeat(64)}`, mediaType: "image/png", byteLength: 100 };
+    const results = [previewRef, { ...previewRef, key: "invalid" }, { ...previewRef, mediaType: "text/plain" }, previewRef]
+      .map((ref, i) => ({ type: "toolResult", toolCallId: String(i), content: "image", isError: i === 3, previewRef: ref }));
+    const transcriptFile = writeTranscript([{
+      at: "2026-08-31T00:00:00.000Z", type: "turn-v2", turnId: "t1", completion,
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "look" }] },
+        { role: "assistant", parts: results.map(({ toolCallId }) => ({
+          type: "toolCall", id: toolCallId, toolName: "Read", args: { path: "icon.png" },
+        })) },
+        { role: "user", parts: results },
+      ],
+    }]);
+    const rec = record();
+    hydrateSessionMessages(rec, { transcriptFile, persistIndex });
+    expect(rec.messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+    const assistant = rec.messages[1]!;
+    for (const parts of [assistant.parts, forkSeedMessage(assistant).parts]) {
+      const restored = parts.filter((p) => p.type === "toolResult");
+      expect(restored).toHaveLength(4);
+      expect(restored.map((p) => p.previewRef)).toEqual([previewRef, undefined, undefined, undefined]);
+    }
+  });
+
   it("strips <system-reminder> injections from restored user turns", () => {
     const file = writeTranscript([
       {

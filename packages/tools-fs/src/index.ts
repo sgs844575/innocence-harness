@@ -35,7 +35,7 @@ export function createFsPlugin(config: FsPluginConfig = {}) {
       // 会话闭包生灭；子代理运行经 scope.parentInvocationId 自动分桶，不与
       // 父会话串读。
       const readFileRegistry = createReadFileRegistry();
-      ctx.tools.register(createReadTool(readFileRegistry));
+      ctx.tools.register(createReadTool(readFileRegistry, config));
       ctx.tools.register(createWriteTool());
       // Edit 共享同一已读注册表：not_found 时可诊断“读取后磁盘被外部改动”
       // 的过期读取（并行会话/外部编辑器），给出准确重读指引。

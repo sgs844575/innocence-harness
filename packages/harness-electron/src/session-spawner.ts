@@ -121,6 +121,7 @@ export function createSpawnerChildSession(
       ...(parentOptions.isolatedWorktree ? [worktreeNotesChildPlugin] : []),
     ],
     provider: materials.provider,
+    resolveAttachment: parentOptions.resolveAttachment,
     compaction: parentOptions.compaction,
     workspaceRoot: parentOptions.workspaceRoot,
     systemPrompt: materials.systemPrompt,
@@ -177,6 +178,7 @@ export function createSpawnerChildSession(
               ...(event.invocationId ? { invocationId: event.invocationId } : {}),
               isError: event.isError === true,
               result: event.content,
+              ...(event.previewRef ? { previewRef: event.previewRef } : {}),
             });
           } else if (event.type === "error" && event.fatal) onEvent?.({ type: "error", error: event.message });
         });

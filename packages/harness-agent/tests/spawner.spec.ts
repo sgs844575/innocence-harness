@@ -223,12 +223,13 @@ describe("spawner lifecycle port", () => {
   });
 
   it("子代理同名工具乱序结束时保留每次调用的编号，旧事件仍无编号", async () => {
+    const previewRef = { key: `sha256:${"1".repeat(64)}`, mediaType: "image/webp", byteLength: 40 };
     const lifecycle: SubagentLifecycleEvent[] = [];
     const { factory, gates } = makeFactory({
       childEvents: [
         { type: "toolCall", name: "Read", invocationId: "one" },
         { type: "toolCall", name: "Read", invocationId: "two" },
-        { type: "toolResult", name: "Read", invocationId: "two", isError: false, result: "second" },
+        { type: "toolResult", name: "Read", invocationId: "two", isError: false, result: "second", previewRef },
         { type: "toolResult", name: "Read", invocationId: "one", isError: true, result: "first" },
         { type: "toolCall", name: "Read" },
         { type: "toolResult", name: "Read", isError: false },
@@ -239,7 +240,7 @@ describe("spawner lifecycle port", () => {
     expect(lifecycle.flatMap((event) => event.tool ?? [])).toStrictEqual([
       { name: "Read", phase: "call", invocationId: "one" },
       { name: "Read", phase: "call", invocationId: "two" },
-      { name: "Read", phase: "result", invocationId: "two", isError: false, result: "second" },
+      { name: "Read", phase: "result", invocationId: "two", isError: false, result: "second", previewRef },
       { name: "Read", phase: "result", invocationId: "one", isError: true, result: "first" },
       { name: "Read", phase: "call" },
       { name: "Read", phase: "result", isError: false },

@@ -2,7 +2,7 @@
 // types and encoders). Split by responsibility: this module canonicalizes
 // message/part shapes and folds JSONL rows into history + the route map.
 import type { TurnCompletion } from "@innocenceharness/harness-providers";
-import { isContentRef, type Message, type MessagePart, type ToolResultPart } from "@innocenceharness/harness-session";
+import { DOCUMENT_PREVIEW_TYPE, isContentRef, type Message, type MessagePart, type ToolResultPart } from "@innocenceharness/harness-session";
 import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
 import type { LegacyTurnRecord, SessionMetaRecord, TranscriptRoute, TurnDeltaRecord, TurnRecordV2, TurnRecordV3 } from "./transcript";
 
@@ -112,7 +112,15 @@ function classifyParts(message: { parts: readonly unknown[]; preservedParts?: un
   const preserved: Record<string, unknown>[] = [];
   for (const raw of message.parts) {
     if (isAttachmentPart(raw) || isKnownPart(raw)) {
-      parts.push(raw);
+      // 无效的预览引用不能送给模型或用于回放，保留同一条工具结果的文字。
+      if (raw.type === "toolResult" && raw.previewRef !== undefined &&
+          (raw.isError || !isContentRef(raw.previewRef) || (raw.previewRef.mediaType !== DOCUMENT_PREVIEW_TYPE &&
+           !/^image\/(png|jpeg|webp|gif)$/.test(raw.previewRef.mediaType)))) {
+        const { previewRef: _, ...result } = raw;
+        parts.push(result);
+      } else {
+        parts.push(raw);
+      }
     } else if (isUnknownLegalPart(raw)) {
       preserved.push(raw);
     }

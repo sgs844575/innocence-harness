@@ -7,7 +7,7 @@
 
 | 工具 | 参数 | 说明 |
 |---|---|---|
-| `Read` | `path`、`offset?`（1 起）、`limit?` | 读文件，输出 `行号\t内容`（cat -n 风格），只读 |
+| `Read` | `path`、`offset?`（1 起）、`limit?`、`page?`（1 起） | 只读文本、图片、文档、表格、幻灯片或 PDF 页数及指定页文本 |
 | `Write` | `path`、`content` | 整文件覆盖写，自动创建父目录 |
 | `Edit` | `path`、`old_string`、`new_string`、`replace_all?` | 精确串替换；0 次命中提示先 Read，多次命中且未开 `replace_all` 报不唯一 |
 | `Glob` | `pattern`（`** * ? {a,b}`）、`path?` | 按模式列工作区相对路径 |
@@ -18,7 +18,7 @@
 | 导出 | 说明 |
 |---|---|
 | `FsPlugin` | 内核插件（name `fs`），激活时注册全部五个工具 |
-| `createReadTool(registry)` / `writeTool` / `editTool` / `globTool` / `grepTool` | 各工具本体，可单独注册；Read 为工厂形式——绑定一份会话级已读登记（直接单测的调用方自建 `createReadFileRegistry()`），其余为成品对象 |
+| `createReadTool(registry, config?)` / `writeTool` / `editTool` / `globTool` / `grepTool` | 各工具可单独注册。Read 绑定会话级已读登记，直接调用时用 `createReadFileRegistry()` 创建 |
 | `createReadFileRegistry` | 会话内已读文件登记（M2 文件状态跟踪）：磁盘签名 + 覆盖面，按 `scope.parentInvocationId` 分桶隔离子代理运行 |
 | `resolveWithin(root, target)` | 工作区路径约束（越根即抛） |
 | `walkFiles` | 有界递归列文件（与 Glob/Grep 共用忽略表） |
@@ -34,6 +34,9 @@ plugins.push(FsPlugin); // 宿主接线见 src/main/harnessGlue.ts（插件开�
 
 ## 关键行为与约束
 
+- **图片读取**按文件头识别 PNG、JPEG、WebP 和 GIF。单张输入上限 25 MiB，最长边超过 2048 像素时等比缩小，GIF 取首帧。
+- **文档读取**支持 DOC、DOCX、PPTX、XLS、XLSX、CSV、TSV 及 PDF。输入上限 25 MiB，非 PDF 文档可用 `offset`、`limit` 分段读取提取的文本。PDF 默认给模型返回页数，用 `page` 提取指定页，界面预览默认最多 30 页。表格展示单元格值，保留工作表名称。文档预览最多 10 万字符，表格最多 16 张工作表、每表 500 行和 50 列、合计 12000 格。超出预览范围时提示截断。
+- **预览存储**由宿主向 `createFsPlugin` 或 `createReadTool` 注入 `storePreview(bytes, mediaType)`，结果用 `previewRef` 引用存储的图片或静态文档内容。未注入时通过 `images` 直接返回图片，文档仅返回文本。解码失败、超限和不支持的二进制文件返回工具错误。
 - **上限**：Read 单次 2000 行，截断时尾注提示用 `offset` 续读；Glob/Grep 遍历文件数上限 500、Grep 命中行上限 200，
   达标都带尾注；Grep 跳过 >2MB 文件，行内容 trim 后截 200 字符。
 - **权限资源**：`Read = read:path`；`Write/Edit = write:path`；`Glob/Grep = read:search`（scope 为被搜目录，整工作区为 `"."`）。

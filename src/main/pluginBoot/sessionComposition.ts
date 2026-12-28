@@ -79,6 +79,8 @@ import type { AgentModeInfo, SkillInfo } from "../../shared/ipc";
 
 /** Inputs of {@link createSessionComposition}. */
 export interface SessionCompositionOptions {
+  /** 与模型解析器共享的内容存储，供文件工具保存本次读取的预览。 */
+  storePreview?: FsPluginConfig["storePreview"];
   getPluginDataRoot?: () => string;
   getMemoryUserRoot?: () => string;
   /** Persistent workspace identity, independent of temporary runtime working directories. */
@@ -1054,7 +1056,7 @@ export function createSessionComposition(
       // 中途改设置下一会话生效（settingsKey 重建语义）。terminalShell 经
       // terminal-pty 现解析（auto 的 Git Bash 探测随快照现取）。
       const toolFactoryConfigs: BuiltinToolFactoryConfigs = {
-        fs: fsFactoryConfigFor(settings),
+        fs: { ...fsFactoryConfigFor(settings), ...(options.storePreview ? { storePreview: options.storePreview } : {}) },
         shell: shellFactoryConfigFor(settings),
       };
       // reminders 工厂的会话状态 getter（批次 4F）：usage 对任意路由的会话身份

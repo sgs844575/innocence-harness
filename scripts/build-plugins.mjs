@@ -221,6 +221,10 @@ const EXTERNAL_RUNTIME_PACKAGES = [
   "ssh2",
   "ws",
   "yazl",
+  "yauzl",
+  "saxes",
+  "word-extractor",
+  "@e965/xlsx",
   "pdfjs-dist",
   "@napi-rs/canvas",
 ];

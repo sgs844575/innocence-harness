@@ -1,5 +1,6 @@
 // 右侧 dock 的纯数据/工具模块（与组件分离：组件文件混入非组件导出会让
 // vite Fast Refresh 失效）。标签实例模型、标题/相对时间推导、宽度钳制。
+import type { WorkspaceFileContent } from "../../../shared/ipc";
 
 /** dock 固定页签；终端页签是最近终端实例的代理。 */
 export type PrimaryDockTab = "review" | "todo" | "subagents" | "terminal";
@@ -10,12 +11,14 @@ export const PRIMARY_DOCK_TABS: readonly PrimaryDockTab[] = ["review", "todo", "
 /** dock 标签类型。 */
 export type DockTabKind = PrimaryDockTab | "aux" | "file" | "browser";
 
-/** 「文件」标签的载荷：修改内容（编辑/写入行的删除/新增原文）或原文（读取行结果）。 */
+/** 文件标签只展示一种内容：变更、读取的文本、图片或结构化文档。 */
 export interface DockFilePayload {
   /** 归一化完整路径（/ 分隔）。 */
   path: string;
   diff?: { removed: string; added: string };
   originalText?: string;
+  previewRef?: WorkspaceFileContent["previewRef"];
+  status?: "loading" | "unsupported" | "failed";
   /** True when originalText came from the file-read tool's numbered output. */
   numbered?: boolean;
 }

@@ -42,6 +42,7 @@ export function pairedRunTools(tools: readonly SubagentRunTool[]): SubagentRunTo
     }
     open.done = true;
     open.isError = tool.isError;
+    if (tool.previewRef && !tool.isError) open.previewRef = tool.previewRef;
     if (tool.result) open.result = tool.result;
     if (hasKey && tool.precheck) {
       open.precheck = tool.precheck;

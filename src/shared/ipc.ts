@@ -112,6 +112,7 @@ export const IPC = {
   workspaceListDir: "workspace:list-dir",
   /** 侧栏文件树：受限文本读取（大小/二进制闸门）。 */
   workspaceReadFile: "workspace:read-file",
+  documentPreview: "workspace:document-preview",
   /** 侧栏文件树搜索：全量文件清单（忽略 .git/node_modules，有上限）。 */
   workspaceListFiles: "workspace:list-files",
   /** 审查面板：改动文件列表（unstaged/staged；非仓库 → null）。 */
@@ -193,6 +194,7 @@ export interface ToolResultPart {
   permissionNoteStart?: number;
   toolCallId: string;
   content: string;
+  previewRef?: ContentRef;
   isError: boolean;
   durationMs?: number;
   /** Matches the toolCall part of the same invocation, when known. */
@@ -209,6 +211,11 @@ export interface ContentRef {
   mediaType: string;
   byteLength: number;
   estimatedTokens?: number;
+}
+
+export type DocumentPreviewData = import("@innocenceharness/attachment-runtime").DocumentPreview;
+export function isDocumentPreview(ref: ContentRef): boolean {
+  return ref.mediaType === "application/vnd.innocenceharness.preview+json";
 }
 
 /** 附件的一条模型可见表示（文本抽取或规范化图像；PDF 表示带页码）。 */
@@ -379,9 +386,11 @@ export interface WorkspaceDirEntry {
   isDir: boolean;
 }
 
-/** 侧栏文件树的文件内容（二进制不返回内容）。 */
+/** 侧栏文件树的文件内容。图片和文档只返回快照引用，其他二进制不返回内容。 */
 export interface WorkspaceFileContent {
   content: string;
+  /** null 表示已识别格式，但内容超限或读取失败。 */
+  previewRef?: ContentRef | null;
   truncated: boolean;
   binary: boolean;
 }
@@ -488,6 +497,7 @@ export interface SubagentLifecycleEvent {
     /** Complete call-phase arguments. */
     args?: Record<string, unknown>;
     result?: string;
+    previewRef?: ContentRef;
   };
   final?: string;
   error?: string;
@@ -937,6 +947,7 @@ export interface InnocenceCodeApi extends AppUpdateApi, ModelConnectionApi, Perm
   listWorkspaceDir(root: string, relDir: string): Promise<WorkspaceDirEntry[]>;
   /** 侧栏文件树：读取文本文件（超限截断；二进制只回标记）。 */
   readWorkspaceFile(root: string, rel: string): Promise<WorkspaceFileContent>;
+  readDocumentPreview(key: string): Promise<DocumentPreviewData | null>;
   /** 侧栏文件树搜索：全量文件相对路径清单（忽略 .git/node_modules，封顶 2000）。 */
   listWorkspaceFiles(root: string): Promise<string[]>;
   /** 审查面板：改动文件列表；非 Git 仓库或失败返回 null（空态）。 */

@@ -35,9 +35,17 @@ export const DEFAULT_COMPACTION: CompactionOptions = {
   keepRecent: 6,
 };
 
-/** Rough token estimate (~4 chars per token) over the serialized message list. */
+/** 序列化内容按约 4 字符一个 token 粗估。工具图像只存引用，需另计其像素估值。 */
 export function estimateTokens(messages: Message[]): number {
-  return Math.ceil(JSON.stringify(messages).length / 4);
+  let total = Math.ceil(JSON.stringify(messages).length / 4);
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (part.type !== "toolResult") continue;
+      const imageTokens = part.previewRef?.estimatedTokens ?? 0;
+      if (Number.isSafeInteger(imageTokens) && imageTokens > 0) total += imageTokens;
+    }
+  }
+  return total;
 }
 
 /**

@@ -11,6 +11,10 @@ import {
   type DockTabInstance,
 } from "../state/dockTabs";
 import type { SubagentRun } from "../state/subagentRuns";
+import { useState } from "react";
+import { useDockFiles } from "../state/useDockFiles";
+import type { InnocenceCodeApi, WorkspaceFileContent } from "../../../shared/ipc";
+import { contentUrl } from "./composer/AttachmentChips";
 
 afterEach(cleanup);
 
@@ -607,6 +611,66 @@ describe("RightDock 审查标签", () => {
 });
 
 describe("RightDock 文件标签", () => {
+  it("从项目打开文件后可切换到同路径的读取快照，旧请求不能覆盖快照", async () => {
+    const previewRef = { key: `sha256:${"b".repeat(64)}`, mediaType: "image/png", byteLength: 300 };
+    let finish!: (result: WorkspaceFileContent) => void;
+    const readWorkspaceFile = vi.fn(() => new Promise<WorkspaceFileContent>((resolve) => { finish = resolve; }));
+    window.innocencecode = { readWorkspaceFile } as unknown as InnocenceCodeApi;
+    function Host() {
+      const [tabs, setTabs] = useState<DockTabInstance[]>([]);
+      const [active, setActive] = useState<string | null>(null);
+      const { openProjectFile, openDockFile } = useDockFiles(setTabs, setActive, () => {});
+      return <>
+        <button onClick={() => openProjectFile("/repo", "image.png")}>tree</button>
+        <button onClick={() => openDockFile({
+          id: "r", toolName: "Read", verbKey: "tool.verb.read", title: "image.png", filePath: "/repo/image.png",
+          running: false, isError: false, previewRef, resultText: "Read image.",
+        })}>snapshot</button>
+        <RightDock {...baseProps} t={t} tabs={tabs} activeTabId={active} />
+      </>;
+    }
+    try {
+      const { container } = render(<Host />);
+      fireEvent.click(screen.getByText("tree"));
+      expect(screen.getByRole("status")).toHaveTextContent("sidebar.files.loading");
+      fireEvent.click(screen.getByText("snapshot"));
+      finish({ content: "stale", truncated: false, binary: false });
+      const image = await screen.findByAltText("image.png");
+      fireEvent.load(image);
+      expect(image).toHaveAttribute("src", contentUrl(previewRef.key));
+      expect(image).toHaveClass("object-contain");
+      expect(container.querySelector("pre, code")).toBeNull();
+      expect(screen.queryByText("stale")).toBeNull();
+      expect(screen.queryByText("Read image.")).toBeNull();
+      expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
+      fireEvent.error(image);
+      expect(screen.getByText("tool.imageUnavailable")).toBeVisible();
+    } finally {
+      delete (window as { innocencecode?: unknown }).innocencecode;
+    }
+  });
+
+  it("表格快照显示实际表格，失败和不支持的文件各自提示", async () => {
+    const previewRef = { key: `sha256:${"a".repeat(64)}`, mediaType: "application/vnd.innocenceharness.preview+json", byteLength: 100 };
+    const readDocumentPreview = vi.fn(async () => ({
+      kind: "table", truncated: false, sheets: [{ name: "清单", rows: [["数量", "21"]] }],
+    }));
+    window.innocencecode = { readDocumentPreview } as unknown as InnocenceCodeApi;
+    const dock = (file: DockTabInstance["file"]) => <RightDock {...baseProps} t={t} activeTabId="a"
+      tabs={[{ id: "a", kind: "file", createdAt: 1, file }]} />;
+    try {
+      const { rerender } = render(dock({ path: "list.xlsx", previewRef }));
+      expect(await screen.findByRole("table", { name: "清单" })).toHaveTextContent("数量21");
+      expect(readDocumentPreview).toHaveBeenCalledWith(previewRef.key);
+      rerender(dock({ path: "locked.doc", previewRef: null }));
+      expect(screen.getByRole("status")).toHaveTextContent("tool.documentUnavailable");
+      rerender(dock({ path: "data.bin", status: "unsupported" }));
+      expect(screen.getByRole("status")).toHaveTextContent("tool.fileUnsupported");
+    } finally {
+      delete (window as { innocencecode?: unknown }).innocencecode;
+    }
+  });
+
   const diffTab: DockTabInstance = {
     id: "file:src/styles/app.css",
     kind: "file",

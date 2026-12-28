@@ -120,7 +120,7 @@ export function groupToolRows(rows: readonly ToolRowModel[], options: ToolGroupi
   };
   for (const row of rows) {
     const category = categoryForRow(row);
-    if (row.precheck || category === undefined || !options[category]) {
+    if (row.precheck || row.previewRef || category === undefined || !options[category]) {
       flush();
       items.push({ kind: "row", row });
       continue;

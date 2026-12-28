@@ -25,10 +25,10 @@ export function sniffMedia(bytes: Uint8Array): SniffResult {
   ) {
     return { kind: "image", mediaType: "image/webp" };
   }
-  if (head.length >= 6 && head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46) {
+  const latin = Buffer.from(bytes.subarray(0, Math.min(bytes.byteLength, 1024))).toString("latin1");
+  if (latin.startsWith("GIF87a") || latin.startsWith("GIF89a")) {
     return { kind: "image", mediaType: "image/gif" };
   }
-  const latin = Buffer.from(bytes.subarray(0, Math.min(bytes.byteLength, 1024))).toString("latin1");
   if (latin.includes("%PDF-")) {
     return { kind: "pdf", mediaType: "application/pdf" };
   }

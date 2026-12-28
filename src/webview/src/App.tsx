@@ -38,7 +38,7 @@ import { groupRunsByLiveness, runForTaskRow, runsForSession, type TaskRowClue } 
 import { finishedThisTurn, type CapsuleInput } from "./state/capsuleRow";
 import type { CapsuleRunRow, PrimaryDockTab } from "./components/capsule/CapsuleRow";
 import { RightDock } from "./components/RightDock";
-import { clampDockWidth, DEFAULT_DOCK_WIDTH, type DockFilePayload, type DockTabInstance, type DockTabKind } from "./state/dockTabs";
+import { clampDockWidth, DEFAULT_DOCK_WIDTH, type DockTabInstance, type DockTabKind } from "./state/dockTabs";
 import { AuxChatView } from "./components/AuxChatView";
 import { ReviewView } from "./components/ReviewView";
 import { DockTerminalView } from "./components/DockTerminalView";
@@ -46,7 +46,8 @@ import { TerminalPanel } from "./components/TerminalPanel";
 import { BrowserView } from "./components/BrowserView";
 import { BrowserAccess } from "./components/settings/BrowserAccess";
 import { ModelRatesDialog } from "./components/settings/ModelRatesDialog";
-import { latestTodos, type ToolRowModel } from "./components/chat/toolRows";
+import { useDockFiles } from "./state/useDockFiles";
+import { latestTodos } from "./components/chat/toolRows";
 import { streamDisplayFromSettings } from "./components/chat/toolGrouping";
 import type { ComposerDraft } from "./components/Composer";
 import { BranchPicker } from "./components/BranchPicker";
@@ -408,47 +409,7 @@ export function App(): React.JSX.Element {
   }, [terminalPanelOpen]);
   const toggleTerminalPanel = useCallback(() => setTerminalPanelOpen((value) => !value), []);
 
-  /** 时间线文件行：在 dock 打开/刷新该文件的标签（编辑/写入 = 修改内容，读取 = 原文）。 */
-  const openDockFile = useCallback((row: ToolRowModel) => {
-    if (!row.filePath) return;
-    const id = `file:${row.filePath}`;
-    const file: DockFilePayload = {
-      path: row.filePath,
-      diff: row.diff,
-      originalText: row.verbKey === "tool.verb.read" ? row.resultText : undefined,
-      numbered: row.verbKey === "tool.verb.read",
-    };
-    setDockOpen(true);
-    setDockTabs((tabs) =>
-      tabs.some((tab) => tab.id === id)
-        ? tabs.map((tab) => (tab.id === id ? { ...tab, file } : tab))
-        : [...tabs, { id, kind: "file", file, createdAt: Date.now() }],
-    );
-    setActiveDockTabId(id);
-  }, []);
-
-  /** 侧栏文件树点文件：读取内容后在 dock 打开文件标签（二进制 → 空内容占位）。 */
-  const openProjectFile = useCallback((root: string, rel: string) => {
-    if (!hasBridge()) return;
-    void api
-      .readWorkspaceFile(root, rel)
-      .then((result) => {
-        const absolute = `${root.replace(/[\\/]+$/, "")}/${rel}`;
-        const file: DockFilePayload = {
-          path: absolute,
-          originalText: result.binary ? "" : result.content,
-        };
-        const id = `file:${absolute}`;
-        setDockOpen(true);
-        setDockTabs((tabs) =>
-          tabs.some((tab) => tab.id === id)
-            ? tabs.map((tab) => (tab.id === id ? { ...tab, file } : tab))
-            : [...tabs, { id, kind: "file", file, createdAt: Date.now() }],
-        );
-        setActiveDockTabId(id);
-      })
-      .catch(() => undefined);
-  }, []);
+  const { openDockFile, openProjectFile } = useDockFiles(setDockTabs, setActiveDockTabId, setDockOpen);
 
   /** dock 左缘拖拽调宽：右锚定布局，指针左移 = 变宽；抬起时持久化。 */
   const handleDockResizeStart = useCallback((event: React.PointerEvent) => {

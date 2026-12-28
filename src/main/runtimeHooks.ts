@@ -112,6 +112,7 @@ export function createRuntimeHooks(
               type: "toolResult",
               toolCallId: part.toolCallId,
               content: part.content,
+              ...(part.previewRef ? { previewRef: part.previewRef } : {}),
               isError: part.isError === true,
               durationMs: part.durationMs,
               invocationId: part.invocationId,

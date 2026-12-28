@@ -81,6 +81,42 @@ describe("toSdkMessages", () => {
   // （chat-completions 兼容端点的 tool 消息只收文本，user 图像是所有
   // provider 支持的最大公约数路径）。
   describe("tool result images", () => {
+    const previewRef = { key: `sha256:${"a".repeat(64)}`, mediaType: "image/png", byteLength: 3 };
+    const readHistory = [
+      { role: "assistant" as const, parts: ["a", "b"].map((id) => ({
+        type: "toolCall" as const, id, toolName: "Read", args: { path: id },
+      })) },
+      { role: "user" as const, parts: ["a", "b"].map((toolCallId) => ({
+        type: "toolResult" as const, toolCallId, content: "image", previewRef,
+      })) },
+    ];
+
+    it("keeps the complete tool block before the images, even when one snapshot is missing", async () => {
+      const mapped = await toSdkMessages(readHistory, async (part) => {
+        if (part.name === "tool call a") throw new Error("missing");
+        return [{ type: "image", image: "QUJD", mediaType: part.source.mediaType }];
+      });
+      expect(mapped.map((message) => message.role)).toEqual(["assistant", "tool", "user"]);
+      expect(mapped[1]!.content).toMatchObject([{ toolCallId: "a" }, { toolCallId: "b" }]);
+      expect(mapped[2]!.content).toMatchObject([
+        { type: "text", text: expect.stringContaining("tool call a is unavailable") },
+        { type: "text", text: expect.stringContaining("tool call b") },
+        { type: "image", image: "QUJD", mediaType: "image/png" },
+        { type: "text", text: expect.stringContaining("tool calls") },
+      ]);
+      expect(JSON.stringify(mapped)).not.toContain(previewRef.key);
+    });
+
+    it("withholds stored tool images when vision or the resolver is unavailable", async () => {
+      const withheld = await toSdkMessages(readHistory, async () => [{ type: "text", text: "withheld" }]);
+      expect(withheld[2]!.content).toEqual(Array(2).fill({ type: "text", text: "withheld" }));
+      const unavailable = await toSdkMessages(readHistory);
+      expect(JSON.stringify(unavailable)).not.toContain(previewRef.key);
+      expect(unavailable[2]!.content).toMatchObject(["a", "b"].map((id) => ({
+        type: "text", text: expect.stringContaining(`tool call ${id} is unavailable`),
+      })));
+    });
+
     function historyWithImages(images: Array<{ mediaType: string; data: string }> | undefined) {
       return [
         {

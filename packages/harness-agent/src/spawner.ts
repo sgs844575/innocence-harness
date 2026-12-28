@@ -442,6 +442,7 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
             ...(event.invocationId ? { invocationId: event.invocationId } : {}),
             isError: event.isError,
             ...(event.result ? { result: event.result } : {}),
+            ...(event.previewRef ? { previewRef: event.previewRef } : {}),
           },
         });
       }

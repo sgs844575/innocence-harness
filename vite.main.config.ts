@@ -24,6 +24,10 @@ const externalIds: Array<string | RegExp> = [
   "node-pty",
   /^@napi-rs\/canvas/,
   /^pdfjs-dist/,
+  /^@e965\/xlsx(?:\/|$)/,
+  "word-extractor",
+  "saxes",
+  "yauzl",
   /^node:/,
   ...builtinModules.flatMap((module) => [module, `node:${module}`]),
 ];

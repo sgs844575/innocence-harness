@@ -20,6 +20,15 @@ function captureHooks(): RuntimeHooks & { parts: unknown[] } {
 }
 
 describe("forwardHarnessEvent", () => {
+  it("forwards a saved image alongside the matching result", () => {
+    const hooks = captureHooks();
+    const previewRef = { key: `sha256:${"1".repeat(64)}`, mediaType: "image/jpeg", byteLength: 12 };
+    forwardHarnessEvent(hooks, "s1", "m1", {
+      type: "toolResult", toolCallId: "read", content: "image", durationMs: 12, previewRef,
+    });
+    expect(hooks.parts).toMatchObject([{ toolCallId: "read", previewRef }]);
+  });
+
   it("forwards invocationId on toolCall and toolResult parts", () => {
     const hooks = captureHooks();
     const call: HarnessEvent = {

@@ -24,6 +24,7 @@ export interface ToolRowModel {
   running: boolean;
   isError: boolean;
   resultText?: string;
+  previewRef?: ToolResultPart["previewRef"];
   /** 本次工具结果明确携带的权限来源；旧轨迹缺失时不推断。 */
   permissionSource?: PermissionSource;
   /** 对应调用的真实目标，用于独立审批回执。 */
@@ -184,12 +185,22 @@ function permissionProjection(call: ToolCallPart, source: PermissionSource | und
   };
 }
 
-/** 按序配对 toolCall 与其 toolResult（同 id）；无结果 = 运行中。 */
+/** 实况按执行编号配对。旧记录和重放结果按调用顺序保存，同一模型编号可以重复。 */
 export function buildToolRows(parts: readonly MessagePart[]): ToolRowModel[] {
   const calls = parts.filter((p): p is ToolCallPart => p.type === "toolCall");
-  const results = new Map(parts.filter((p): p is ToolResultPart => p.type === "toolResult").map((p) => [p.toolCallId, p]));
+  const live = new Map<string, ToolResultPart>();
+  const ordered = new Map<string, ToolResultPart[]>();
+  for (const part of parts) {
+    if (part.type !== "toolResult") continue;
+    if (part.invocationId) live.set(part.invocationId, part);
+    else {
+      const queue = ordered.get(part.toolCallId) ?? [];
+      queue.push(part);
+      ordered.set(part.toolCallId, queue);
+    }
+  }
   return calls.map((call) => {
-    const result = results.get(call.id);
+    const result = (call.invocationId ? live.get(call.invocationId) : undefined) ?? ordered.get(call.id)?.shift();
     const summary = summarize(call);
     const precheck = normalizePermissionPrecheck(result?.precheck);
     return {
@@ -197,6 +208,7 @@ export function buildToolRows(parts: readonly MessagePart[]): ToolRowModel[] {
       running: result === undefined,
       isError: result?.isError === true,
       resultText: result?.content,
+      ...(summary.verbKey === "tool.verb.read" && result?.previewRef && !result.isError ? { previewRef: result.previewRef } : {}),
       ...(result?.permissionSource ? permissionProjection(call, result.permissionSource, result.content, result.permissionNoteStart) : {}),
       ...(precheck ? { precheck, precheckTarget: summary.filePath ?? summary.command ?? summary.title } : {}),
     };
@@ -221,6 +233,7 @@ export interface RunToolRowInput {
    *  复用主时间线 summarize() 产出富工具行（diff/±计数/命令/todo 展开）。 */
   args?: Record<string, unknown>;
   result?: string;
+  previewRef?: ToolResultPart["previewRef"];
   permissionSource?: PermissionSource;
   permissionNoteStart?: number;
   at: number;
@@ -241,6 +254,7 @@ export function runToolsToTimelineRows(tools: readonly RunToolRowInput[]): ToolR
       title: summary.title || tool.title || "",
       running: !tool.done,
       isError: tool.isError === true,
+      ...(tool.done && summary.verbKey === "tool.verb.read" && tool.previewRef && !tool.isError ? { previewRef: tool.previewRef } : {}),
       ...(tool.result !== undefined ? { resultText: tool.result } : {}),
     };
     if (!tool.done) return row;

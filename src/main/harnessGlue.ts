@@ -29,7 +29,7 @@ import {
 } from "@innocenceharness/harness-electron";
 import { IPC, attachmentPartsOf, type AgentModeInfo, type AttachmentPart, type ChatQuestionEvent, type ChatQuestionResponse, type ModelConnectionResult, type PluginInventory, type SkillInfo } from "../shared/ipc";
 import type { Message } from "@innocenceharness/harness-session";
-import { createAttachmentResolver } from "./attachments";
+import { attachmentStore, createAttachmentResolver } from "./attachments";
 import type { PluginBoot } from "./pluginBoot";
 import { createSessionComposition } from "./pluginBoot";
 import { matchModelCatalog, mergeModelMeta } from "./modelCatalog";
@@ -448,6 +448,7 @@ export function bootPaths(): { kernelPath: string; builtinRoot: string } {
  *  closes over runtime/getTaskBridge() below — it only ever runs at session
  *  build time, long after both are initialized. */
 const sessionComposition = createSessionComposition({
+  storePreview: (bytes, mediaType) => attachmentStore().put(bytes, mediaType),
   getMemoryUserRoot: appDataRoot,
   getMemoryWorkspaceRoot: (runtimeRoot, identity) => identity
     ? (identity.taskId ? getTaskBridge().get(identity.taskId)?.workspaceRoot : sessions.getSession(identity.sessionId)?.workspaceRoot) ?? ""

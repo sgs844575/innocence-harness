@@ -43,13 +43,16 @@ function toMessagePart(p: unknown): MessagePart | null {
       toolName: String((p as { toolName?: unknown }).toolName ?? ""),
       args: ((p as { args?: unknown }).args ?? {}) as Record<string, unknown>,
     };
-  if (t === "toolResult")
+  if (t === "toolResult") {
+    const part = p as { toolCallId?: unknown; content?: unknown; isError?: unknown; previewRef?: unknown };
     return {
       type: "toolResult",
-      toolCallId: String((p as { toolCallId?: unknown }).toolCallId ?? ""),
-      content: String((p as { content?: unknown }).content ?? ""),
-      isError: (p as { isError?: unknown }).isError === true,
+      toolCallId: String(part.toolCallId ?? ""),
+      content: String(part.content ?? ""),
+      isError: part.isError === true,
+      ...(isContentRef(part.previewRef) ? { previewRef: part.previewRef } : {}),
     };
+  }
   if (t === "attachment") {
     const part = p as { name?: unknown; source?: unknown; representations?: unknown };
     if (typeof part.name !== "string" || part.name.length === 0) return null;

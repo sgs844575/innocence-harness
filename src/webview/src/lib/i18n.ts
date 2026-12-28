@@ -12,6 +12,7 @@ import { permissionEn, permissionZh } from "./permissionI18n";
 import { modelCostEn, modelCostZh } from "./modelCostI18n";
 import { modelConnectionEn, modelConnectionZh } from "./modelConnectionI18n";
 import { forkEn, forkZh } from "./forkI18n";
+import { documentEnUS, documentZhCN } from "./documentI18n";
 
 export const zhCN: Dict = {
   ...uiRefreshZh,
@@ -19,6 +20,7 @@ export const zhCN: Dict = {
   ...modelConnectionZh,
   ...modelCostZh,
   ...forkZh,
+  ...documentZhCN,
   ...skillsZh,
   ...commandsZh,
   ...hooksZh,
@@ -592,6 +594,7 @@ export const zhCN: Dict = {
   "tool.status.empty": "无输出",
   "tool.task.openPanel": "在子代理面板中查看",
   "tool.openFile": "在侧面板中打开",
+  "tool.imageUnavailable": "图片预览不可用",
   "tool.preview": "展开预览",
   "tool.group.explore": "探索",
   "tool.group.terminal": "终端",
@@ -658,6 +661,7 @@ export const enUS: Dict = {
   ...modelConnectionEn,
   ...modelCostEn,
   ...forkEn,
+  ...documentEnUS,
   ...skillsEn,
   ...commandsEn,
   ...hooksEn,
@@ -1231,6 +1235,7 @@ export const enUS: Dict = {
   "tool.status.empty": "No output",
   "tool.task.openPanel": "Open in subagent panel",
   "tool.openFile": "Open in side panel",
+  "tool.imageUnavailable": "Image preview unavailable",
   "tool.preview": "Toggle preview",
   "tool.group.explore": "Explore",
   "tool.group.terminal": "Terminal",

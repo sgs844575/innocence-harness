@@ -1,5 +1,7 @@
 // S4-PDF：Read 的 PDF 面测试——手工最小两页 PDF 夹具 + 探测/分页/越界/回退。
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { DOCUMENT_PREVIEW_TYPE } from "@innocenceharness/attachment-runtime";
+import { FsContentStore } from "@innocenceharness/attachment-node";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -45,8 +47,30 @@ beforeAll(async () => {
   await fs.writeFile(path.join(root, "doc.pdf"), buildTwoPagePdf());
   await fs.writeFile(path.join(root, "plain.txt"), "line1\nline2\n", "utf8");
 });
+afterAll(() => fs.rm(root, { recursive: true, force: true }));
 
 describe("Read PDF face (S4)", () => {
+  it("previews page text without changing the page-count response or losing a requested page number", async () => {
+    const store = new FsContentStore(path.join(root, "content"));
+    const reader = createReadTool(createReadFileRegistry(), {
+      storePreview: (bytes, mime) => store.put(bytes, mime),
+    });
+    const read = async (page?: number) => {
+      const result = await reader.execute({ path: "doc.pdf", page }, ctx() as never);
+      expect(result.previewRef?.mediaType).toBe(DOCUMENT_PREVIEW_TYPE);
+      const data = JSON.parse(new TextDecoder().decode(await store.get(result.previewRef!.key)));
+      return { content: result.content, data };
+    };
+    const first = { number: 1, text: "HELLO-PDF-PAGE-ONE" };
+    const second = { number: 2, text: "WORLD-PDF-PAGE-TWO" };
+    const probe = await read();
+    expect(probe.content).not.toContain(first.text);
+    expect(probe.data).toEqual({ kind: "pdf", sections: [first, second], truncated: false });
+    const selected = await read(2);
+    expect(selected.content).toContain(second.text);
+    expect(selected.data.sections).toEqual([second]);
+  });
+
   it("a PDF without page returns page count and pagination guidance only", async () => {
     const r = await readTool.execute({ path: "doc.pdf" }, ctx() as never);
     expect(r.content).toContain("PDF 文档");
@@ -73,6 +97,28 @@ describe("Read PDF face (S4)", () => {
   it("page must be an integer >= 1 (validateArgs)", async () => {
     await expect(readTool.validateArgs?.({ path: "doc.pdf", page: 0 })).rejects.toThrow("page");
     await expect(readTool.validateArgs?.({ path: "doc.pdf", page: 1.5 })).rejects.toThrow("page");
+  });
+
+  it("recognizes an oversized PDF before reading or parsing its body", async () => {
+    const target = path.join(root, "large.bin");
+    await fs.writeFile(target, "%PDF-1.4", "ascii");
+    await fs.truncate(target, 25 * 1024 * 1024 + 1);
+    const result = await readTool.execute({ path: "large.bin" }, ctx() as never);
+    expect(result).toEqual({ content: expect.stringContaining("25 MiB"), isError: true });
+  });
+
+  it("keeps line offsets for delimited text even when the table preview is truncated", async () => {
+    const target = path.join(root, "table.csv");
+    await fs.writeFile(target, "title,number\r\n" + "first,0\n".repeat(5000) + "last,1\r\nend,2", "utf8");
+    const result = await readTool.execute({ path: "table.csv", offset: 5002, limit: 1 }, ctx() as never);
+    expect(result.content).toContain("5002\tlast,1\n[Continue reading with offset=5003.]");
+    expect(result.content).toContain("preview is truncated");
+    const repeat = await readTool.execute({ path: "table.csv", limit: 1 }, ctx() as never);
+    expect(repeat.content).toContain("重复读取注记");
+    expect(repeat.content).toContain("部分读取");
+    await fs.writeFile(target, "new,content\n", "utf8");
+    const changed = await readTool.execute({ path: "table.csv" }, ctx() as never);
+    expect(changed.content).toContain("文件变更注记");
   });
 
   it("text files are unaffected: PDF detection is magic-byte based", async () => {

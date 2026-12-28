@@ -2,6 +2,7 @@
 // 图像规范化（真 canvas 夹具）、PDF 抽取（程序生成 PDF）、导入管线。
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import fs from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
@@ -9,6 +10,7 @@ import {
   FsContentStore,
   decodeText,
   importAttachment,
+  probeFileImage,
   sniffMedia,
 } from "../src";
 
@@ -89,6 +91,11 @@ describe("sniffMedia / decodeText", () => {
     expect(sniffMedia(new TextEncoder().encode("plain text with png name"))).toEqual({ kind: "text", mediaType: "text/plain" });
   });
 
+  it("GIF 必须含完整版本标识，普通文本前缀不算图像", () => {
+    expect(sniffMedia(Buffer.from("GIF87a")).mediaType).toBe("image/gif");
+    expect(sniffMedia(Buffer.from("GIF files")).kind).toBe("text");
+  });
+
   it("文本解码：BOM 与严格 UTF-8；NUL/坏编码判二进制", () => {
     expect(decodeText(new TextEncoder().encode("普通文本"))).toBe("普通文本");
     expect(decodeText(new Uint8Array([0xef, 0xbb, 0xbf, 0x61]))).toBe("a");
@@ -97,6 +104,42 @@ describe("sniffMedia / decodeText", () => {
     expect(decodeText(new Uint8Array([0xff, 0xfe, 0x61, 0x00]))).toBe("a");
     // 无效 UTF-8 序列 → null。
     expect(decodeText(new Uint8Array([0xc3, 0x28]))).toBeNull();
+  });
+});
+
+describe("probeFileImage", () => {
+  it("短读时拼接完整图片并保留文件游标", async () => {
+    const bytes = pngBytes(32, 16);
+    const target = path.join(root, "partial");
+    await fs.writeFile(target, bytes);
+    const file = await fs.open(target, "r");
+    try {
+      await file.read(Buffer.alloc(2));
+      const partial = {
+        read: (buf: Buffer, offset: number, length: number, position: number) =>
+          file.read(buf, offset, Math.min(length, 7), position),
+        stat: () => file.stat(),
+      } as FileHandle;
+      expect(await probeFileImage(partial)).toEqual({
+        kind: "image", mediaType: "image/png", bytes: Buffer.from(bytes),
+      });
+      expect(await file.readFile()).toEqual(Buffer.from(bytes.subarray(2)));
+    } finally {
+      await file.close();
+    }
+  });
+
+  it("文件长度变化时拒绝返回部分图片", async () => {
+    const bytes = pngBytes(1, 1);
+    const target = path.join(root, "changed");
+    await fs.writeFile(target, bytes);
+    const file = await fs.open(target, "r");
+    try {
+      expect((await probeFileImage(file, bytes.length - 1)).kind).toBe("error");
+      expect((await probeFileImage(file, bytes.length + 1)).kind).toBe("error");
+    } finally {
+      await file.close();
+    }
   });
 });
 

@@ -13,6 +13,38 @@ export type ResolvedAttachmentPiece =
  */
 export type AttachmentResolver = (part: AttachmentPart) => Promise<ResolvedAttachmentPiece[]>;
 
+/** 仅组装模型请求时解析图片。工具结果在历史中仍然属于本轮，不增加用户轮次。 */
+async function toolImagePieces(parts: readonly MessagePart[], resolve?: AttachmentResolver) {
+  const pieces: ResolvedAttachmentPiece[] = [];
+  for (const part of parts) {
+    if (part.type !== "toolResult") continue;
+    const ref = part.previewRef;
+    if (ref?.mediaType.startsWith("image/") && !part.isError) {
+      const name = `tool call ${part.toolCallId}`;
+      if (resolve) {
+        try {
+          const resolved = await resolve({
+            type: "attachment", name, source: ref, representations: [{ kind: "image", content: ref }],
+          });
+          if (resolved.some((piece) => piece.type === "image")) {
+            pieces.push({ type: "text", text: `Image from ${name}:` });
+          }
+          pieces.push(...resolved);
+          continue;
+        } catch {
+          // 单张快照缺失时继续发送其余结果，避免此后的每次会话请求都失败。
+        }
+      }
+      pieces.push({ type: "text", text: `[The image from ${name} is unavailable in this request.]` });
+    } else {
+      for (const image of part.images ?? []) {
+        pieces.push({ type: "image", image: image.data, mediaType: image.mediaType });
+      }
+    }
+  }
+  return pieces;
+}
+
 /**
  * Maps canonical messages to runtime model messages without replaying thinking.
  * Attachment parts resolve through the optional host resolver, preserving the
@@ -57,24 +89,12 @@ export async function toSdkMessages(
     // 视觉闭环：工具结果携带的图像以紧跟的 user 消息送达。各 chat
     // completions 兼容端点的 tool 消息只收文本，user 图像是所有 provider
     // 都支持的最大公约数路径。
-    const images = message.parts.flatMap((part) =>
-      part.type === "toolResult" ? (part.images ?? []) : [],
-    );
+    const images = await toolImagePieces(message.parts, resolveAttachment);
     if (images.length > 0) {
-      mapped.push({
-        role: "user",
-        content: [
-          ...images.map((image) => ({
-            type: "image" as const,
-            image: image.data,
-            mediaType: image.mediaType,
-          })),
-          {
-            type: "text" as const,
-            text: "The image(s) above were returned by the tool calls in this turn.",
-          },
-        ],
-      });
+      if (images.some((piece) => piece.type === "image")) {
+        images.push({ type: "text", text: "The image(s) above were returned by the tool calls in this turn." });
+      }
+      mapped.push({ role: "user", content: images });
     }
 
     // 用户内容：文本与附件按 canonical 顺序交错（规格 §8）；连续 text part

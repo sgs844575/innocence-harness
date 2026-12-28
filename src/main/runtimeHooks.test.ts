@@ -28,6 +28,19 @@ vi.mock("./logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.f
 import { createRuntimeHooks, cancelPendingAsks, QUESTION_AUTO_CONTINUE_TIMEOUT_MS, type PendingPermissionRegistry } from "./runtimeHooks";
 
 describe("runtime completion bridge", () => {
+  it("keeps stored image references in live messages and events without inline bytes", () => {
+    const hooks = createRuntimeHooks(new Map());
+    const previewRef = { key: `sha256:${"1".repeat(64)}`, mediaType: "image/png", byteLength: 3 };
+    hooks.onTool("s", "assistant", {
+      type: "toolResult", toolCallId: "read", content: "image", durationMs: 1,
+      previewRef, images: [{ mediaType: "image/png", data: "QUJD" }],
+    });
+    const part = state.messages.get("assistant")!.parts.pop();
+    expect(part).toMatchObject({ type: "toolResult", previewRef });
+    expect(part).not.toHaveProperty("images");
+    expect(state.send).toHaveBeenLastCalledWith(IPC.chatTool, { sessionId: "s", messageId: "assistant", part });
+  });
+
   it("cancels pending permission asks by session and resolves them as deny", async () => {
     const pending: PendingPermissionRegistry = new Map();
     const hooks = createRuntimeHooks(pending);

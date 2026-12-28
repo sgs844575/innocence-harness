@@ -63,6 +63,7 @@ export const config: ForgeConfig = {
         file !== "/node_modules" &&
         !file.startsWith("/node_modules/node-pty") &&
         !file.startsWith("/node_modules/@napi-rs") &&
+        !/^\/node_modules\/(?:@e965|word-extractor|saxes|xmlchars|yauzl|buffer-crc32|fd-slicer|pend)(?:\/|$)/.test(file) &&
         !file.startsWith("/node_modules/pdfjs-dist")
       );
     },

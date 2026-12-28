@@ -16,6 +16,8 @@ export interface ToolResult {
   content: string;
   /** 模型可见图像；随结果进历史并映射到 provider，事件/UI 面不携带。 */
   images?: ToolImage[];
+  /** 已存储的文件预览，引用可随结果进入事件和历史。图片与内联 images 二选一。 */
+  previewRef?: { key: string; mediaType: string; byteLength: number; estimatedTokens?: number };
   isError?: boolean;
 }
 

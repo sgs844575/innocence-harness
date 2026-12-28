@@ -1,6 +1,6 @@
 import type { TurnCompletion } from "@innocenceharness/harness-providers";
 import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
-import type { MessagePart } from "./types";
+import type { ContentRef, MessagePart } from "./types";
 import type { PermissionResolution } from "@innocenceharness/harness-permissions";
 import type { PermissionOrigin, PermissionResource, ToolCallInfo } from "@innocenceharness/harness-permissions";
 import type { ToolOutcome } from "@innocenceharness/harness-tools";
@@ -31,6 +31,7 @@ export type HarnessEvent =
       type: "toolResult";
       toolCallId: string;
       content: string;
+      previewRef?: ContentRef;
       isError?: boolean;
       durationMs: number;
       /** Per-invocation id; matches the toolCall event of the same invocation. */

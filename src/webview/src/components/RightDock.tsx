@@ -1,7 +1,8 @@
 // 右侧 dock：固定四页签 + 实例 chip 两行结构。无激活实例时展示「打开标签页」首页。
 import { useState } from "react";
 import * as RadixPopover from "@radix-ui/react-popover";
-import { Bot, FileSearch, FileText, Globe, MessagesSquare, Plus, SquareTerminal, X } from "lucide-react";
+import { Bot, FileSearch, FileText, Globe, Image, MessagesSquare, Plus, SquareTerminal, X } from "lucide-react";
+import { isDocumentPreview } from "../../../shared/ipc";
 import type { SubagentRun } from "../state/subagentRuns";
 import {
   dockTabTitle,
@@ -16,6 +17,8 @@ import { DockHome } from "./dock/DockHome";
 import { TodoPanel } from "./dock/TodoPanel";
 import { DiffBlock } from "./chat/ToolRow";
 import { FileCodeView } from "./chat/FileCodeView";
+import { FileImagePreview } from "./chat/FileImagePreview";
+import { DocumentPreview, documentIconForName } from "./chat/DocumentPreview";
 import type { CodeAppearance } from "./chat/MarkdownView";
 import type { ToolGroupingOptions } from "./chat/toolGrouping";
 import type { TodoItem, ToolRowModel } from "./chat/toolRows";
@@ -61,7 +64,10 @@ const primaryLabel = (t: (key: string) => string, kind: PrimaryDockTab): string 
 function dockTabIcon(tab: DockTabInstance): typeof Bot {
   if (tab.kind === "subagents") return Bot;
   if (tab.kind === "review" || tab.kind === "todo") return FileSearch;
-  if (tab.kind === "file") return FileText;
+  if (tab.kind === "file") {
+    const ref = tab.file?.previewRef;
+    return !ref ? FileText : isDocumentPreview(ref) ? documentIconForName(tab.file!.path) : Image;
+  }
   if (tab.kind === "terminal") return SquareTerminal;
   if (tab.kind === "browser") return Globe;
   return MessagesSquare;
@@ -199,12 +205,29 @@ function InstanceRow({ t, tabs, activeTabId, onActivateTab, onCloseTab }: {
 
 function DockFileView({ t, tab, code }: { t: (key: string) => string; tab: DockTabInstance; code?: CodeAppearance }): React.JSX.Element {
   const file = tab.file;
+  const ref = file?.previewRef;
+  const name = dockTabTitle(t, tab);
+  let body: React.ReactNode;
+  if (file?.status || ref === null) {
+    const key = file?.status === "loading" ? "sidebar.files.loading"
+      : file?.status === "unsupported" ? "tool.fileUnsupported"
+      : /\.(?:png|jpe?g|webp|gif)$/i.test(name) ? "tool.imageUnavailable" : "tool.documentUnavailable";
+    body = <div role="status" className="text-(--color-faint)">{t(key)}</div>;
+  } else if (ref && isDocumentPreview(ref)) {
+    body = <DocumentPreview key={ref.key} t={t} previewRef={ref} name={name} />;
+  } else if (ref) {
+    body = <div className="min-h-0 flex-1 px-3"><FileImagePreview key={ref.key} t={t} imageRef={ref} name={name} /></div>;
+  } else if (file?.diff) {
+    body = <DiffBlock removed={file.diff.removed} added={file.diff.added} />;
+  } else if (file?.originalText) {
+    body = <FileCodeView source={file.originalText} filePath={file.path} code={code} numbered={file.numbered === true} />;
+  } else {
+    body = <div className="text-(--color-faint)">{t("tool.status.empty")}</div>;
+  }
   return (
-    <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto p-3">
-      {file?.path && <div className="truncate font-mono text-[12px] text-(--color-faint) select-all" title={file.path}>{file.path}</div>}
-      <div className="mt-2">
-        {file?.diff ? <DiffBlock removed={file.diff.removed} added={file.diff.added} /> : file?.originalText ? <FileCodeView source={file.originalText} filePath={file.path} code={code} numbered={file.numbered === true} /> : <div className="text-(--color-faint)">{t("tool.status.empty")}</div>}
-      </div>
+    <div className={`scrollbar-thin min-h-0 min-w-0 flex-1 p-3 ${ref ? "flex flex-col overflow-hidden" : "overflow-y-auto"}`}>
+      {file?.path && <div className="mb-2 shrink-0 truncate font-mono text-(length:--font-size-meta) text-(--color-faint) select-all" title={file.path}>{file.path}</div>}
+      {body}
     </div>
   );
 }

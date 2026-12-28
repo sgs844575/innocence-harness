@@ -19,3 +19,4 @@ export type {
   AttachmentParser,
 } from "./ports";
 export { GC_TOMBSTONE_MS, planAttachmentGc, type Tombstones, type GcPlan } from "./gc";
+export { DOCUMENT_PREVIEW_TYPE, type DocumentPreview } from "./document";

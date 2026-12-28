@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { MAX_ATTACHMENT_BYTES, MAX_IMAGE_EDGE } from "@innocenceharness/attachment-runtime";
 import { resolveWithin, requireString, workspaceScope } from "./paths";
 import {
   readContextKey,
@@ -6,7 +7,9 @@ import {
   type ReadFileRegistry,
   type ReadFileSignature,
 } from "./read-state";
-import { isPdfFile, probePdf, readPdfPage, renderPdfResult } from "./read-pdf";
+import { readInput, renderImageResult } from "./read-media";
+import { renderDocumentResult } from "./read-document";
+import type { FsPluginConfig } from "./config";
 import type { Tool, ToolContext, ToolResult } from "@innocenceharness/harness-tools";
 
 const MAX_LINES = 2000;
@@ -18,21 +21,24 @@ const LARGE_FILE_LINES = 2 * MAX_LINES;
  * registry is session state (created per FsPlugin.apply), so direct unit
  * callers construct their own; the tool itself stays a plain object.
  */
-export function createReadTool(registry: ReadFileRegistry): Tool {
+export function createReadTool(registry: ReadFileRegistry, config: FsPluginConfig = {}): Tool {
   return {
     name: "Read",
     description:
-      "读取工作区内的文本文件，返回带行号的内容。用 offset/limit 分页，默认最多 " +
-      `${MAX_LINES} 行。引用代码时请使用 文件路径:行号 格式。`,
+      "Read a workspace file. Inspect PNG, JPEG, WebP and GIF images directly (first frame for GIF). " +
+      `Images up to ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MiB are scaled to fit within ${MAX_IMAGE_EDGE} pixels per side. ` +
+      "Read text from DOC, DOCX and PPTX, or rows from XLS, XLSX, CSV and TSV. Large document previews may be truncated. " +
+      `Text includes line numbers. Use offset and limit to page through up to ${MAX_LINES} lines at a time. ` +
+      "Cite code as path:line. For a PDF, omit page to get its page count or specify a page to extract text.",
     readOnly: true,
     sideEffect: "none",
     parameters: {
       type: "object",
       properties: {
-        path: { type: "string", description: "工作区相对路径或绝对路径" },
-        offset: { type: "integer", description: "起始行（1 起），可选" },
-        limit: { type: "integer", description: "读取行数，可选" },
-        page: { type: "integer", description: "PDF 页码（1 起，一次一页；PDF 文件专用）" },
+        path: { type: "string", description: "Relative or absolute path within the workspace." },
+        offset: { type: "integer", description: "First line to read, starting at 1 (text or document extract)." },
+        limit: { type: "integer", description: "Number of lines to read (text or document extract)." },
+        page: { type: "integer", description: "Page to extract, starting at 1 (PDF only)." },
       },
       required: ["path"],
     },
@@ -50,26 +56,28 @@ export function createReadTool(registry: ReadFileRegistry): Tool {
       };
     },
     async execute(args, ctx: ToolContext) {
-      const target = resolveWithin(ctx.workspaceRoot, requireString(args, "path"));
+      const requested = resolveWithin(ctx.workspaceRoot, requireString(args, "path"));
+      // 链接和目录联接可能指向根外。实际打开和解码前再次约束最终目标。
+      const [root, resolved] = await Promise.all([fs.realpath(ctx.workspaceRoot), fs.realpath(requested)]);
+      const target = resolveWithin(root, resolved);
       const stat = await fs.stat(target);
       if (stat.isDirectory()) throw new Error(`是目录不是文件：${target}`);
       const signature: ReadFileSignature = { mtimeMs: stat.mtimeMs, size: stat.size };
-      // S4-PDF：魔数探测命中即走 PDF 面（页数探测 / 按页文本），不进文本行读取。
-      if (await isPdfFile(target)) {
-        const page = Number(args.page);
-        if (Number.isInteger(page) && page >= 1) {
-          const outcome = await readPdfPage(target, page);
-          return renderPdfResult({ ...outcome, text: outcome.text }, signature);
-        }
-        const { pageCount } = await probePdf(target);
-        return renderPdfResult({ pageCount }, signature);
+      const input = await readInput(target, stat.size, ctx.signal);
+      if (input.kind === "error") return { isError: true, content: input.reason };
+      if (input.kind === "image") return renderImageResult(input, config.storePreview);
+      const record = (full: boolean) => {
+        const previous = registry.record(requested, signature, full, readContextKey(ctx.scope));
+        return previous && renderReadStateNote(previous, signature);
+      };
+      if (input.kind === "document") {
+        return renderDocumentResult(input, args, signature, config.storePreview, MAX_LINES, record);
       }
-      const raw = await fs.readFile(target, "utf8");
-      const contextKey = readContextKey(ctx.scope);
+      const raw = input.text;
       // 登记本次读取并按需附“重复读取/磁盘变更”注记；越界早退不登记（什么都没读到）。
       const finalize = (body: string, notes: string[], full: boolean): ToolResult => {
-        const previous = registry.record(target, signature, full, contextKey);
-        const all = previous === undefined ? notes : [...notes, renderReadStateNote(previous, signature)];
+        const note = record(full);
+        const all = note === undefined ? notes : [...notes, note];
         return { content: all.length > 0 ? `${body}\n${all.join("\n")}` : body };
       };
       // 空文件（0 字节）单独注记：区别于 offset 越界，并引导用写入工具建立内容。

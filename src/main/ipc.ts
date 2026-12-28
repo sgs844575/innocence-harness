@@ -65,6 +65,7 @@ import { currentLogFile, logger } from "./logger";
 import { toAppProcessMetrics } from "./processMetrics";
 import { copyLogFiles } from "./exportLogs";
 import { listWorkspaceDir, listWorkspaceFiles, readWorkspaceFile } from "./workspaceFiles";
+import { readDocumentPreview } from "./documentPreview";
 import { broadcastSessions, broadcastSidebar } from "./sessionEvents";
 import { TaskIpcHandlers } from "./taskIpcHandlers";
 import { createGitAdapter, type GitAdapter } from "@innocenceharness/task-git";
@@ -471,7 +472,7 @@ export function registerIpcHandlers(): void {
     typeof root === "string" && root.trim() !== "" ? workspaceGitPush(root.trim()) : { ok: false, error: "invalid arguments" },
   );
 
-  // 侧栏文件树：目录列举 / 文本读取 / 全量清单（路径防护在 workspaceFiles.ts）。
+  // 侧栏文件树：目录列举 / 文件预览 / 全量清单（路径防护在 workspaceFiles.ts）。
   const validRoot = (root: unknown): root is string => typeof root === "string" && root.trim() !== "";
   ipcMain.handle(IPC.workspaceListDir, (_e, root: string, relDir: string) =>
     validRoot(root) && typeof relDir === "string" ? listWorkspaceDir(root.trim(), relDir) : [],
@@ -482,6 +483,7 @@ export function registerIpcHandlers(): void {
     }
     return readWorkspaceFile(root.trim(), rel);
   });
+  ipcMain.handle(IPC.documentPreview, (_e, key: unknown) => readDocumentPreview(key));
   ipcMain.handle(IPC.workspaceListFiles, (_e, root: string) =>
     validRoot(root) ? listWorkspaceFiles(root.trim()) : [],
   );

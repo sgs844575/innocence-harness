@@ -28,6 +28,14 @@ describe("estimateTokens / findSplitIndex", () => {
     expect(estimateTokens([textMessage("user", "hello world")])).toBeGreaterThan(0);
   });
 
+  it("accounts for each stored tool image when deciding whether to compact", () => {
+    const previewRef = { key: `sha256:${"1".repeat(64)}`, mediaType: "image/png", byteLength: 5000, estimatedTokens: 1200 };
+    const result = { type: "toolResult" as const, toolCallId: "a", content: "image", previewRef };
+    const manager = new ContextManager({ maxContextTokens: 2000 });
+    expect(manager.needsCompaction([{ role: "user", parts: [result] }])).toBe(false);
+    expect(manager.needsCompaction([{ role: "user", parts: [result, { ...result, toolCallId: "b" }] }])).toBe(true);
+  });
+
   it("splits only on plain user text messages and keeps the recent tail", () => {
     const msgs = [
       textMessage("user", "q1"),

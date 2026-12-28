@@ -85,6 +85,7 @@ export interface ToolResultPart {
   content: string;
   /** 随工具结果进历史并映射到 provider 的图像；事件/UI 面不携带。 */
   images?: ToolResultImage[];
+  previewRef?: ContentRef;
   isError?: boolean;
 }
 

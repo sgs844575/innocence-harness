@@ -174,6 +174,7 @@ const api: InnocenceCodeApi = {
   workspaceGitCommitMessage: (root) => ipcRenderer.invoke(IPC.workspaceGitCommitMessage, root),
   listWorkspaceDir: (root, relDir) => ipcRenderer.invoke(IPC.workspaceListDir, root, relDir),
   readWorkspaceFile: (root, rel) => ipcRenderer.invoke(IPC.workspaceReadFile, root, rel),
+  readDocumentPreview: (key) => ipcRenderer.invoke(IPC.documentPreview, key),
   listWorkspaceFiles: (root) => ipcRenderer.invoke(IPC.workspaceListFiles, root),
   workspaceGitReviewFiles: (root, scope) =>
     ipcRenderer.invoke(IPC.workspaceGitReviewFiles, root, scope),

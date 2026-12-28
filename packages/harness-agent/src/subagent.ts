@@ -3,7 +3,7 @@
 
 import type { ExecutionScope } from "@innocenceharness/harness-tools";
 import type { TurnCompletion } from "@innocenceharness/harness-providers";
-import type { Message } from "@innocenceharness/harness-session";
+import type { ContentRef, Message } from "@innocenceharness/harness-session";
 
 export type SubagentStatus = "started" | "running" | "completed" | "failed" | "cancelled";
 
@@ -25,6 +25,7 @@ export interface SubagentToolActivity {
   args?: Record<string, unknown>;
   /** Complete result-phase output. */
   result?: string;
+  previewRef?: ContentRef;
 }
 
 export interface SubagentLifecycleEvent {
@@ -72,7 +73,7 @@ export type SubagentChildEvent =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
   | { type: "toolCall"; name: string; invocationId?: string; args?: Record<string, unknown> }
-  | { type: "toolResult"; name: string; invocationId?: string; isError: boolean; result?: string }
+  | { type: "toolResult"; name: string; invocationId?: string; isError: boolean; result?: string; previewRef?: ContentRef }
   | { type: "error"; error: string };
 
 export type SubagentChildEventListener = (event: SubagentChildEvent) => void;

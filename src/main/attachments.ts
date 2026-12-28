@@ -122,15 +122,17 @@ export async function validateAttachmentsForSend(
  * 面向模型的说明文本一律英文（规则 16）。
  */
 export function createAttachmentResolver(getVision: () => VisionCapability): AttachmentResolver {
-  const store = attachmentStore();
   return async (part) => {
+    // 解析器在启动时创建，数据根要等首次解析时才已初始化。
+    const store = attachmentStore();
     const vision = getVision() === true;
     const pieces: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [];
     for (const representation of part.representations) {
-      const bytes = await store.get(representation.content.key);
       if (representation.kind === "text") {
+        const bytes = await store.get(representation.content.key);
         pieces.push({ type: "text", text: Buffer.from(bytes).toString("utf8") });
       } else if (vision) {
+        const bytes = await store.get(representation.content.key);
         pieces.push({
           type: "image",
           image: Buffer.from(bytes).toString("base64"),
