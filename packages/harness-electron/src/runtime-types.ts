@@ -226,7 +226,7 @@ export interface RuntimeOptions {
   pluginsForSession(context: PluginFactoryContext): Promise<SessionPlugin[]> | SessionPlugin[];
   /**
    * Route-scoped workspace root (a task's worktree, a session-bound project
-   * root...): consulted BEFORE plugin composition and AgentSession.create,
+   * root...): consulted before every reuse or build,
    * so a task route's tools, permission scopes and change captures all act
    * on the task's effective workspace instead of settings.workspaceRoot.
    * An absent hook, undefined or an empty result falls back to the settings

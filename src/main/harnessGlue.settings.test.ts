@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SETTINGS } from "@innocenceharness/harness-electron";
+import { DEFAULT_SETTINGS, type RuntimeOptions } from "@innocenceharness/harness-electron";
 import { IPC } from "../shared/ipc";
 import { autoDownloadEnabled, getHarnessSettings, initHarness } from "./harnessGlue";
 import { registerIpcHandlers } from "./ipc";
@@ -18,6 +18,8 @@ const host = vi.hoisted(() => ({
   tray: vi.fn(),
   awake: vi.fn(),
   inventory: vi.fn(),
+  compose: vi.fn(),
+  runtime: undefined as RuntimeOptions | undefined,
   append: vi.fn(),
   truncate: vi.fn(),
 }));
@@ -44,7 +46,21 @@ vi.mock("./tray", () => ({ applyCloseToTray: host.tray }));
 vi.mock("./powerBlocker", () => ({ applyKeepAwake: host.awake }));
 vi.mock("./browserSession", () => ({ applyBrowserEnabled: host.browser }));
 vi.mock("./logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: host.error } }));
-vi.mock("./pluginBoot", () => ({ createSessionComposition: () => ({ pluginInventory: host.inventory }) }));
+vi.mock("./pluginBoot", () => ({ createSessionComposition: () => ({
+  pluginInventory: host.inventory, composePlugins: host.compose,
+}) }));
+vi.mock("@innocenceharness/harness-electron", async (original) => {
+  const source = await original<typeof import("@innocenceharness/harness-electron")>();
+  return {
+    ...source,
+    HarnessRuntime: class extends source.HarnessRuntime {
+      constructor(options: RuntimeOptions) {
+        super(options);
+        host.runtime = options;
+      }
+    },
+  };
+});
 vi.mock("./sessions", () => ({
   runtimeTranscriptFileFor: vi.fn(), sessionSubagentHistoryFile: vi.fn(), listMessages: vi.fn(() => []),
   getSession: vi.fn(), listSessions: vi.fn(() => []), getContextUsage: vi.fn(), updateContextUsage: vi.fn(),
@@ -77,6 +93,22 @@ beforeEach(() => {
 });
 
 describe("宿主设置恢复", () => {
+  it("构建中的会话始终按同一份设置组装插件，后续修改仅供下次构建", async () => {
+    host.read.mockResolvedValue(JSON.stringify(saved));
+    await initHarness();
+    const runtime = host.runtime!;
+    const snapshot = runtime.settings();
+    await invoke(IPC.settingsSet, { pluginToggleChanges: { notes: true }, permissionMode: "full" });
+    expect(runtime.settings().pluginToggles?.notes).toBe(true);
+    host.compose.mockRejectedValueOnce(new Error("fixture stop"));
+    await expect(runtime.pluginsForSession({
+      settings: snapshot, workspaceRoot: "saved", sessionId: "chat", messageId: "m", routeId: "main",
+      scope: { invocationId: "instance", toolName: "session" }, toolIndex: { get: () => undefined },
+    })).rejects.toThrow("fixture stop");
+    expect(host.compose.mock.calls[0]?.[1]).toEqual({ notes: false });
+    expect(host.compose.mock.calls[0]?.[2] === snapshot).toBe(true);
+  });
+
   it("首次运行缺少文件时使用默认设置，之后可正常创建文件", async () => {
     host.read.mockRejectedValue(missing());
     await initHarness();
@@ -150,6 +182,7 @@ describe("宿主设置恢复", () => {
       host.read.mockResolvedValue(raw);
       await initHarness();
       expect(getHarnessSettings()).toEqual(DEFAULT_SETTINGS);
+      expect(() => host.runtime!.settings()).toThrow(unavailable);
       await expect(read()).rejects.toThrow(unavailable);
       await expect(patch()).rejects.toThrow(unavailable);
       await expect(key()).rejects.toThrow(unavailable);

@@ -145,6 +145,7 @@ import { toSettingsMirror } from "./settingsMirror";
 import { createSettingsMutationGate } from "./settingsMutationGate";
 import { assertProfileIds, createSettingsRecovery } from "./settingsRecovery";
 import { writeSettingsAtomic } from "./writeSettingsAtomic";
+import { sessionCatalogKey } from "./sessionCatalogRevision";
 import { applySettingsPatch } from "./settingsPatchMutation";
 import type { HarnessSettingsPatch } from "../shared/settingsPatch";
 import { currentTestOverrides } from "./testOverrides";
@@ -536,8 +537,6 @@ function ensureBoot(): Promise<PluginBoot> {
   return sessionComposition.ensureBoot();
 }
 
-let subagentCatalogRevision = 0;
-export function refreshSubagentCatalog(): void { subagentCatalogRevision += 1; }
 export async function getSubagentCatalog(): Promise<import("@innocenceharness/plugin-subagent").PresetCatalog> {
   const plugin = await (await ensureBoot()).importPlugin("subagent") as { catalog?: import("@innocenceharness/plugin-subagent").PresetCatalog };
   if (!plugin?.catalog) throw new Error("Subagent settings are unavailable.");
@@ -626,8 +625,8 @@ const desktopNotifier = createDesktopNotifier({
 });
 
 const runtime = new HarnessRuntime({
-  configurationKey: () => String(subagentCatalogRevision),
-  settings: () => settings,
+  configurationKey: sessionCatalogKey,
+  settings: committedSettings,
   // 附件解析器（模型步前把 ContentRef 解析为 SDK 内容）：文本表示恒送、
   // 图像表示仅视觉模型（口径与发送门控同源——设置快照现读）。
   resolveAttachment: createAttachmentResolver(activeModelVision),
@@ -711,8 +710,8 @@ const runtime = new HarnessRuntime({
     // 路由与分叉路由皆命中；baseline 主路由两根相等不命中）。
     ...(await sessionComposition.composePlugins(
       context.workspaceRoot,
-      committedSettings().pluginToggles,
-      settings,
+      context.settings.pluginToggles,
+      context.settings,
       // 会话身份（批次 4E）：team 工厂的队友端口绑定到当次构建的路由会话。
       {
         sessionId: context.sessionId,

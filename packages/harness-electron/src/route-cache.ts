@@ -1,5 +1,5 @@
 // Route-aware AgentSession cache: owns the keyed session table
-// (`${sessionId}:${routeId}`), in-flight build deduplication and the
+// (routeCacheKey), in-flight build deduplication and the
 // dispose/build race state machine (tombstones, bounded waits). The runtime
 // delegates cache mechanics here and keeps session construction and the
 // streaming/persistence responsibilities (see runtime.ts).
@@ -13,14 +13,14 @@ import type { AgentSession } from "./session";
  */
 export const IN_FLIGHT_BUILD_DISPOSE_TIMEOUT_MS = 10_000;
 
-/** Cache key of one chat session's route: fixed `${sessionId}:${routeId}`. */
+/** 会话编号和原始路由编号之间的第一个冒号固定为分隔符。 */
 export function routeCacheKey(sessionId: string, routeId: string): string {
-  return `${sessionId}:${routeId}`;
+  return routeKeyPrefix(sessionId) + routeId;
 }
 
-/** Chat session id prefix (incl. the ":") of every route key it owns. */
+/** 先转义字面百分号，防止已经包含转义文本的会话编号与其他会话相撞。 */
 export function routeKeyPrefix(sessionId: string): string {
-  return `${sessionId}:`;
+  return sessionId.replaceAll("%", "%25").replaceAll(":", "%3A") + ":";
 }
 
 /**
@@ -32,9 +32,9 @@ export const sessionDisposedError = (key: string): Error =>
   new Error(`会话已释放（${key}），本轮已取消，请重建会话`);
 
 export interface CachedRouteSession {
-  /** Cache key (`${sessionId}:${routeId}`). */
+  /** Cache key from routeCacheKey. */
   key: string;
-  /** Settings hash the session was built under (rebuild signal). */
+  /** 执行设置及工作区身份的快照，供后续发送判断能否复用。 */
   settingsKey: string;
   session: AgentSession;
 }
@@ -105,27 +105,36 @@ export class RouteSessionCache {
 
   /** Aborts every running route of one chat session (user-level stop). */
   abortSession(sessionId: string): void {
+    const prefix = routeKeyPrefix(sessionId);
     for (const key of this.running.keys()) {
-      if (key.startsWith(routeKeyPrefix(sessionId))) this.abort(key);
+      if (key.startsWith(prefix)) this.abort(key);
     }
   }
 
   /**
    * Resolves the agent session for one cache key. Concurrent sends share a
-   * single in-flight build: a dropped losing build would leak its plugins
-   * (e.g. an MCP child-process tree nobody disposes). EXCEPTION: while
+   * single in-flight build. A successor after a cancelled wait may supply
+   * recheckIfCurrent to validate the landed session against its own context.
+   * EXCEPTION: while
    * dispose() owns the key (including the post-timeout window, where the
    * stuck build never settles), joining that build would park the new turn
    * forever on a session that is already doomed — fail fast instead.
    */
-  agentFor(key: string): Promise<AgentSession> {
+  agentFor(key: string, recheckIfCurrent?: () => boolean): Promise<AgentSession> {
     if (this.disposing.has(key)) {
       throw sessionDisposedError(key);
     }
     const inFlight = this.building.get(key);
-    if (inFlight) return inFlight;
+    if (inFlight && !recheckIfCurrent) return inFlight;
 
-    const settled = this.cb.build(key).finally(() => {
+    // 取消只结束本次发送的等待。后继发送须在旧构建落定后，以自己的工作区和配置
+    // 核验缓存，旧构建的失败也不能代替本次结果。整条等待链仍由同一个释放标记保护。
+    const recheck = () => {
+      if (this.disposing.has(key) || !recheckIfCurrent?.()) throw sessionDisposedError(key);
+      return this.cb.build(key);
+    };
+    const build = inFlight ? inFlight.then(recheck, recheck) : this.cb.build(key);
+    const settled = build.finally(() => {
       // Cleared on settle so failures never pin a rejected promise: a later
       // send retries the build instead of replaying the old outcome.
       if (this.building.get(key) === settled) {

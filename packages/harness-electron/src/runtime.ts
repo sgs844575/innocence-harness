@@ -1,6 +1,6 @@
 // Harness runtime: owns one AgentSession per chat-session ROUTE
-// (`${sessionId}:${routeId}` — see route-cache.ts for the cache mechanics),
-// rebuilds a route's session when settings change, and translates harness
+// (see route-cache.ts for the cache mechanics),
+// rebuilds a route's session when execution settings change, and translates harness
 // events into the host's streaming UI hooks. Types live in runtime-types.ts,
 // transcript persistence in turn-persistence.ts.
 import { addAbortListener } from "node:events";
@@ -32,7 +32,7 @@ let seq = 0;
 const nextId = (prefix: string) => `${prefix}_${Date.now().toString(36)}_${(seq++).toString(36)}`;
 
 /**
- * Owns one AgentSession per chat-session route, rebuilt when settings
+ * Owns one AgentSession per chat-session route, rebuilt when execution settings
  * change, and translates harness events into the host's streaming UI hooks.
  */
 export class HarnessRuntime {
@@ -116,6 +116,7 @@ export class HarnessRuntime {
         request.taskId,
         request.messageId,
         request.origin,
+        request.signal,
       );
       const agent = await (cancelled ? Promise.race([building, cancelled]) : building);
       if (!agent || signal?.aborted) return;
@@ -384,15 +385,14 @@ export class HarnessRuntime {
     taskId: string,
     messageId: string,
     origin?: PermissionOrigin,
+    signal?: AbortSignal,
   ): Promise<AgentSession> {
     const key = routeCacheKey(sessionId, routeId);
     const context: RouteBuildContext = { sessionId, routeId, taskId, messageId, origin };
-    // The initiating send's context wins: the cache calls build(key)
-    // synchronously when no build is in flight, so the context is always
-    // set before the (single, deduplicated) build reads it.
+    // 本次发送接管路由上下文。若旧构建仍在运行，只有当前请求能在它结束后重新核验。
     this.buildContexts.set(key, context);
     try {
-      return await this.cache.agentFor(key);
+      return await this.cache.agentFor(key, () => !signal?.aborted && this.buildContexts.get(key) === context);
     } catch (err) {
       // A failed build must not pin its context: the next send overwrites
       // it anyway, but deleting keeps failed keys from accumulating.

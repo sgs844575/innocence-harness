@@ -9,6 +9,7 @@ import { getPluginInventory, setHarnessSettings, disposeLspRuntime } from "./har
 import { createPluginSettingsService } from "./pluginCatalogService";
 import { currentTestOverrides } from "./testOverrides";
 import { defaultPluginMarkets } from "./defaultPluginMarkets";
+import { refreshSessionCatalog } from "./sessionCatalogRevision";
 
 let catalog: CatalogService | undefined;
 export function registerPluginCatalogIpc(): void {
@@ -16,7 +17,11 @@ export function registerPluginCatalogIpc(): void {
   const api = createPluginSettingsService({
     catalog, inventory: getPluginInventory,
     setEnabled: (id, enabled) => setHarnessSettings({ pluginToggleChanges: { [id]: enabled } }),
-    changed: async () => { await disposeLspRuntime(); for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.pluginsChanged); },
+    changed: async () => {
+      refreshSessionCatalog();
+      await disposeLspRuntime();
+      for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.pluginsChanged);
+    },
   });
   for (const [method, channel] of Object.entries(PluginCatalogChannels)) {
     ipcMain.handle(channel, (_event, ...args: unknown[]) => Reflect.apply(api[method as keyof typeof api], api, args));

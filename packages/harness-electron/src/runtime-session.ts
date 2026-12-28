@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { PermissionDecider, PermissionOrigin } from "@innocenceharness/harness-permissions";
 import { createProviderPlugin } from "@innocenceharness/harness-providers";
 import { createExecutionScope } from "@innocenceharness/harness-tools";
@@ -9,6 +10,7 @@ import { decodeTranscript } from "./transcript";
 import { routeTranscriptFile } from "./turn-persistence";
 import { BUILTIN_FALLBACK_PROMPT } from "./agents";
 import { RouteSessionCache, sessionDisposedError } from "./route-cache";
+import type { HarnessSettings } from "./settings";
 import {
   createSessionToolIndex,
   DEFAULT_ROUTE_ID,
@@ -41,6 +43,24 @@ export interface RuntimeSessionBuildHost {
   pendingInputsFor?(key: string): PendingInputMailbox;
 }
 
+/** 仅剔除确认只影响显示的顶层项。新增设置和嵌套的同名键仍参与会话重建。 */
+const displayOnly = [
+  "themeMode", "uiFontSize", "codeFontSize", "codeThemeLight", "codeThemeDark",
+  "codeLineNumbers", "codeWordWrap", "terminalFontFamily", "showThinking", "showTodos",
+  "groupExploreTools", "groupTerminalCommands", "groupFileChanges", "aggregateResponse",
+] as const satisfies readonly (keyof HarnessSettings)[];
+
+function executionSettings(settings: HarnessSettings) {
+  const snapshot = { ...settings, externalEditorCommand: settings.externalEditorCommand ?? "" };
+  for (const key of displayOnly) delete snapshot[key];
+  return snapshot;
+}
+
+/** 保留不可变快照，兼容首次归一化后字段顺序不同及缺省字段显式变为 undefined 的情况。 */
+function sameSettings(previous: string, current: string): boolean {
+  return previous === current || isDeepStrictEqual(JSON.parse(previous), JSON.parse(current));
+}
+
 /** 先恢复本路由的历史，再分配作用域、激活插件。首次使用的路由可以没有转录。 */
 async function readHistory(options: RuntimeOptions, sessionId: string, routeId: string) {
   const file = options.transcriptFileFor
@@ -68,29 +88,21 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
   const context = host.buildContexts.get(key);
   if (!context) throw sessionDisposedError(key);
   const { sessionId, routeId, taskId, messageId } = context;
-  const settings = host.options.settings();
-  const settingsKey = JSON.stringify([settings, host.options.configurationKey?.()]);
   const cached = host.cache.peek(key);
-  if (cached && cached.settingsKey === settingsKey) return cached.session;
   const history = cached ? cached.session.history : await readHistory(host.options, sessionId, routeId);
 
-  const settingsRoot = settings.workspaceRoot || process.cwd();
-  const routeRoot = await host.options.workspaceRootFor?.({
-    sessionId,
-    routeId,
-    taskId: taskId || undefined,
-    messageId,
-  });
-  const workspaceRoot = routeRoot || settingsRoot;
-  // S2a 工作树会话判定：驱动子代理工厂为派生会话注册隔离纪律片段
-  //（父会话自身的片段由组合根按宿主同一判定注册）。
-  const isolatedWorktree =
-    (await host.options.isolatedWorktreeFor?.({
-      sessionId,
-      routeId,
-      taskId: taskId || undefined,
-      messageId,
-    })) ?? false;
+  // 路由可以重新绑定工作区。复用会话授权之前必须重新核对实际根目录和工作树隔离状态。
+  const route = { sessionId, routeId, taskId: taskId || undefined, messageId };
+  const routeRoot = await host.options.workspaceRootFor?.(route);
+  const isolatedWorktree = (await host.options.isolatedWorktreeFor?.(route)) ?? false;
+  if (cached && host.cache.isDisposing(key)) throw sessionDisposedError(key);
+  const settings = host.options.settings();
+  const workspaceRoot = routeRoot || settings.workspaceRoot || process.cwd();
+  const settingsKey = JSON.stringify([
+    executionSettings(settings), host.options.configurationKey?.(), workspaceRoot, isolatedWorktree, taskId,
+  ]);
+  if (cached && sameSettings(cached.settingsKey, settingsKey)) return cached.session;
+
   // Project traits for the session's effective workspace (route-resolved):
   // feeds the conditional prompt fragments; no hook = empty traits.
   const traits = (await host.options.projectTraitsFor?.(workspaceRoot)) ?? {};
@@ -124,8 +136,8 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
 
   const toolIndex = createSessionToolIndex();
   const scope = host.options.sessionScope ? await host.options.sessionScope() : undefined;
-  const spine = host.options.sessionSpine ? await host.options.sessionSpine() : undefined;
   try {
+    const spine = host.options.sessionSpine ? await host.options.sessionSpine() : undefined;
     const factoryContext: PluginFactoryContext = {
       sessionId,
       routeId,

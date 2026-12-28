@@ -3,7 +3,8 @@ import { SubagentSettingsChannels as channels } from "../shared/subagentIpc";
 import { createSubagentSettingsService } from "./subagentSettingsService";
 import { appDataRoot } from "./appDataRoot";
 import { listSessions } from "./sessions";
-import { getHarnessSettings, getSubagentCatalog, refreshSubagentCatalog } from "./harnessGlue";
+import { getHarnessSettings, getSubagentCatalog } from "./harnessGlue";
+import { refreshSessionCatalog } from "./sessionCatalogRevision";
 
 export function registerSubagentSettingsIpc(): void {
   const service = createSubagentSettingsService({
@@ -13,6 +14,6 @@ export function registerSubagentSettingsIpc(): void {
   });
   ipcMain.handle(channels.subagentWorkspaces, () => service.subagentWorkspaces());
   ipcMain.handle(channels.subagentCatalog, (_e, target) => service.subagentCatalog(target));
-  ipcMain.handle(channels.subagentSave, async (_e, target, preset, create) => { await service.subagentSave(target, preset, create); refreshSubagentCatalog(); });
-  ipcMain.handle(channels.subagentRemove, async (_e, target, id) => { await service.subagentRemove(target, id); refreshSubagentCatalog(); });
+  ipcMain.handle(channels.subagentSave, async (_e, target, preset, create) => { await service.subagentSave(target, preset, create); refreshSessionCatalog(); });
+  ipcMain.handle(channels.subagentRemove, async (_e, target, id) => { await service.subagentRemove(target, id); refreshSessionCatalog(); });
 }
