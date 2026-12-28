@@ -1,0 +1,60 @@
+import type { TurnCompletion, TurnMetadata, UsageMetadata } from "@innocenceharness/harness-providers";
+
+export interface StepUsage {
+  reported?: UsageMetadata;
+  metadata?: TurnMetadata;
+}
+
+const counters = ["inputTokens", "outputTokens", "totalTokens", "reasoningTokens", "cachedInputTokens"] as const;
+
+function tokenCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** 每次发起请求即登记。未到达完成事件的请求也占一步，不能被其他步骤的用量补齐。 */
+export class TurnUsage {
+  private readonly steps: StepUsage[] = [];
+
+  beginStep(): StepUsage {
+    const step: StepUsage = {};
+    this.steps.push(step);
+    return step;
+  }
+
+  summary(): Pick<TurnCompletion, "usage" | "usageIncomplete"> {
+    const usage: UsageMetadata = {};
+    let identity: TurnMetadata | undefined;
+    let incomplete = false;
+    let reportedNumber = false;
+    for (const step of this.steps) {
+      const { metadata } = step;
+      if (typeof metadata?.providerId !== "string" || !metadata.providerId.trim()
+        || typeof metadata.modelId !== "string" || !metadata.modelId.trim()) {
+        incomplete = true;
+      } else {
+        identity ??= metadata;
+        if (identity.providerId !== metadata.providerId || identity.modelId !== metadata.modelId) incomplete = true;
+      }
+
+      // 同一请求可先报告用量再发完成事件，二者不重复累加。只有完成记录能确认整步用量。
+      const counts = { ...step.reported, ...metadata?.usage };
+      const { inputTokens: input, cachedInputTokens: cached } = counts;
+      const invalidCache = cached !== undefined && (!tokenCount(cached) || (tokenCount(input) && cached > input));
+      if (!tokenCount(metadata?.usage?.inputTokens) || !tokenCount(metadata?.usage?.outputTokens) || invalidCache) {
+        incomplete = true;
+      }
+      for (const key of counters) {
+        const value = counts[key];
+        if (typeof value === "number") reportedNumber = true;
+        if (!tokenCount(value) || (key === "cachedInputTokens" && invalidCache)) continue;
+        const sum = (usage[key] ?? 0) + value;
+        if (Number.isSafeInteger(sum)) usage[key] = sum;
+        else if (key !== "totalTokens" && key !== "reasoningTokens") incomplete = true;
+      }
+    }
+    return {
+      ...(Object.keys(usage).length ? { usage } : {}),
+      ...(reportedNumber && incomplete ? { usageIncomplete: true } : {}),
+    };
+  }
+}

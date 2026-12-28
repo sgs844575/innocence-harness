@@ -31,9 +31,13 @@ function decodeCompletion(raw: unknown): TurnCompletion | undefined {
     return undefined;
   }
   const usageSource = value.usage;
+  // 有效旧记录缺少标记时保持原样。显式损坏的计数不能在过滤后被当作未报告的可选字段。
+  let incomplete = value.usageIncomplete === undefined ? undefined : value.usageIncomplete !== false;
   const usage = typeof usageSource === "object" && usageSource !== null && !Array.isArray(usageSource)
     ? Object.fromEntries(USAGE_FIELDS.flatMap((field) => {
       const count = (usageSource as Record<string, unknown>)[field];
+      if (count !== undefined && typeof count !== "number" &&
+        (field === "inputTokens" || field === "outputTokens" || field === "cachedInputTokens")) incomplete = true;
       return typeof count === "number" ? [[field, count]] : [];
     }))
     : undefined;
@@ -41,6 +45,7 @@ function decodeCompletion(raw: unknown): TurnCompletion | undefined {
     ...(typeof value.providerId === "string" ? { providerId: value.providerId } : {}),
     ...(typeof value.modelId === "string" ? { modelId: value.modelId } : {}),
     ...(usage && Object.keys(usage).length > 0 ? { usage } : {}),
+    ...(incomplete !== undefined ? { usageIncomplete: incomplete } : {}),
     finishReason: value.finishReason as TurnCompletion["finishReason"],
     aborted: value.aborted,
     ...(typeof value.responseId === "string" ? { responseId: value.responseId } : {}),

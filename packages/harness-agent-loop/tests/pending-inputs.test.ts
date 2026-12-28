@@ -3,7 +3,7 @@ import { createPendingInputMailbox, createRunLoop } from "../src";
 import { PermissionEngine } from "@innocenceharness/harness-permissions";
 import { Context } from "@innocenceharness/kernel";
 import { ToolsPlugin } from "@innocenceharness/harness-tools";
-import { textMessage, type Message } from "@innocenceharness/harness-session";
+import { ContextManager, messageText, textMessage, type Message } from "@innocenceharness/harness-session";
 import type { Delta, Provider } from "@innocenceharness/harness-providers";
 import type { Tool, ToolResult } from "@innocenceharness/harness-tools";
 import type { HarnessEvent } from "@innocenceharness/harness-session";
@@ -72,7 +72,7 @@ function fakeTool(name: string): Tool {
   } as Tool;
 }
 
-async function setup(turns: Turn[], observeEvent?: (event: HarnessEvent) => void) {
+async function setup(turns: Turn[], observeEvent?: (event: HarnessEvent) => void, compactor?: ContextManager) {
   const kernel = new Context();
   await kernel.plugin(ToolsPlugin);
   kernel.tools.register(fakeTool("Echo"));
@@ -88,11 +88,33 @@ async function setup(turns: Turn[], observeEvent?: (event: HarnessEvent) => void
     workspaceRoot: "/tmp/ws",
     onEvent: (event) => observeEvent?.(event),
     pendingInputs,
+    compactor,
   });
   return { requests, history, pendingInputs, run: (text: string) => loop(textMessage("user", text)) };
 }
 
 describe("runLoop steer mailbox", () => {
+  it("轮次开始监听器在压缩前即可读取本次注入的全部九条引导", async () => {
+    const steers = Array.from({ length: 9 }, (_, index) => "steer-" + index);
+    const snapshots: string[][] = [];
+    const { history, pendingInputs, run } = await setup(
+      [{ toolCalls: [{ toolName: "Echo" }] }, { text: "summary" }, { text: "done" }],
+      (event) => {
+        if (event.type === "toolResult") {
+          for (const text of steers) pendingInputs.push(textMessage("user", text));
+        }
+        if ((event.type === "turnStart" && event.turn === 2) || event.type === "compaction") {
+          snapshots.push(history.map(messageText).filter((text) => text.startsWith("steer-")));
+        }
+      },
+      new ContextManager({ maxContextTokens: 1, keepRecent: 6 }),
+    );
+    const result = await run("start");
+    expect(result.finalText).toBe("done");
+    expect(snapshots).toEqual([steers, steers.slice(-6)]);
+    expect(pendingInputs.size()).toBe(0);
+  });
+
   it("drains parked inputs at the next turn top, each as its own user turn", async () => {
     const { requests, history, pendingInputs, run } = await setup(
       [{ toolCalls: [{ toolName: "Echo" }] }, { text: "继续后的回答" }],

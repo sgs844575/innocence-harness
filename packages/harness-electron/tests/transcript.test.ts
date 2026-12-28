@@ -447,6 +447,38 @@ describe("turn-delta incremental rows", () => {
   };
   const at = "2026-09-23T00:00:00.000Z";
 
+  it("快照、分支和收尾增量保留用量完整性，旧记录不补标记", () => {
+    const partial = { ...completion, usageIncomplete: true };
+    const complete = { ...completion, usageIncomplete: false };
+    const raw = encodeTurnV2("legacy", at, pair("问", "答"), completion)
+      + encodeTurnV2("partial", at, pair("问", "答"), partial)
+      + v3({ turnId: "child", routeId: "child", completion: partial })
+      + v3({ turnId: "confirmed", routeId: "main", completion: complete })
+      + encodeTurnV2("delta", at, pair("问", "答"))
+      + encodeTurnDelta({ at, seq: 0, turnId: "delta", routeId: "main", appended: [], completion: partial })
+      + encodeTurnV2("empty", at, [], partial);
+    const decoded = decodeTranscript(raw, { includeUsageOnlyReplies: true });
+    const completions = decoded.history.filter((message) => message.role === "assistant").map((message) => message.completion);
+    expect(completions).toStrictEqual([completion, partial, complete, partial, partial]);
+    expect(decoded.routes.get("child")!.messages.at(-1)!.completion).toStrictEqual(partial);
+  });
+
+  it.each([null, "0", false, [], {}, NaN, Infinity])("损坏的缓存用量不能按未上报的零缓存计价 %#", (cachedInputTokens) => {
+    const record = JSON.parse(encodeTurnV2("invalid", at, pair("问", "答"), completion));
+    record.completion.usage.cachedInputTokens = cachedInputTokens;
+    record.completion.usageIncomplete = false;
+    const decoded = decodeTranscript(JSON.stringify(record));
+    expect(decoded.history.at(-1)?.completion).toEqual({ ...completion, usageIncomplete: true });
+  });
+
+  it.each([null, 0, "", "false", {}])("损坏的完整性标记按缺失处理，仍保留有效计数 %#", (flag) => {
+    const record = JSON.parse(encodeTurnV2("bad", at, pair("问", "答"), completion));
+    record.completion.usageIncomplete = flag;
+    expect(decodeTranscript(JSON.stringify(record)).history.at(-1)?.completion).toStrictEqual({
+      ...completion, usageIncomplete: true,
+    });
+  });
+
   it("按折叠后的主路由历史记录非空轮次起点，跳过子路由和被清空的轮次", () => {
     const reply = (text: string): Message => ({ role: "assistant", parts: [{ type: "text", text }] });
     const raw =

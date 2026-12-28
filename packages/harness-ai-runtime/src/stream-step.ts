@@ -140,7 +140,11 @@ export async function* streamOneHarnessStep(
       }
       const mapped = mapStreamEvent(event, request.model, latestUsage, responseId);
       if (!mapped) continue;
-      if (mapped.type === "usage") latestUsage = mapped.usage;
+      if (mapped.type === "usage") {
+        // 空步骤也已核验过，不能在 finish 时再拿补零的合计覆盖。
+        latestUsage = mapped.usage;
+        if (!hasUsage(latestUsage)) continue;
+      }
       yield mapped;
     }
     yield* gateEvents(textGate.finalize());
@@ -189,11 +193,20 @@ function mapStreamEvent(
         isError: true,
       };
     case "finish-step": {
-      const usage = toUsageMetadata(event.usage);
-      return hasUsage(usage) ? { type: "usage", usage } : undefined;
+      const protocol = modelProtocolOf(model.value);
+      const usage = toUsageMetadata(event.usage, protocol);
+      if (protocol === "anthropic") {
+        const reported = event.providerMetadata?.[protocol]?.usage;
+        // 此协议分两次报告输入与输出。初始帧的输出不是终值，缺末帧时不能拿补零结果计价。
+        if (reported === null) return { type: "usage", usage: {} };
+        if (reported && event.rawFinishReason === undefined && event.finishReason === "other") {
+          delete usage.outputTokens;
+        }
+      }
+      return { type: "usage", usage };
     }
     case "finish": {
-      const usage = latestUsage ?? toUsageMetadata(event.totalUsage);
+      const usage = latestUsage ?? toUsageMetadata(event.totalUsage, modelProtocolOf(model.value));
       return {
         type: "finish",
         metadata: {

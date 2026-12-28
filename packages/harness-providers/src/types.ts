@@ -49,6 +49,8 @@ export interface TurnCompletion {
   providerId?: string;
   modelId?: string;
   usage?: UsageMetadata;
+  /** 仅在已上报部分用量，但无法据此估算整轮费用时标记。旧记录无此字段。 */
+  usageIncomplete?: boolean;
   finishReason: FinishReason;
   aborted: boolean;
   /** Provider-issued response correlation id; treated as an opaque identifier. */

@@ -146,6 +146,7 @@ export function createRuntimeHooks(
       const mirrored: ChatCompletionMetadata = {
         ...(completion.providerId ? { providerId: completion.providerId } : {}),
         ...(completion.modelId ? { modelId: completion.modelId } : {}),
+        ...(completion.usageIncomplete !== undefined ? { usageIncomplete: completion.usageIncomplete } : {}),
         ...(completion.usage ? { usage: completion.usage } : {}),
         finishReason: completion.finishReason,
         aborted: completion.aborted,

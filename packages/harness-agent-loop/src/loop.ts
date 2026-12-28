@@ -28,6 +28,7 @@ import {
   type RawBreakdown,
 } from "@innocenceharness/harness-context-meter";
 import type { PendingInputMailbox } from "./pending-inputs";
+import { TurnUsage, type StepUsage } from "./turn-usage";
 
 export interface LoopOptions {
   provider: Provider;
@@ -75,7 +76,7 @@ export interface LoopResult {
   stepMetadata: TurnMetadata[];
   /** Finish reason emitted by the final native model step. */
   finishReason?: FinishReason;
-  /** Cumulative normalized usage across native model steps. */
+  /** 同一轮所有模型请求已知的用量，包含实际执行的上下文摘要。 */
   usage?: UsageMetadata;
   /** The terminal summary emitted to downstream layers. */
   completion: TurnCompletion;
@@ -91,6 +92,7 @@ interface ModelStep {
 }
 
 interface ModelStepRequest {
+  usage: StepUsage;
   provider: Provider;
   system: string;
   messages: Message[];
@@ -168,6 +170,8 @@ async function runModelStep(request: ModelStepRequest): Promise<ModelStep> {
             toolName: delta.toolName,
             args: delta.args,
           });
+        } else if (delta.type === "usage") {
+          request.usage.reported = delta;
         }
       }
     } catch (_error) {
@@ -211,6 +215,7 @@ async function runModelStep(request: ModelStepRequest): Promise<ModelStep> {
         break;
       case "finish":
         metadata = event.metadata;
+        request.usage.metadata = metadata;
         break;
       case "abort":
         completeTrace(metadata, true);
@@ -219,6 +224,8 @@ async function runModelStep(request: ModelStepRequest): Promise<ModelStep> {
         error = event.error.message;
         break;
       case "usage":
+        request.usage.reported = event.usage;
+        break;
       case "toolResult":
         // Tool definitions are schema-only. Result events have no execution
         // meaning at this boundary and cannot bypass the Harness executor.
@@ -250,12 +257,21 @@ function providerModelId(provider: Provider): string | undefined {
  * carrier is present, adapt one controlled model step to that contract rather
  * than falling through to a handwritten transport.
  */
-function providerForCompaction(provider: Provider, telemetry?: TraceAdapter): Provider {
-  if (!providerModel(provider)) return provider;
+function providerForCompaction(provider: Provider, usage: TurnUsage, telemetry?: TraceAdapter): Provider {
+  const legacy = !providerModel(provider);
   return {
     id: provider.id,
     async *chat(request) {
+      const observed = usage.beginStep();
+      if (legacy) {
+        for await (const delta of provider.chat(request)) {
+          if (delta.type === "usage") observed.reported = delta;
+          yield delta;
+        }
+        return;
+      }
       const step = await runModelStep({
+        usage: observed,
         provider,
         system: request.system,
         messages: request.messages,
@@ -278,26 +294,6 @@ function providerForCompaction(provider: Provider, telemetry?: TraceAdapter): Pr
       }
     },
   };
-}
-
-/** Adds normalized token counts without retaining any provider wire metadata. */
-function addUsage(total: UsageMetadata | undefined, next: UsageMetadata | undefined): UsageMetadata | undefined {
-  if (!next) return total;
-  const result: UsageMetadata = { ...total };
-  let hasUsage = false;
-  for (const key of [
-    "inputTokens",
-    "outputTokens",
-    "totalTokens",
-    "reasoningTokens",
-    "cachedInputTokens",
-  ] as const) {
-    const value = next[key];
-    if (value === undefined) continue;
-    result[key] = (result[key] ?? 0) + value;
-    hasUsage = true;
-  }
-  return hasUsage || total ? result : undefined;
 }
 
 /**
@@ -343,13 +339,13 @@ export async function runLoop(
   let aborted = false;
   let turns = 0;
   const stepMetadata: TurnMetadata[] = [];
-  let usage: UsageMetadata | undefined;
-  let finishReason: FinishReason | undefined;
+  const turnUsage = new TurnUsage();
+  let lastPrimary: StepUsage | undefined;
   let terminalError = false;
   /** Transcript block appended by the fatal-error path; diagnostic chrome,
    *  stripped from finalText (the model's own answer text). */
   let terminalBlock: string | undefined;
-  const compactionProvider = providerForCompaction(provider, telemetry);
+  const compactionProvider = providerForCompaction(provider, turnUsage, telemetry);
 
   // 计量构造（主循环与收尾步共用，仅工具清单实参不同）：技能索引段缺省并入
   // 系统提示词类（LoopOptions.systemSegments 未提供该段时）。
@@ -372,7 +368,6 @@ export async function runLoop(
     for (let turn = 1; ; turn++) {
       if (signal?.aborted) break;
       turns = turn;
-      onEvent({ type: "turnStart", turn });
 
       // Steer 注入：运行中泊入的用户消息在下一轮模型步之前入账（在飞工具
       // 已于上一轮末尾落定）——每条各自成一个 user 轮，不经消息处理器。
@@ -380,6 +375,8 @@ export async function runLoop(
       for (const input of steered) {
         history.push({ role: "user", parts: [...input.message.parts] });
       }
+      // 持久化监听器须在压缩替换历史前捕获所有已入账的引导消息。
+      onEvent({ type: "turnStart", turn });
 
       const specs = tools.specs();
       if (compactor) {
@@ -390,7 +387,9 @@ export async function runLoop(
       }
 
       const rawBreakdown = measure(specs);
+      lastPrimary = turnUsage.beginStep();
       const step = await runModelStep({
+        usage: lastPrimary,
         provider,
         system: systemPrompt,
         messages: history,
@@ -409,11 +408,7 @@ export async function runLoop(
           }),
         });
       }
-      if (step.metadata) {
-        stepMetadata.push(step.metadata);
-        usage = addUsage(usage, step.metadata.usage);
-        finishReason = step.metadata.finishReason;
-      }
+      if (step.metadata) stepMetadata.push(step.metadata);
       if (step.aborted) {
         aborted = true;
         break;
@@ -715,11 +710,15 @@ export async function runLoop(
     terminalBlock !== undefined && lastText.endsWith(terminalBlock)
       ? lastText.slice(0, lastText.length - terminalBlock.length)
       : lastText;
-  const finalStep = stepMetadata.at(-1);
+  // 末次请求若中断，可沿用已知的计量归属，但不能借用上一步的响应编号或结束原因。
+  const finalStep = lastPrimary?.metadata;
+  const attribution = finalStep ?? stepMetadata.at(-1);
+  const finishReason = finalStep?.finishReason;
+  const accounting = turnUsage.summary();
   const completion: TurnCompletion = {
-    ...(finalStep?.providerId ? { providerId: finalStep.providerId } : {}),
-    ...(finalStep?.modelId ? { modelId: finalStep.modelId } : {}),
-    ...(usage ? { usage } : {}),
+    ...(attribution?.providerId ? { providerId: attribution.providerId } : {}),
+    ...(attribution?.modelId ? { modelId: attribution.modelId } : {}),
+    ...accounting,
     finishReason: aborted ? "aborted" : terminalError ? "error" : finishReason ?? "stop",
     aborted,
     ...(finalStep?.responseId ? { responseId: finalStep.responseId } : {}),
@@ -731,7 +730,7 @@ export async function runLoop(
     aborted,
     stepMetadata,
     ...(finishReason ? { finishReason } : {}),
-    ...(usage ? { usage } : {}),
+    ...(accounting.usage ? { usage: accounting.usage } : {}),
     completion,
   };
 }

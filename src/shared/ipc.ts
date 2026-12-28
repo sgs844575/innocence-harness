@@ -255,6 +255,8 @@ export type MessagePart = TextPart | ThinkingPart | ToolCallPart | ToolResultPar
 export interface ChatCompletionMetadata {
   providerId?: string;
   modelId?: string;
+  /** 至少一步用量不完整。保留已知计数，但不能作为整轮费用依据。 */
+  usageIncomplete?: boolean;
   finishReason: "stop" | "length" | "content-filter" | "tool-calls" | "error" | "aborted" | "other";
   usage?: {
     inputTokens?: number;

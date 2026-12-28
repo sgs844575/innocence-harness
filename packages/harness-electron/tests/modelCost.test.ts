@@ -60,6 +60,45 @@ function fixtureUsage(inputTokens = 500, cachedInputTokens = 250, outputTokens =
   return { inputTokens, cachedInputTokens, outputTokens };
 }
 
+describe("按模型请求的用量完整性计价", () => {
+  const prices = [profile("p", [model("m", { priceInput: 4, priceCachedInput: 1, priceOutput: 10 })])];
+  const identity = { providerId: "p", modelId: "m" };
+
+  it("整轮用量完整才进入总价，缺失分步仍保留已知用量", () => {
+    const usage = fixtureUsage(1000, 500, 200);
+    const cost = estimateSessionCost([
+      assistant("complete", { ...identity, usage }),
+      assistant("partial", { ...identity, usage: fixtureUsage(), usageIncomplete: true }),
+      assistant("zero", { ...identity, usage: { inputTokens: 0, outputTokens: 0 }, usageIncomplete: false }),
+      assistant("fork"),
+    ], prices);
+    expect(cost).toMatchObject({ amount: 0.0045, pricedTurns: 2, totalTurns: 3 });
+    expect(cost.turns[0]).toMatchObject({ status: "priced", amount: 0.0045 });
+    expect(cost.turns[1]).toEqual({
+      messageId: "partial", ...identity, ...fixtureUsage(), status: "unavailable", editable: true,
+    });
+    expect(cost.turns[2]).toMatchObject({ status: "priced", amount: 0 });
+  });
+
+  it("分步缺失时优先标记用量不可用，只有完整用量才提示缺价", () => {
+    const usage = { inputTokens: 500, outputTokens: 100 };
+    const cost = estimateSessionCost([
+      assistant("partial", { ...identity, usage, usageIncomplete: true }),
+      assistant("full", { ...identity, usage }),
+    ], [profile("p", [model("m")])]);
+    expect(cost.turns.map((turn) => turn.status)).toEqual(["unavailable", "unpriced"]);
+    expect(cost).not.toHaveProperty("amount");
+  });
+
+  it.each([null, 0, "", "false", {}])("无效的完整性标记不能被当作已完整 %#", (flag) => {
+    const completion = { ...identity, usage: fixtureUsage(), usageIncomplete: flag as unknown as boolean };
+    const cost = estimateSessionCost([assistant("malformed", completion)], prices);
+    expect(cost.turns[0]).toMatchObject({ status: "unavailable", ...fixtureUsage() });
+    expect(cost.pricedTurns).toBe(0);
+    expect(cost).not.toHaveProperty("amount");
+  });
+});
+
 describe("public model prices", () => {
   it("exposes all three per-million price fields on the package ModelInfo contract", () => {
     const priced: ModelInfo = {

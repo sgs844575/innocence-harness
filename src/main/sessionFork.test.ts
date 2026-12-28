@@ -442,6 +442,32 @@ describe("session fork billing", () => {
     expect(estimateSessionCost(restored, profileWithRates)).toMatchObject({ pricedTurns: 2, amount: 0.00048 });
   });
 
+  it("重发和重启后保留部分用量，仅完整回复进入费用，分叉不重复计价", async () => {
+    const { id } = createSession();
+    const complete = {
+      providerId: "p", modelId: "m", finishReason: "stop" as const, aborted: false,
+      usage: { inputTokens: 1000, cachedInputTokens: 500, outputTokens: 200 },
+    };
+    const partial = {
+      ...complete, usageIncomplete: true, usage: { inputTokens: 500, cachedInputTokens: 250, outputTokens: 100 },
+    };
+    appendMessage(id, user("first", "首问"));
+    appendMessage(id, { ...assistant("a1", "完整"), completion: complete });
+    appendMessage(id, { ...assistant("a2", "部分"), completion: partial });
+    appendMessage(id, user("edit", "再次提问"));
+    truncateMessagesFrom(id, "edit");
+    initSessionStore(dir);
+    const messages = listMessages(id);
+    expect(messages.at(-1)?.completion).toEqual(partial);
+    expect(summarizeSessionUsage(messages)).toMatchObject({ inputTokens: 1500, cachedInputTokens: 750, outputTokens: 300 });
+    const estimate = estimateSessionCost(messages, profileWithRates);
+    expect(estimate).toMatchObject({ totalTurns: 2, pricedTurns: 1, amount: 0.0045 });
+    expect(estimate.turns.map((turn) => turn.status)).toEqual(["priced", "unavailable"]);
+    const fork = (await forkSession(id))!;
+    initSessionStore(dir);
+    expect(estimateSessionCost(listMessages(fork.id), profileWithRates)).toEqual({ turns: [], pricedTurns: 0, totalTurns: 0 });
+  });
+
   it("连续回复在重发后分别计费，分叉及再次重发仍保留各条回复且不重复计费", async () => {
     const { id } = createSession();
     const completion: ChatMessage["completion"] = {

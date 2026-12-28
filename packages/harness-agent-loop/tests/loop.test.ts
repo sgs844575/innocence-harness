@@ -399,6 +399,43 @@ describe("runLoop", () => {
 
     expect(result.finalText).toBe("final");
     expect(model.doStreamCalls).toHaveLength(2);
+    expect(result.stepMetadata).toHaveLength(1);
+    expect(result.turns).toBe(1);
+    expect(result.completion.usage).toMatchObject({ inputTokens: 2, outputTokens: 2, totalTokens: 4 });
+    expect(result.completion).not.toHaveProperty("usageIncomplete");
+  });
+
+  it.each([
+    { label: "完整", first: [500, 100, 250], last: [500, 100, 250], sums: [1000, 200, 500], incomplete: false },
+    { label: "显式零", first: [0, 0], last: [0, 0], sums: [0, 0], incomplete: false },
+    { label: "缺工具步", first: [], last: [500, 100], sums: [500, 100], incomplete: true },
+    { label: "缺结论步", first: [500, 100], last: [], sums: [500, 100], incomplete: true },
+    { label: "两步各报一半", first: [500], last: [undefined, 100], sums: [500, 100], incomplete: true },
+    { label: "全部缺失", first: [], last: [], sums: [], incomplete: false },
+  ])("按实际模型步核对输入和输出，$label", async ({ first, last, sums, incomplete }) => {
+    const finish = (reason: "stop" | "tool-calls", [input, output, cached]: (number | undefined)[]): MockStreamPart => ({
+      type: "finish",
+      usage: {
+        inputTokens: { total: input, noCache: undefined, cacheRead: cached, cacheWrite: undefined },
+        outputTokens: { total: output, text: undefined, reasoning: undefined },
+      },
+      finishReason: { unified: reason, raw: reason },
+    });
+    const { provider } = sdkProviderForTurns([
+      [{ type: "stream-start", warnings: [] }, sdkToolCall("one", "Probe", {}), finish("tool-calls", first)],
+      [...sdkText("done"), finish("stop", last)],
+    ]);
+    const { events, run } = await setup([fakeTool("Probe", async () => ({ content: "ok" }))], provider);
+    const result = await run("test");
+    expect(result.stepMetadata).toHaveLength(2);
+    expect(result.usage?.inputTokens).toBe(sums[0]);
+    expect(result.usage?.outputTokens).toBe(sums[1]);
+    expect(result.usage?.cachedInputTokens).toBe(sums[2]);
+    if (!sums.length) expect(result.completion).not.toHaveProperty("usage");
+    if (incomplete) expect(result.completion.usageIncomplete).toBe(true);
+    else expect(result.completion).not.toHaveProperty("usageIncomplete");
+    expect(result.completion.usage).toEqual(result.usage);
+    expect(events.at(-1)).toEqual({ type: "done", turns: 2, completion: result.completion });
   });
 
   it("keeps SDK model errors intact in Harness events", async () => {

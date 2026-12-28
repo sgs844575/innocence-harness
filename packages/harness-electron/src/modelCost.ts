@@ -13,6 +13,8 @@ export interface ModelCostCompletion {
   readonly providerId?: string;
   readonly modelId?: string;
   readonly finishReason?: string;
+  /** 分步用量不完整时仍显示已知计数，但整轮不计价。 */
+  readonly usageIncomplete?: boolean;
   readonly usage?: {
     readonly inputTokens?: number;
     readonly cachedInputTokens?: number;
@@ -124,7 +126,8 @@ function estimateTurn(message: ModelCostMessage, profiles: readonly ProviderProf
     status: "unavailable",
   };
   const model = providerId && modelId ? uniqueModel(profiles, providerId, modelId) : undefined;
-  if ("invalid" in usage || usage.inputTokens === undefined || usage.outputTokens === undefined
+  const incomplete = completion?.usageIncomplete !== undefined && completion.usageIncomplete !== false;
+  if (incomplete || "invalid" in usage || usage.inputTokens === undefined || usage.outputTokens === undefined
     || (usage.cachedInputTokens !== undefined && usage.cachedInputTokens > usage.inputTokens)) {
     return { ...turn, status: "unavailable", ...(model ? { editable: true } : {}) };
   }

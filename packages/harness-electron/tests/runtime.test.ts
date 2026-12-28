@@ -14,6 +14,7 @@ import {
   HarnessRuntime,
   IN_FLIGHT_BUILD_DISPOSE_TIMEOUT_MS,
   decodeTranscript,
+  encodeTurnV2,
   staticSpineSuite,
   type AskResponse,
   type HarnessSettings,
@@ -57,11 +58,11 @@ type MockStreamPart = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>["stre
   : never;
 
 /** finish 流事件 + 真实 usage（驱动 loop 发 contextUsage；cacheRead → cachedInputTokens）。 */
-const usageFinish = (inputTotal: number, cacheRead: number, reason: "stop" | "tool-calls"): MockStreamPart => ({
+const usageFinish = (inputTotal: number, cacheRead: number, reason: "stop" | "tool-calls", output = 1): MockStreamPart => ({
   type: "finish",
   usage: {
     inputTokens: { total: inputTotal, noCache: inputTotal - cacheRead, cacheRead, cacheWrite: 0 },
-    outputTokens: { total: 1, text: 1, reasoning: 0 },
+    outputTokens: { total: output, text: output, reasoning: 0 },
   },
   finishReason: { unified: reason, raw: reason },
 });
@@ -1679,6 +1680,105 @@ describe("HarnessRuntime route scopes", () => {
 });
 
 describe("HarnessRuntime context usage metering", () => {
+  const emptyUsage: MockStreamPart = {
+    type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: {
+      inputTokens: { total: undefined, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
+      outputTokens: { total: undefined, text: undefined, reasoning: undefined },
+    },
+  };
+
+  it.each([true, false])("主路由压缩后重启仍保留原文和本轮完成记录（摘要有用量 %s）", async (metered) => {
+    const sessionId = `sess-compaction-${metered}`;
+    const file = path.join(persistDir, `${sessionId}.jsonl`);
+    const seed = Array.from({ length: 6 }, (_, index) => encodeTurnV2(`seed-${index}`, "initial", [
+      { role: "user", parts: [{ type: "text", text: `Prompt ${index}` }] },
+      { role: "assistant", parts: [{ type: "text", text: "Long reply. ".repeat(100) }] },
+    ])).join("");
+    await fs.writeFile(file, seed, "utf8");
+    const recorded = emptyRecorded();
+    const step = (delta: string, finish: MockStreamPart): MockStreamPart[] => [
+      { type: "stream-start", warnings: [] }, { type: "text-start", id: "text" },
+      { type: "text-delta", id: "text", delta }, finish,
+    ];
+    const full = usageFinish(500, 250, "stop", 100);
+    const built = recordingAgentFactory();
+    const runtime = new HarnessRuntime({
+      ...runtimeOptions([], { workspaceRoot: workspace, ...meterSettings }, recorded),
+      agentFactory: built.factory,
+      providerFactory: meterProviderFactory([step("Compact summary.", metered ? full : emptyUsage), step("Reply.", full)]),
+    });
+    try {
+      await chatTurn(runtime, sessionId, "Next prompt.", "shortened");
+      expect(recorded.errors).toEqual([]);
+      const memory = built.sessions.get(`${sessionId}:main`)!.history;
+      expect(memory.length).toBeLessThan(12);
+      expect(memory[0]?.parts[0]).toMatchObject({ text: expect.stringContaining("Compact summary.") });
+    } finally {
+      await runtime.disposeAll();
+    }
+
+    const restarted = emptyRecorded();
+    const next = recordingAgentFactory();
+    const after = new HarnessRuntime({
+      ...runtimeOptions([{ text: "After restart." }], { workspaceRoot: workspace }, restarted),
+      agentFactory: next.factory,
+    });
+    try {
+      await chatTurn(after, sessionId, "Follow up.", "reopened");
+      expect(restarted.errors).toEqual([]);
+      const memory = next.sessions.get(`${sessionId}:main`)!.history;
+      expect(memory).toHaveLength(16);
+      expect(memory.slice(12).map((message) => message.parts[0])).toMatchObject([
+        { text: "Next prompt." }, { text: "Reply." }, { text: "Follow up." }, { text: "After restart." },
+      ]);
+    } finally {
+      await after.disposeAll();
+    }
+    const raw = await fs.readFile(file, "utf8");
+    expect(raw).not.toContain("Compact summary.");
+    const history = decodeTranscript(raw).history;
+    expect(history.slice(0, 12)).toEqual(decodeTranscript(seed).history);
+    expect(history[13]?.completion).toEqual(recorded.completions[0]);
+    expect(history[13]?.completion?.usageIncomplete).toBe(metered ? undefined : true);
+    expect(history[13]?.completion?.usage).toMatchObject(metered
+      ? { inputTokens: 1000, cachedInputTokens: 500, outputTokens: 200 }
+      : { inputTokens: 500, cachedInputTokens: 250, outputTokens: 100 });
+  });
+
+  it.each([false, true])("有一步未返回用量时，完成回调、转录和回放都保留已知计数与缺失标记（含空用量事件 %s）", async (withFinish) => {
+    const sessionId = `sess-partial-${withFinish}`;
+    const recorded = emptyRecorded();
+    const runtime = new HarnessRuntime({
+      ...runtimeOptions([], { workspaceRoot: workspace, ...meterSettings }, recorded),
+      providerFactory: meterProviderFactory([
+        [
+          { type: "stream-start", warnings: [] },
+          { type: "tool-call", toolCallId: "read", toolName: "Read", input: JSON.stringify({ path: "hello.txt" }) },
+          usageFinish(500, 250, "tool-calls"),
+        ],
+        [
+          { type: "stream-start", warnings: [] },
+          { type: "text-start", id: "answer" },
+          { type: "text-delta", id: "answer", delta: "Done." },
+          ...(withFinish ? [emptyUsage] : []),
+        ],
+      ]),
+    });
+    try {
+      await chatTurn(runtime, sessionId, "Read the file.", "msg-partial");
+      expect(recorded.errors).toEqual([]);
+      expect(recorded.completions).toMatchObject([{
+        usage: { inputTokens: 500, cachedInputTokens: 250, outputTokens: 1 }, usageIncomplete: true,
+      }]);
+      const file = path.join(persistDir, `${sessionId}.jsonl`);
+      expect((await lastRow(file)).completion).toEqual(recorded.completions[0]);
+      const { history } = decodeTranscript(await fs.readFile(file, "utf8"));
+      expect(history.filter((message) => message.completion).map((message) => message.completion)).toEqual(recorded.completions);
+    } finally {
+      await runtime.disposeAll();
+    }
+  });
+
   it("主路由 contextUsage 事件：富化缓存累计与 contextWindow 后落钩子并落盘", async () => {
     const recorded: Recorded = emptyRecorded();
     const contextUsageBaseFor = vi.fn((): { inputTokens: number; cachedInputTokens: number } => ({ inputTokens: 10, cachedInputTokens: 10 }));

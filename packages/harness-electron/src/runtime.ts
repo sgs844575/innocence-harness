@@ -150,6 +150,8 @@ export class HarnessRuntime {
       signal?.throwIfAborted();
       if (this.cache.peek(key)?.session !== agent) throw sessionDisposedError(key);
       const unsubscribe = agent.on((event) => {
+        if (event.type === "turnStart") writes.capture();
+        if (event.type === "compaction") writes.compacted(event.removedMessages);
         if (event.type === "error" && event.fatal) fatalError = event.message;
         if (event.type === "done") doneCompletion = event.completion;
         if (event.type === "toolCall" || event.type === "toolResult") {

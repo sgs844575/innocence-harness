@@ -17,8 +17,13 @@ export function createTurnWrites(
     log: (level: "warn", msg: string, data?: unknown) => options.hooks.log(level, msg, data),
   };
   const turn = { sessionId: request.sessionId, turnId: request.messageId, routeId };
-  const historyStart = history.length;
-  let cursor = historyStart;
+  // 压缩会原地替换历史前缀。独立保存本轮新增消息的引用，落盘游标不随模型窗口移动。
+  const messages: Message[] = [];
+  let observed = history.length;
+  let cursor = 0;
+  function capture() {
+    while (observed < history.length) messages.push(history[observed++]!);
+  }
   let snapshotWritten = false;
   let seq = 0;
   let flushChain = Promise.resolve();
@@ -28,14 +33,14 @@ export function createTurnWrites(
 
   // 游标只前进到写入开始时的历史长度。首个边界或上次失败后用整轮快照补齐。
   async function flush(completion?: TurnCompletion) {
-    const committed = history.length;
+    capture();
+    const committed = messages.length;
     const row = completion ? { ...turn, completion } : turn;
     if (!snapshotWritten) {
-      const messages = history.slice(historyStart);
       if (!messages.length) return;
-      snapshotWritten = await persistTurn(persistence, { ...row, messages });
+      snapshotWritten = await persistTurn(persistence, { ...row, messages: messages.slice() });
     } else {
-      const appended = history.slice(cursor);
+      const appended = messages.slice(cursor);
       if (!appended.length && !completion) return;
       snapshotWritten = await persistTurnDelta(persistence, { ...row, seq: seq++, appended });
     }
@@ -44,6 +49,12 @@ export function createTurnWrites(
 
   return {
     done,
+    capture,
+    compacted(removedMessages: number) {
+      // 被移除的前缀由一条摘要替代。摘要只供模型使用，不能作为用户输入重复保存。
+      observed = Math.max(1, observed - removedMessages + 1);
+      capture();
+    },
     prompt() {
       return persistTurnSnapshot(persistence, {
         ...turn,

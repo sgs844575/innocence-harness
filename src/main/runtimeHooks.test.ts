@@ -275,6 +275,17 @@ describe("runtime completion bridge", () => {
     state.messages.get("assistant")!.parts = [];
   });
 
+  it("部分用量及不完整标记分别传递到消息和完成事件", () => {
+    const hooks = createRuntimeHooks(new Map());
+    const completion = {
+      providerId: "p", modelId: "m", finishReason: "stop" as const, aborted: false,
+      usageIncomplete: true, usage: { inputTokens: 500, cachedInputTokens: 250, outputTokens: 100 },
+    };
+    hooks.onCompleted("s", "assistant", completion);
+    expect(state.messages.get("assistant")?.completion).toEqual(completion);
+    expect(state.send).toHaveBeenLastCalledWith(IPC.chatDone, { sessionId: "s", messageId: "assistant", completion });
+  });
+
   it("persists and emits the terminal completion supplied by a fatal model turn", () => {
     const completion: ChatCompletionMetadata = {
       providerId: "provider-safe",

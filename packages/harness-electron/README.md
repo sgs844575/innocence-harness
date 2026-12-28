@@ -22,7 +22,7 @@
   `decodeTranscript` 返回的 `mainTurnStarts` 标记折叠后非空主路由轮次在 `history` 中的起点，旧快照只计入偏移。分叉回放可据此区分没有完成记录的连续回复。
   回放时可传 `{ includeUsageOnlyReplies: true }`，在 `history` 中保留只有用量、没有内容的助手轮。默认解码和路由历史不补空消息。
 - **模型预设**：本地打包的模型目录数据 + 厂家无关五级回退解析（`resolvePresetMeta` / `modelFromPreset`）。
-- **费用估算**：`estimateSessionCost(messages, profiles)` 纯函数，按已结束助手轮记录的 `providerId` + `modelId` 查当前配置单价；不猜测缺失、歧义或已移除的身份，不回落到当前会话模型。单价单位为每百万 token，显式 0 合法，缺价轮次不进入合计；`inputTokens` 已含缓存读。分叉复制或进行中的无完成记录消息不重复计价。
+- **费用估算**：`estimateSessionCost(messages, profiles)` 纯函数，按已结束助手轮记录的 `providerId` + `modelId` 查当前配置单价；不猜测缺失、歧义或已移除的身份，不回落到当前会话模型。单价单位为每百万 token，显式 0 合法，缺价轮次不进入合计；`inputTokens` 已含缓存读。完成记录的 `usageIncomplete` 为 `true` 或标记损坏时，保留各步已知计数并将整轮标为 `unavailable`，无此字段的旧记录沿用原有计价规则。分叉复制或进行中的无完成记录消息不重复计价。
 
 ## 公开 API（节选）
 
