@@ -16,7 +16,7 @@
 |---|---|
 | `PermissionEngine` | `resolve`、`resolveWithDenialNote`、`addRules`、`grantSession`、`setMode`、`approvePlan` |
 | `PermissionOrigin` | `{ kind: "main" \| "subagent" \| "teammate" \| "background"; childId?; routeId?; taskId? }` |
-| `PermissionRequest` | 工具名、规范资源、完整参数、可选 `origin`、子代理调用标识 `invocationId` 与瞬态 `precheck` |
+| `PermissionRequest` | 工具名、规范资源、完整参数、可选 `origin`、模型调用编号 `toolCallId`、执行编号 `invocationId` 与瞬态 `precheck` |
 | `PermissionPrecheck` | 详细预审结果：允许/拒绝带理由与可选缓存标记，或转人工的 `undecided` / `timeout` / `error` 原因 |
 | `PermissionClassifier` | 旧 `classify` 保持必需，可选 `classifyDetailed(input, signal?)`；引擎优先详细路径 |
 | `AskResponse` / `AskDecision` | 旧字符串应答与 `{ response, note? }` 对象应答；`note` 仅用于拒绝的本轮工具结果 |

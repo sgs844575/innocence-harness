@@ -26,6 +26,7 @@ import { logger } from "./logger";
 import { ruleTarget, type PendingPermissionRegistry } from "./permissionActions";
 import { appendSubagentHistoryEvent } from "./subagentHistoryStore";
 import { createSubagentPrechecks } from "./subagentPrecheck";
+import { createToolPermissionReceipts } from "./toolPermissionReceipts";
 export type { PendingPermission, PendingPermissionRegistry } from "./permissionActions";
 import type { DesktopNotifyKind } from "./desktopNotify";
 
@@ -63,17 +64,8 @@ export function createRuntimeHooks(
   questionAutoContinue?: () => boolean,
   permissionRoot?: (sessionId: string) => string | undefined,
 ): RuntimeHooks {
-  // 权限决议先于工具结果到达。按回合和调用分别关联，旧事件不推断来源。
-  type Receipt = { source?: PermissionSource; note?: string; precheck?: PermissionPrecheck };
-  const receipts = new Map<string, Map<string, Receipt>>();
+  const receipts = createToolPermissionReceipts();
   const children = createSubagentPrechecks();
-  const turnKey = (sessionId: string, messageId: string) => JSON.stringify([sessionId, messageId]);
-  function recordReceipt(sessionId: string, messageId: string, id: string, receipt: Receipt) {
-    const key = turnKey(sessionId, messageId);
-    const byCall = receipts.get(key) ?? new Map<string, Receipt>();
-    byCall.set(id, { ...byCall.get(id), ...receipt });
-    receipts.set(key, byCall);
-  }
   return {
     onSubagentLifecycle: (event) => {
       appendSubagentHistoryEvent(sessions.sessionSubagentHistoryFile(event.parentSessionId), event, Date.now());
@@ -88,8 +80,8 @@ export function createRuntimeHooks(
       const source = resolution.source === "project"
         ? resolution.decision === "allow" ? "projectAllow" : "projectDeny"
         : resolution.source === "session" && resolution.via === "sessionGrant" ? "sessionGrant" : undefined;
-      if (source) recordReceipt(sessionId, messageId, id, { source });
-      if (resolution.precheck) recordReceipt(sessionId, messageId, id, { precheck: resolution.precheck });
+      if (source) receipts.record(sessionId, messageId, id, invocationId, { source });
+      if (resolution.precheck) receipts.record(sessionId, messageId, id, invocationId, { precheck: resolution.precheck });
     },
     onDelta: (sessionId, messageId, delta) => {
       // Automation-injected loop turns report their reply text through the
@@ -118,10 +110,10 @@ export function createRuntimeHooks(
               invocationId: part.invocationId,
             };
       let precheck: PermissionPrecheck | undefined;
-      if (normalized.type === "toolResult") {
-        const key = turnKey(sessionId, messageId);
-        const byCall = receipts.get(key);
-        const receipt = byCall?.get(normalized.toolCallId);
+      if (normalized.type === "toolCall") {
+        receipts.begin(sessionId, messageId, normalized.id, normalized.invocationId);
+      } else {
+        const receipt = receipts.take(sessionId, messageId, normalized.toolCallId, normalized.invocationId);
         precheck = receipt?.precheck;
         if (receipt?.source) {
           normalized.permissionSource = receipt.source;
@@ -130,8 +122,6 @@ export function createRuntimeHooks(
             normalized.permissionNoteStart = normalized.content.length - receipt.note.length;
           }
         }
-        byCall?.delete(normalized.toolCallId);
-        if (byCall?.size === 0) receipts.delete(key);
       }
       sessions.updateMessage(sessionId, messageId, (m) => {
         m.parts.push(normalized);
@@ -149,7 +139,7 @@ export function createRuntimeHooks(
       send(IPC.chatThinking, { sessionId, messageId, delta });
     },
     onCompleted: (sessionId, messageId, completion) => {
-      receipts.delete(turnKey(sessionId, messageId));
+      receipts.clear(sessionId, messageId);
       if (completion.aborted || completion.finishReason === "error") {
         markObservedReplyError(messageId, "Turn did not complete");
       }
@@ -183,7 +173,7 @@ export function createRuntimeHooks(
       send(IPC.chatContextUsage, { sessionId, snapshot: metered } satisfies ChatContextUsageEvent);
     },
     onError: (sessionId, messageId, error) => {
-      receipts.delete(turnKey(sessionId, messageId));
+      receipts.clear(sessionId, messageId);
       // Automation-injected loop turns record the error so an errored turn is
       // judged unproductive even when the runtime mirrored warning text into
       // the collected reply; every other message id is a no-op there.
@@ -220,9 +210,11 @@ export function createRuntimeHooks(
           // 只有显式决定带回执，超时和停止不能冒充用户拒绝。
           if (receipt && origin?.kind === "subagent") {
             if (ask.call.precheck) children.answered(sessionId, origin.childId, ask.call.invocationId, ask.call.toolName, receipt);
-          } else if (receipt && ask.call.toolCallId) {
+          } else if (receipt && ask.call.toolCallId !== undefined) {
             const withNote = receipt === "deniedNote" || receipt === "savedDenyNote";
-            recordReceipt(sessionId, messageId, ask.call.toolCallId, { source: receipt, note: withNote ? note : undefined });
+            receipts.record(sessionId, messageId, ask.call.toolCallId, ask.call.invocationId, {
+              source: receipt, note: withNote ? note : undefined,
+            });
           }
           signal?.removeEventListener("abort", cancel);
           pendingAsks.delete(ask.requestId);

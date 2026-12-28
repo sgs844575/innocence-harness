@@ -59,26 +59,25 @@ export interface PermissionAsk {
   signal?: AbortSignal;
 }
 
-/** Receipt correlated to the toolCall event by id; never carries private notes. */
+/** 权限回执保留模型给出的 id，不携带用户拒绝附注。 */
 export interface RuntimePermissionEvent {
   type: "permission";
   id: string;
-  /** 与子代理生命周期中的工具调用和结果精确关联，旧事件可缺省。 */
+  /** 与同次工具调用、人工询问和结果精确关联，旧事件可缺省。 */
   invocationId?: string;
   toolName: string;
   origin?: PermissionOrigin;
   resolution: Pick<PermissionResolution, "via" | "decision" | "source" | "precheck">;
 }
 
-/** Structured tool event forwarded to the host (call and result arrive
- *  separately; pair them via id / toolCallId). */
+/** 调用和结果分开发送，使用 invocationId 配对。模型给出的编号可能重复。 */
 export type LiveToolPart = ToolCallPart | (ToolResultPart & { durationMs: number });
 
 /** Hooks the host implements to bridge UI, storage and dialogs. */
 export interface RuntimeHooks {
   /** Text delta for the streaming assistant message. */
   onDelta(sessionId: string, messageId: string, delta: string): void;
-  /** Structured tool events (call and result arrive separately; pair them via id/toolCallId). */
+  /** 逐条转发结构化工具事件。 */
   onTool(sessionId: string, messageId: string, part: LiveToolPart): void;
   /** Thinking deltas (the session spine does not emit these yet; the channel is ready). */
   onThinking(sessionId: string, messageId: string, delta: string): void;

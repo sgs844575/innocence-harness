@@ -20,7 +20,7 @@ export type HarnessEvent =
   | {
       type: "permission";
       id: string;
-      /** 子代理调用与 toolCall、toolResult 共用的执行作用域标识。 */
+      /** 与 toolCall、toolResult 共用的执行作用域标识，旧事件可缺省。 */
       invocationId?: string;
       toolName: string;
       resolution: PermissionResolution;

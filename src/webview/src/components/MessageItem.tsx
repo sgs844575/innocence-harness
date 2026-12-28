@@ -65,6 +65,9 @@ export function MessageItem({ t, message, canEdit, onEditSend, onForkMessage, fo
 
   const streaming = message.streaming === true;
   const segments = segmentParts(message.parts);
+  // 先在整条消息内关联回执，再按调用所在段还原行位置。
+  const tools = buildToolRows(message.parts, streaming);
+  let nextTool = 0;
   // 思考显示关闭：每条助手消息只渲染首个思考块，后续思考段跳过。
   let thinkingSeen = false;
   // 段间距 16px（参考行列表 gap-4）：思考行/工具时间线/正文段之间统一节奏。
@@ -89,9 +92,11 @@ export function MessageItem({ t, message, canEdit, onEditSend, onForkMessage, fo
         if (segment.kind === "tools") {
           // todo 显示关闭：过滤 todo 工具行（胶囊清单数据源 latestTodos 不受影响）；
           // 段内行被滤空时整段不渲染。
-          const rows = buildToolRows(segment.parts).filter(
+          const count = segment.parts.filter((part) => part.type === "toolCall").length;
+          const rows = tools.slice(nextTool, nextTool + count).filter(
             (row) => stream === undefined || stream.showTodos || row.verbKey !== "tool.verb.todo",
           );
+          nextTool += count;
           if (rows.length === 0) return null;
           return <ToolTimeline key={index} t={t} rows={rows} code={code} onOpenSubagent={onOpenSubagent} onOpenFile={onOpenFile} grouping={stream?.grouping} />;
         }

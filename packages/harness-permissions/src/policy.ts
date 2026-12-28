@@ -52,7 +52,7 @@ export interface PermissionRequest {
   args: Record<string, unknown>;
   /** Tool-call correlation id supplied by the loop; never a policy input. */
   toolCallId?: string;
-  /** 子代理调用的执行作用域标识，仅供权限询问和回执关联。 */
+  /** 工具调用的执行作用域标识，仅供权限询问和回执关联。 */
   invocationId?: string;
   /** Transient precheck metadata, copied only onto the escalation request. */
   precheck?: PermissionPrecheck;

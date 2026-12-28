@@ -22,4 +22,11 @@ describe("nextInvocationId", () => {
     // 显式传入时不改写。
     expect(createExecutionScope("Task", "inv-fixed").invocationId).toBe("inv-fixed");
   });
+
+  it("传入完整的旧作用域时只继承运行身份，不能复用调用编号和工具名", () => {
+    const inherited = createExecutionScope("Task", "old", { sessionId: "session", parentInvocationId: "parent" });
+    const fresh = createExecutionScope("Read", undefined, inherited);
+    expect(fresh.invocationId).not.toBe("old");
+    expect(fresh).toMatchObject({ sessionId: "session", parentInvocationId: "parent", toolName: "Read" });
+  });
 });

@@ -20,6 +20,17 @@ function captureHooks(): RuntimeHooks & { parts: unknown[] } {
 }
 
 describe("forwardHarnessEvent", () => {
+  it("显式空编号不降级为旧事件", () => {
+    const hooks = captureHooks();
+    const receipts: unknown[] = [];
+    hooks.onPermission = (_session, _message, event) => receipts.push(event);
+    forwardHarnessEvent(hooks, "s1", "m1", {
+      type: "permission", id: "call", invocationId: "", toolName: "Read",
+      resolution: { decision: "allow", via: "ask", reason: "scope" },
+    });
+    expect(receipts).toMatchObject([{ invocationId: "" }]);
+  });
+
   it("forwards a saved image alongside the matching result", () => {
     const hooks = captureHooks();
     const previewRef = { key: `sha256:${"1".repeat(64)}`, mediaType: "image/jpeg", byteLength: 12 };

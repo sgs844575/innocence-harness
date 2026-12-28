@@ -25,6 +25,84 @@ const sources = existsSync(paths.kernelPath) ? ["source", "staged"] : ["source"]
 
 // 真实会话、工具与窗口事件桥，预审及对话模型均使用本地脚本。
 describe.each(sources)("permission precheck (%s)", (source) => {
+  it("同批重号的两次读取即使结果反序，仍只给拒绝的那次附上人工决定", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "receipt-"));
+    const boot = source === "staged" ? await createPluginBoot({ ...paths, userRoot: path.join(root, "plugins") }) : undefined;
+    const fsPlugin = boot ? await boot.importPlugin("fs") as typeof createFsPlugin : createFsPlugin;
+    const pending: PendingPermissionRegistry = new Map();
+    const actions = createPermissionActions(pending, () => root, () => {});
+    const hooks = createRuntimeHooks(pending, undefined, undefined, () => root);
+    const verdicts: PermissionPrecheck[] = [
+      { decision: "allow", reason: "Read requested." },
+      { decision: "ask", fallback: "undecided", reason: "Confirm scope." },
+    ];
+    const note = "仅拒绝第二次读取";
+    const provider = createMockProvider({
+      turns: [{ toolCalls: ["a.md", "b.md"].map((file) => ({ toolName: "Read", args: { path: file } })) }, { text: "Done." }],
+    });
+    const calls: string[] = [];
+    const results: Parameters<typeof hooks.onTool>[2][] = [];
+    let index = 0;
+    const runtime = new HarnessRuntime({
+      settings: () => ({ ...DEFAULT_SETTINGS, workspaceRoot: root, permissionMode: "ask", permissionClassifier: true }),
+      workspaceRootFor: () => root,
+      sessionSpine: () => boot?.spine ?? staticSpineSuite(),
+      ...(boot ? { sessionScope: () => boot.createSessionScope() } : {}),
+      pluginsForSession: () => [fsPlugin()],
+      permissionClassifierFor: () => ({ classify: async () => undefined, classifyDetailed: async () => verdicts[index++] }),
+      providerFactory: () => ({
+        ...provider,
+        async *chat(request) {
+          for await (const delta of provider.chat(request)) {
+            yield delta.type === "toolCall" ? { ...delta, id: "repeated" } : delta;
+          }
+        },
+      }),
+      hooks: {
+        ...hooks,
+        async askPermission(session, message, ask) {
+          const answer = hooks.askPermission(session, message, ask);
+          await actions.respond(ask.requestId, "deny", { note });
+          return answer;
+        },
+        onTool(session, message, part) {
+          if (part.type === "toolCall") {
+            calls.push(part.invocationId ?? "");
+            return hooks.onTool(session, message, part);
+          }
+          results.push(part);
+          if (results.length === 2) {
+            for (const id of [...calls].reverse()) {
+              hooks.onTool(session, message, results.find((result) => result.invocationId === id)!);
+            }
+          }
+        },
+      },
+    });
+    try {
+      await writeFile(path.join(root, "a.md"), "allowed content", "utf8");
+      state.send.mockClear();
+      state.messages.set("turn", { id: "turn", role: "assistant", createdAt: 1, parts: [] });
+      await runtime.send({ sessionId: "chat", messageId: "turn", taskId: "", routeId: "main", text: "Read both files." });
+      expect(new Set(calls).size).toBe(2);
+      expect(calls).not.toContain("");
+      const live = state.send.mock.calls.flatMap(([channel, event]) =>
+        channel === IPC.chatTool && event.part.type === "toolResult" ? [event.part] : []);
+      expect(live).toMatchObject([
+        { invocationId: calls[1], toolCallId: "repeated", precheck: verdicts[1], permissionSource: "deniedNote" },
+        { invocationId: calls[0], toolCallId: "repeated", precheck: verdicts[0], content: expect.stringContaining("allowed content") },
+      ]);
+      expect(live[0].content.slice(live[0].permissionNoteStart)).toBe(note);
+      expect(live[1]).not.toHaveProperty("permissionSource");
+      expect(JSON.stringify(state.messages.get("turn"))).not.toContain("precheck");
+    } finally {
+      await runtime.disposeAll();
+      await boot?.dispose();
+      state.messages.clear();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("delivers automatic and escalated decisions to their own calls without persisting the reason", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "precheck-"));
     const boot = source === "staged" ? await createPluginBoot({ ...paths, userRoot: path.join(root, "plugins") }) : undefined;

@@ -5,6 +5,7 @@ import { encodeSessionMeta, encodeTurnV2, type SessionMetaRecord } from "@innoce
 import type { Message } from "@innocenceharness/harness-session";
 import type { ChatMessage } from "../shared/ipc";
 import { forkSeedMessage } from "./sessionFork";
+import { snapshotToolParts } from "../shared/toolPairing";
 import { startsUserTurn } from "./sessionRewind";
 
 export type SessionHeader = Omit<SessionMetaRecord, "type" | "at">;
@@ -56,7 +57,9 @@ function* snapshotRows(messages: readonly ChatMessage[], kind: SnapshotKind): Ge
     if (newPrompt) assistant = undefined;
     if (message.role === "assistant") assistant = message;
     at = new Date(message.createdAt).toISOString();
-    group.push(kind === "fork" ? forkSeedMessage(message) : { role: message.role, parts: message.parts });
+    group.push(kind === "fork" ? forkSeedMessage(message) : {
+      role: message.role, parts: snapshotToolParts(message.parts, message.streaming),
+    });
   }
   if (group.length) yield encode();
 }

@@ -9,6 +9,8 @@ import fs from "node:fs";
 import { decodeTranscript } from "@innocenceharness/harness-electron";
 import { isContentRef } from "@innocenceharness/harness-session";
 import type { SessionRecord } from "./sessionIndexStore";
+import { validToolId } from "../shared/toolIdentity";
+import { hasLiveToolFields, snapshotToolParts } from "../shared/toolPairing";
 import {
   messageText,
   type ChatMessage,
@@ -35,18 +37,27 @@ function toMessagePart(p: unknown): MessagePart | null {
     return { type: "text", text: (p as { text: string }).text };
   if (t === "thinking" && typeof (p as { text?: unknown }).text === "string")
     return { type: "thinking", text: (p as { text: string }).text };
-  if (t === "toolCall")
+  const { invocationId } = p as { invocationId?: unknown };
+  // 无编号的旧记录可按顺序配对。显式坏编号保留为空串，禁止误走旧记录的配对逻辑。
+  const instance = invocationId === undefined ? {} : {
+    invocationId: validToolId(invocationId) ? invocationId : "",
+  };
+  if (t === "toolCall") {
+    const { id } = p as { id?: unknown };
     return {
       type: "toolCall",
-      id: String((p as { id?: unknown }).id ?? ""),
+      id: validToolId(id) ? id : "",
+      ...instance,
       toolName: String((p as { toolName?: unknown }).toolName ?? ""),
       args: ((p as { args?: unknown }).args ?? {}) as Record<string, unknown>,
     };
+  }
   if (t === "toolResult") {
     const part = p as { toolCallId?: unknown; content?: unknown; isError?: unknown; previewRef?: unknown };
     return {
       type: "toolResult",
-      toolCallId: String(part.toolCallId ?? ""),
+      toolCallId: validToolId(part.toolCallId) ? part.toolCallId : "",
+      ...instance,
       content: String(part.content ?? ""),
       isError: part.isError === true,
       ...(isContentRef(part.previewRef) ? { previewRef: part.previewRef } : {}),
@@ -168,6 +179,7 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
     ], true);
   }
   const messages: ChatMessage[] = [];
+  const liveSnapshots = new Set<ChatMessage>();
   let turnStart = 0;
   let nextId = 0;
   for (const [index, m] of history.entries()) {
@@ -196,6 +208,7 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
       prev?.role === "assistant" &&
       !mapped.some((p) => p.type === "text" || p.type === "attachment")
     ) {
+      if (m.parts.some(hasLiveToolFields)) liveSnapshots.add(prev);
       prev.parts.push(...mapped);
       continue;
     }
@@ -214,6 +227,8 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
       ...(role === "assistant" && m.completion ? { completion: m.completion } : {}),
     });
   }
+  // 旧快照中任意一段结果带有实况字段，整条回复都可能按完成顺序写入。
+  for (const message of liveSnapshots) message.parts = snapshotToolParts(message.parts, true);
   let retitled = false;
   // 索引丢失后由扫描重建的老会话（默认标题）：按首条用户消息重题，与
   // appendSessionMessage 的实时改题同规则——标题不因索引丢失而退化为占位。

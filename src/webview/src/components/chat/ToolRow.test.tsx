@@ -137,6 +137,14 @@ describe("ToolRow", () => {
     expect(screen.getAllByTitle("tool.preview")[1]).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("旧行的位置键和实况编号碰巧一样时，预览展开状态仍只跟随对应实例", () => {
+    const live = { ...imageRow, invocationId: "image:0", title: "live.png", filePath: "live.png" };
+    const { rerender } = render(<ToolTimeline t={t} rows={[imageRow, live]} />);
+    fireEvent.click(screen.getAllByTitle("tool.preview")[1]!);
+    rerender(<ToolTimeline t={t} rows={[live]} />);
+    expect(screen.getByTitle("tool.preview")).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("加载失败时提示预览不可用，切换图片可恢复，均不显示代码或结果文本", () => {
     const { container, rerender } = render(<ToolRow t={t} row={imageRow} />);
     fireEvent.error(screen.getByAltText(imageRow.title));

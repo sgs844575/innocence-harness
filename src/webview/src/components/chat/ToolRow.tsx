@@ -230,8 +230,15 @@ export function ToolTimeline({
   const items = grouping
     ? groupToolRows(rows, grouping)
     : rows.map((row) => ({ kind: "row" as const, row }));
-  // 同一条消息中模型可复用调用编号。新记录用执行编号，旧记录以位置区分。
-  const rowKey = (row: ToolRowModel, index: number): string => row.invocationId ?? `${row.id}:${index}`;
+  // 实例键与旧记录的位置键分开，损坏记录中的重复实例号也不能共用展开状态。
+  const counts = new Map<string, number>();
+  for (const { invocationId } of rows) {
+    if (invocationId) counts.set(invocationId, (counts.get(invocationId) ?? 0) + 1);
+  }
+  const rowKey = (row: ToolRowModel, index: number): string =>
+    row.invocationId && counts.get(row.invocationId) === 1
+      ? `instance:${row.invocationId}`
+      : `position:${index}:${row.id}`;
   const renderRow = (row: ToolRowModel, index: number): React.JSX.Element => (
     <ToolRow
       key={rowKey(row, index)}

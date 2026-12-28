@@ -8,6 +8,7 @@ import path from "node:path";
 import type { Message, MessagePart as CanonicalPart } from "@innocenceharness/harness-session";
 import type { SessionRecord } from "./sessionIndexStore";
 import type { ChatMessage, MessagePart, Session } from "../shared/ipc";
+import { snapshotToolParts } from "../shared/toolPairing";
 
 export interface SessionForkOptions {
   /** 切口消息 id：必须是用户消息且含切口本身（其后的助手回复被丢弃，
@@ -87,7 +88,10 @@ function toCanonicalPart(part: MessagePart): CanonicalPart {
     return { type: part.type, text: part.text };
   }
   if (part.type === "toolCall") {
-    return { type: "toolCall", id: part.id, toolName: part.toolName, args: part.args };
+    return {
+      type: "toolCall", id: part.id, toolName: part.toolName, args: part.args,
+      ...(part.invocationId !== undefined ? { invocationId: part.invocationId } : {}),
+    };
   }
   if (part.type === "attachment") {
     return { type: "attachment", name: part.name, source: part.source, representations: part.representations };
@@ -95,6 +99,7 @@ function toCanonicalPart(part: MessagePart): CanonicalPart {
   return {
     type: "toolResult",
     toolCallId: part.toolCallId,
+    ...(part.invocationId !== undefined ? { invocationId: part.invocationId } : {}),
     content: part.content,
     ...(part.previewRef ? { previewRef: part.previewRef } : {}),
     isError: part.isError,
@@ -102,7 +107,7 @@ function toCanonicalPart(part: MessagePart): CanonicalPart {
 }
 
 export function forkSeedMessage(message: ChatMessage): Message {
-  return { role: message.role, parts: message.parts.map(toCanonicalPart) };
+  return { role: message.role, parts: snapshotToolParts(message.parts, message.streaming).map(toCanonicalPart) };
 }
 
 /** The fork's store record; the facade registers/orders/persists it. */

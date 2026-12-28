@@ -1,5 +1,5 @@
 import { ContextManager } from "@innocenceharness/harness-session";
-import { createExecutionScope, type ExecutionScopeIdentity } from "@innocenceharness/harness-tools";
+import { createExecutionScope, nextInvocationId, type ExecutionScopeIdentity } from "@innocenceharness/harness-tools";
 import type { HarnessEventListener } from "@innocenceharness/harness-session";
 import { PermissionEngine } from "@innocenceharness/harness-permissions";
 import type { PermissionOrigin, PermissionRequest, PermissionResource } from "@innocenceharness/harness-permissions";
@@ -101,6 +101,18 @@ interface ModelStepRequest {
   resolveAttachment?: AttachmentResolver;
 }
 
+/** 旧提供方直接读取消息，剥离宿主关联字段，保留模型原编号以及同名的工具参数。 */
+function legacyProviderHistory(messages: Message[]): Message[] {
+  return messages.map(({ role, parts }) => ({
+    role,
+    parts: parts.map((part) => {
+      if (part.type !== "toolCall" && part.type !== "toolResult") return part;
+      const { invocationId: _invocationId, ...modelPart } = part;
+      return modelPart;
+    }),
+  }));
+}
+
 /**
  * Streams exactly one model step. An opaque model carrier is preferred for
  * production execution; deterministic and legacy providers retain their
@@ -135,7 +147,7 @@ async function runModelStep(request: ModelStepRequest): Promise<ModelStep> {
     try {
       for await (const delta of request.provider.chat({
         system: request.system,
-        messages: request.messages,
+        messages: legacyProviderHistory(request.messages),
         tools: request.tools,
         signal: request.signal,
       })) {
@@ -408,7 +420,7 @@ export async function runLoop(
       }
       if (step.error) {
         terminalError = true;
-        terminalBlock = appendTerminalError(history, step.parts, step.error, onEvent);
+        terminalBlock = appendTerminalError(history, step.parts, step.error, onEvent, isChildRun);
         onEvent({ type: "error", message: step.error, fatal: true });
         break;
       }
@@ -424,7 +436,7 @@ export async function runLoop(
        * history, events, permission requests and audit records. */
       interface PreparedCall {
         tool?: Tool;
-        ctx?: ToolContext;
+        ctx: ToolContext;
         resource?: PermissionResource;
         args: Record<string, unknown>;
         failure?: string;
@@ -434,14 +446,10 @@ export async function runLoop(
       for (const part of calls) {
         const completeArgs = structuredClone(part.args);
         const tool = tools.get(part.toolName);
-        if (!tool) {
-          prepared.set(part, { args: completeArgs });
-          continue;
-        }
         // Fresh scope per invocation — never a session-level reused one —
         // inheriting the run identity. The spawner handed to this invocation
         // is bound to the same scope so subagent children inherit it.
-        const scope = createExecutionScope(tool.name, undefined, opts.scope);
+        const scope = createExecutionScope(tool?.name ?? part.toolName, undefined, opts.scope);
         const invocationCtx: ToolContext = {
           ...baseToolCtx,
           scope,
@@ -451,6 +459,10 @@ export async function runLoop(
             ? bindSubagentSpawner(opts.spawner, scope, () => [...history])
             : undefined,
         };
+        if (!tool) {
+          prepared.set(part, { args: completeArgs, ctx: invocationCtx });
+          continue;
+        }
         try {
           await tool.validateArgs?.(structuredClone(completeArgs));
           const resource = await tool.permissionResource(structuredClone(completeArgs), invocationCtx);
@@ -468,10 +480,14 @@ export async function runLoop(
       }
 
       // Persisted assistant message: tool arguments enter history unchanged.
-      const withCompleteArgs = (part: MessagePart): MessagePart =>
-        part.type === "toolCall"
-          ? { ...part, args: structuredClone(prepared.get(part)!.args) }
-          : part;
+      const withCompleteArgs = (part: MessagePart): MessagePart => {
+        if (part.type !== "toolCall") return part;
+        const { ctx, args } = prepared.get(part)!;
+        return {
+          ...part, args: structuredClone(args),
+          ...(isChildRun ? {} : { invocationId: ctx.scope.invocationId }),
+        };
+      };
       // 合并一次、两处共享同一结果（mergeTextParts 历史上会改写入参 text，
       // 二次调用会把正文拼重）。
       const assistantParts = mergeTextParts(parts).map(withCompleteArgs);
@@ -490,21 +506,21 @@ export async function runLoop(
       const inflight: Promise<void>[] = [];
       for (const [index, part] of calls.entries()) {
         const item = prepared.get(part)!;
+        const { invocationId } = item.ctx.scope;
         const started = Date.now();
         const toolTrace = part.toolName.startsWith("mcp__")
           ? telemetry?.startMcpCall({
               sessionId: opts.scope?.sessionId,
-              invocationId: item.ctx?.scope.invocationId,
+              invocationId,
               toolName: part.toolName,
             })
           : telemetry?.startToolInvocation({
               sessionId: opts.scope?.sessionId,
               taskId: opts.scope?.taskId,
               routeId: opts.scope?.routeId,
-              invocationId: item.ctx?.scope.invocationId,
+              invocationId,
               toolName: part.toolName,
             });
-        const invocationId = item.ctx?.scope.invocationId;
         const finish = (
           content: string,
           isError: boolean,
@@ -518,6 +534,7 @@ export async function runLoop(
           resultParts[index] = {
             type: "toolResult",
             toolCallId: part.id,
+            ...(isChildRun ? {} : { invocationId }),
             content: modelContent,
             ...(images && images.length > 0 ? { images } : {}),
             ...preview,
@@ -567,7 +584,7 @@ export async function runLoop(
 
         const correlation = {
           ...(opts.permissionOrigin ? { origin: opts.permissionOrigin } : {}),
-          ...(isChildRun ? { invocationId } : {}),
+          invocationId,
         };
         const request: PermissionRequest = {
           toolName: item.tool.name,
@@ -638,7 +655,7 @@ export async function runLoop(
               {
                 toolName: item.tool!.name,
                 args: structuredClone(item.args),
-                ctx: item.ctx!,
+                ctx: item.ctx,
                 parentSignal: signal,
               },
               tools.middlewares(),
@@ -678,7 +695,7 @@ export async function runLoop(
     } else {
       terminalError = true;
       const message = formatUnknownError(err);
-      terminalBlock = appendTerminalError(history, [], message, onEvent);
+      terminalBlock = appendTerminalError(history, [], message, onEvent, isChildRun);
       onEvent({
         type: "error",
         message,
@@ -728,29 +745,35 @@ function appendTerminalError(
   streamedParts: readonly MessagePart[],
   error: string,
   onEvent: HarnessEventListener,
+  isChildRun: boolean,
 ): string {
   const block = `\n\n> ⚠️ ${error}\n`;
   const completeParts = structuredClone([...streamedParts]);
+  // 响应中断时尚未进入工具准备阶段，已收到的每次调用仍需独立的失败回执。
+  const failed = completeParts.filter((part): part is ToolCallPart => part.type === "toolCall").map((call) => {
+    const invocationId = nextInvocationId();
+    if (!isChildRun) call.invocationId = invocationId;
+    const result: ToolResultPart = {
+      type: "toolResult",
+      toolCallId: call.id,
+      ...(isChildRun ? {} : { invocationId }),
+      content: `模型响应在工具调用执行前失败：${error}`,
+      isError: true,
+    };
+    return { call, invocationId, result };
+  });
   history.push({
     role: "assistant",
     parts: mergeTextParts([...completeParts, { type: "text", text: block }]),
   });
-  const calls = completeParts.filter((part): part is ToolCallPart => part.type === "toolCall");
-  if (calls.length === 0) return block;
-  const results: ToolResultPart[] = calls.map((call) => ({
-    type: "toolResult",
-    toolCallId: call.id,
-    content: `模型响应在工具调用执行前失败：${error}`,
-    isError: true,
-  }));
-  history.push({ role: "user", parts: results });
-  for (let index = 0; index < calls.length; index += 1) {
-    const call = calls[index]!;
-    const result = results[index]!;
-    onEvent({ type: "toolCall", id: call.id, call: { toolName: call.toolName, args: call.args } });
+  if (!failed.length) return block;
+  history.push({ role: "user", parts: failed.map(({ result }) => result) });
+  for (const { call, invocationId, result } of failed) {
+    onEvent({ type: "toolCall", id: call.id, invocationId, call: { toolName: call.toolName, args: call.args } });
     onEvent({
       type: "toolResult",
       toolCallId: call.id,
+      invocationId,
       content: result.content,
       isError: true,
       durationMs: 0,

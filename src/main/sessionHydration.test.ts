@@ -58,6 +58,32 @@ function textsOf(message: ChatMessage): string {
 }
 
 describe("hydrateSessionMessages", () => {
+  it.each([{ durationMs: 1 }, { precheck: {} }, { permissionSource: "denied" }, { permissionNoteStart: 2 }])(
+    "已有旧实况的歧义在首次恢复与分叉中保留，实况字段 %j 不复制", (live) => {
+      const transcriptFile = writeTranscript([{
+        type: "turn-v2", turnId: "turn", at: "t", messages: [
+          { role: "user", parts: [{ type: "text", text: "read" }] },
+          { role: "assistant", parts: ["x", "x", "y"].map((id) => ({ type: "toolCall", id, toolName: "Read", args: {} })) },
+          { role: "user", parts: [{ type: "toolResult", toolCallId: "x", content: "second" }] },
+          { role: "user", parts: [
+            { type: "toolResult", toolCallId: "x", content: "first" },
+            { type: "toolResult", toolCallId: "y", content: "other", ...live },
+          ] },
+        ],
+      }]);
+      const rec = record();
+      hydrateSessionMessages(rec, { transcriptFile, persistIndex });
+      const restored = rec.messages[1]!;
+      for (const parts of [restored.parts, forkSeedMessage(restored).parts]) {
+        expect(parts.slice(3)).toMatchObject([
+          { invocationId: "", content: "second" }, { invocationId: "", content: "first" }, { content: "other" },
+        ]);
+        expect(parts[5]).not.toHaveProperty("invocationId");
+        expect(parts[5]).not.toHaveProperty(Object.keys(live)[0]!);
+      }
+    },
+  );
+
   it("restores and forks the original image reference, discarding invalid or denied previews", () => {
     const previewRef = { key: `sha256:${"1".repeat(64)}`, mediaType: "image/png", byteLength: 100 };
     const results = [previewRef, { ...previewRef, key: "invalid" }, { ...previewRef, mediaType: "text/plain" }, previewRef]

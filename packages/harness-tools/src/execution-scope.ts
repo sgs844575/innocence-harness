@@ -66,5 +66,6 @@ export function createExecutionScope(
   invocationId: string = nextInvocationId(),
   identity: ExecutionScopeIdentity = {},
 ): ExecutionScope {
-  return Object.freeze({ invocationId, toolName, ...identity });
+  // 完整的旧作用域也满足 identity 类型，不能让它覆盖当前调用的字段。
+  return Object.freeze({ ...identity, invocationId, toolName });
 }

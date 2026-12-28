@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import type { ChatMessage } from "../../../shared/ipc";
+import { pairToolCalls } from "../../../shared/toolPairing";
 
 interface TraceRow {
   id: string;
@@ -21,7 +22,7 @@ function serializeTracePayload(value: unknown): string {
 
 export function callTraceRows(messages: readonly ChatMessage[]): TraceRow[] {
   const rows: TraceRow[] = [];
-  for (const message of messages) {
+  for (const [messageIndex, message] of messages.entries()) {
     if (message.role === "assistant") {
       const completion = message.completion;
       rows.push({
@@ -34,21 +35,25 @@ export function callTraceRows(messages: readonly ChatMessage[]): TraceRow[] {
         at: message.createdAt,
       });
     }
-    for (const part of message.parts) {
-      if (part.type !== "toolCall") continue;
-      const result = messages
-        .flatMap((candidate) => candidate.parts)
-        .find((candidate) => candidate.type === "toolResult" && candidate.toolCallId === part.id);
+    if (!message.parts.some((part) => part.type === "toolCall")) continue;
+    // 旧记录可把回执拆成紧随其后的纯结果块。真实提问及下一轮均为边界。
+    const parts = [...message.parts];
+    for (let next = messageIndex + 1; next < messages.length; next++) {
+      const block = messages[next]!;
+      if (block.role !== "user" || !block.parts.length || !block.parts.every((p) => p.type === "toolResult")) break;
+      parts.push(...block.parts);
+    }
+    for (const [index, { call: part, result }] of pairToolCalls(parts, message.streaming).entries()) {
       rows.push({
-        id: `${message.id}:${part.id}`,
+        id: JSON.stringify([message.id, index, part.invocationId ?? part.id]),
         kind: "tool",
         title: part.toolName,
-        detail: result?.type === "toolResult"
+        detail: result
           ? `${result.isError ? "error" : "completed"}${result.durationMs === undefined ? "" : ` · ${result.durationMs} ms`}`
           : "pending",
         payload: serializeTracePayload({
           args: part.args,
-          ...(result?.type === "toolResult"
+          ...(result
             ? { result: { content: result.content, isError: result.isError === true, durationMs: result.durationMs } }
             : {}),
         }),

@@ -158,6 +158,86 @@ describe("runtime completion bridge", () => {
     state.messages.get("assistant")!.parts = [];
   });
 
+  it.each([["first", "second"], ["second", "first"]])("重号请求按调用实例附上预审、决定和附注，先完成 %s", async (first, second) => {
+    const pending: PendingPermissionRegistry = new Map();
+    const hooks = createRuntimeHooks(pending);
+    const note = "only for the second request";
+    const precheck = { decision: "ask", fallback: "undecided", reason: "second reason" } as const;
+    const call = { toolName: "Read", args: {}, resource: { kind: "path", action: "read", scope: "guide.md" } };
+    for (const invocationId of ["first", "second"]) {
+      hooks.onTool("s", "assistant", { type: "toolCall", id: "same", toolName: "Read", args: {}, invocationId });
+    }
+    const answer = hooks.askPermission("s", "assistant", {
+      requestId: "question", call: { ...call, toolCallId: "same", invocationId: "second", precheck },
+    });
+    pending.get("question")!.finish("deny", note, "deniedNote");
+    await answer;
+    hooks.onPermission!("s", "assistant", {
+      type: "permission", id: "same", invocationId: "second", toolName: "Read",
+      resolution: { via: "ask", decision: "deny", precheck },
+    });
+    hooks.onPermission!("s", "assistant", {
+      type: "permission", id: "same", invocationId: "first", toolName: "Read",
+      resolution: { via: "allowRule", decision: "allow", source: "project" },
+    });
+    const result = (invocationId?: string) => {
+      hooks.onTool("s", "assistant", {
+        type: "toolResult", toolCallId: "same", invocationId, content: "note " + note, isError: true, durationMs: 2,
+      });
+      return state.send.mock.calls.at(-1)?.[1].part;
+    };
+    expect(result("unknown")).not.toHaveProperty("permissionSource");
+    expect(result()).not.toHaveProperty("precheck");
+    const parts = new Map([first, second].map((id) => [id, result(id)]));
+    expect(parts.get("first")).toMatchObject({ permissionSource: "projectAllow" });
+    expect(parts.get("first")).not.toHaveProperty("precheck");
+    expect(parts.get("first")).not.toHaveProperty("permissionNoteStart");
+    expect(parts.get("second")).toMatchObject({ permissionSource: "deniedNote", precheck, permissionNoteStart: 5 });
+    expect(result("second")).not.toHaveProperty("permissionSource");
+    expect(JSON.stringify(state.messages.get("assistant"))).not.toContain("second reason");
+    state.messages.get("assistant")!.parts = [];
+  });
+
+  it.each([["same", ""], ["same", " invalid "], ["", "valid"]])("显式无效编号不产生回执或占用旧回执，编号 %j、%j", (id, invocationId) => {
+    const hooks = createRuntimeHooks(new Map());
+    const receipt = () => hooks.onPermission!("s", "assistant", {
+      type: "permission", id, invocationId, toolName: "Read",
+      resolution: { decision: "deny", source: "project", via: "denyRule" },
+    });
+    const result = (key?: string) => {
+      hooks.onTool("s", "assistant", { type: "toolResult", toolCallId: id, invocationId: key, content: "denied", durationMs: 1 });
+      return state.send.mock.calls.at(-1)?.[1].part;
+    };
+    receipt();
+    expect(result()).not.toHaveProperty("permissionSource");
+    receipt();
+    expect(result(invocationId)).not.toHaveProperty("permissionSource");
+    state.messages.get("assistant")!.parts = [];
+  });
+
+  it("缺少实例编号且同名调用重叠时，不猜测回执归属，后续独立调用可恢复", () => {
+    const hooks = createRuntimeHooks(new Map());
+    const call = () => hooks.onTool("s", "assistant", { type: "toolCall", id: "legacy", toolName: "Read", args: {} });
+    const resolve = () => hooks.onPermission!("s", "assistant", {
+      type: "permission", id: "legacy", toolName: "Read",
+      resolution: { via: "allowRule", decision: "allow", source: "project" },
+    });
+    const result = () => {
+      hooks.onTool("s", "assistant", { type: "toolResult", toolCallId: "legacy", content: "ok", durationMs: 1 });
+      return state.send.mock.calls.at(-1)?.[1].part;
+    };
+    call();
+    resolve();
+    call();
+    expect(result()).not.toHaveProperty("permissionSource");
+    resolve();
+    expect(result()).not.toHaveProperty("permissionSource");
+    call();
+    resolve();
+    expect(result()).toMatchObject({ permissionSource: "projectAllow" });
+    state.messages.get("assistant")!.parts = [];
+  });
+
   it("correlates only explicit project and session receipts with their own tool result", () => {
     const hooks = createRuntimeHooks(new Map());
     const receipt = (source: "project" | "plugin" | "session", id: string) => hooks.onPermission!("s", "assistant", {

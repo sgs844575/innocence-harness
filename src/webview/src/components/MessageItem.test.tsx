@@ -256,6 +256,29 @@ const precheckCopy = {
 } as const;
 
 describe("MessageItem G-09a 真实工具事件预审", () => {
+  it("流式输出中的正文和思考可分隔工具调用与其回执，理由保留在各自的调用行", () => {
+    const mixed = message({
+      id: "assistant", role: "assistant", streaming: true,
+      parts: [
+        { type: "toolCall", id: "same", invocationId: "first", toolName: "Read", args: { path: "a.md" } },
+        { type: "thinking", text: "in progress" },
+        { type: "toolCall", id: "same", invocationId: "second", toolName: "Read", args: { path: "b.md" } },
+        { type: "text", text: "reading" },
+        { type: "toolResult", toolCallId: "same", invocationId: "second", isError: true, content: "denied",
+          precheck: { decision: "deny", reason: "second denied" } },
+        { type: "toolResult", toolCallId: "same", invocationId: "first", isError: false, content: "allowed",
+          precheck: { decision: "allow", reason: "first allowed" } },
+      ],
+    });
+    render(<MessageItem t={createT("en-US")} message={mixed} stream={STREAM_DEFAULTS} />);
+    const rows = document.querySelectorAll(".group\\/tool-row");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("first allowed");
+    expect(rows[0]).not.toHaveTextContent("second denied");
+    expect(rows[1]).toHaveTextContent("second denied");
+    expect(rows[1]).not.toHaveTextContent("first allowed");
+  });
+
   it.each(["zh-CN", "en-US"] as const)("%s 按 toolCallId 把自动允许理由放到对应工具行旁，不串用其他调用", (locale) => {
     const translate = createT(locale);
     const index = locale === "zh-CN" ? 0 : 1;

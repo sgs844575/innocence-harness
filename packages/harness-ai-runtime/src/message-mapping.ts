@@ -1,4 +1,4 @@
-import type { AttachmentPart, Message, MessagePart } from "@innocenceharness/harness-providers";
+import type { AttachmentPart, ContentRef, Message, MessagePart, ToolCallPart, ToolResultPart } from "@innocenceharness/harness-providers";
 import type { ModelMessage } from "ai";
 
 /** 解析后的附件内容片段（与 ai-sdk user content 形态一致）。 */
@@ -13,15 +13,22 @@ export type ResolvedAttachmentPiece =
  */
 export type AttachmentResolver = (part: AttachmentPart) => Promise<ResolvedAttachmentPiece[]>;
 
+function validImageRef(ref: ContentRef): boolean {
+  return !!ref && typeof ref.key === "string" && /^sha256:[0-9a-f]{64}$/.test(ref.key)
+    && typeof ref.mediaType === "string" && /^image\/(png|jpeg|webp|gif)$/.test(ref.mediaType)
+    && Number.isSafeInteger(ref.byteLength) && ref.byteLength >= 0;
+}
+
 /** 仅组装模型请求时解析图片。工具结果在历史中仍然属于本轮，不增加用户轮次。 */
-async function toolImagePieces(parts: readonly MessagePart[], resolve?: AttachmentResolver) {
+async function toolImagePieces(parts: readonly ToolResultPart[], resolve?: AttachmentResolver) {
   const pieces: ResolvedAttachmentPiece[] = [];
   for (const part of parts) {
-    if (part.type !== "toolResult") continue;
     const ref = part.previewRef;
-    if (ref?.mediaType.startsWith("image/") && !part.isError) {
+    if (ref !== undefined) {
+      // 引用优先。失败或损坏的引用不能借由旧版内联图片绕过解析器。
+      if (part.isError || ref?.mediaType === "application/vnd.innocenceharness.preview+json") continue;
       const name = `tool call ${part.toolCallId}`;
-      if (resolve) {
+      if (resolve && validImageRef(ref)) {
         try {
           const resolved = await resolve({
             type: "attachment", name, source: ref, representations: [{ kind: "image", content: ref }],
@@ -54,85 +61,79 @@ export async function toSdkMessages(
   messages: readonly Message[],
   resolveAttachment?: AttachmentResolver,
 ): Promise<ModelMessage[]> {
-  const toolNames = new Map<string, string[]>();
   const mapped: ModelMessage[] = [];
-  let firstResult = 0;
-  // 只修复本步尚未配齐的调用。后续步骤可能复用同一编号，不能借用其结果。
-  const closeStep = () => {
-    if (!toolNames.size) return;
-    const missing: MessagePart[] = [];
-    for (const [toolCallId, names] of toolNames) {
-      for (let i = 0; i < names.length; i++) {
-        missing.push({
-          type: "toolResult", toolCallId, isError: true,
-          content: "No tool result was recorded. Execution status is unknown. Verify the current state before retrying any action with side effects.",
-        });
-      }
+  // 旧历史可能把同一步的结果拆成多条消息。先发完整的工具块，再送图像和用户内容。
+  let calls: ToolCallPart[] = [];
+  let rows: MessagePart[][] = [];
+  const closeStep = async () => {
+    if (!calls.length) return;
+    const step = matchToolResults(calls, rows);
+    for (const group of step) {
+      mapped.push({ role: "tool", content: group.map(modelToolResult) });
     }
-    // 必须排在本步所有真实结果之前，尤其不能晚于工具图像产生的用户消息。
-    mapped.splice(firstResult, 0, { role: "tool", content: toolResults(missing, toolNames) });
-  };
-
-  for (const message of messages) {
-    if (message.role === "assistant") {
-      closeStep();
-      const content = assistantContent(message.parts, toolNames);
-      if (content.length > 0) mapped.push({ role: "assistant", content });
-      firstResult = mapped.length;
-      continue;
-    }
-
-    const results = toolResults(message.parts, toolNames);
-    if (results.length > 0) mapped.push({ role: "tool", content: results });
-    if (message.parts.some((part) => part.type === "text" || part.type === "attachment")) closeStep();
-
-    // 视觉闭环：工具结果携带的图像以紧跟的 user 消息送达。各 chat
-    // completions 兼容端点的 tool 消息只收文本，user 图像是所有 provider
-    // 都支持的最大公约数路径。
-    const images = await toolImagePieces(message.parts, resolveAttachment);
+    const images = await toolImagePieces(step.flatMap((group) => group.map(({ result }) => result)), resolveAttachment);
     if (images.length > 0) {
       if (images.some((piece) => piece.type === "image")) {
         images.push({ type: "text", text: "The image(s) above were returned by the tool calls in this turn." });
       }
       mapped.push({ role: "user", content: images });
     }
+    for (const parts of rows) await appendUserContent(mapped, parts, resolveAttachment);
+    calls = [];
+    rows = [];
+  };
 
-    // 用户内容：文本与附件按 canonical 顺序交错（规格 §8）；连续 text part
-    // 归并；无附件时保持纯字符串形态（既有请求体与缓存前缀不变）。
-    const pieces: ResolvedAttachmentPiece[] = [];
-    let textRun: string | null = null;
-    const flushText = (): void => {
-      if (textRun) pieces.push({ type: "text", text: textRun });
-      textRun = null;
-    };
-    for (const part of message.parts) {
-      if (part.type === "text") {
-        textRun = (textRun ?? "") + part.text;
-        continue;
-      }
-      if (part.type === "attachment") {
-        flushText();
-        if (resolveAttachment) {
-          pieces.push(...(await resolveAttachment(part)));
-        } else {
-          pieces.push({ type: "text", text: `[Attachment "${part.name}" is not included in this request.]` });
-        }
-      }
-    }
-    flushText();
-    if (pieces.length === 0) continue;
-    if (pieces.length === 1 && pieces[0]!.type === "text") {
-      if (pieces[0]!.text) mapped.push({ role: "user", content: pieces[0]!.text });
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      await closeStep();
+      const content = assistantContent(message.parts, calls);
+      if (content.length > 0) mapped.push({ role: "assistant", content });
       continue;
     }
-    mapped.push({ role: "user", content: pieces });
+    const result = message.parts.find((part) => part.type === "toolResult");
+    if (result) {
+      if (!calls.length) throw new Error(`Tool result has no matching call: ${result.toolCallId}`);
+      rows.push(message.parts);
+      continue;
+    }
+    if (!message.parts.some((part) => part.type === "text" || part.type === "attachment")) continue;
+    await closeStep();
+    await appendUserContent(mapped, message.parts, resolveAttachment);
   }
 
-  closeStep();
+  await closeStep();
   return mapped;
 }
 
-function assistantContent(parts: readonly MessagePart[], toolNames: Map<string, string[]>) {
+/** 保留用户文本与附件的相对顺序。无附件时沿用纯字符串，避免改变已有缓存前缀。 */
+async function appendUserContent(mapped: ModelMessage[], parts: readonly MessagePart[], resolveAttachment?: AttachmentResolver) {
+  const pieces: ResolvedAttachmentPiece[] = [];
+  let textRun = "";
+  const flushText = () => {
+    if (textRun) pieces.push({ type: "text", text: textRun });
+    textRun = "";
+  };
+  for (const part of parts) {
+    if (part.type === "text") textRun += part.text;
+    if (part.type === "attachment") {
+      flushText();
+      if (resolveAttachment) {
+        pieces.push(...(await resolveAttachment(part)));
+      } else {
+        pieces.push({ type: "text", text: `[Attachment "${part.name}" is not included in this request.]` });
+      }
+    }
+  }
+  flushText();
+  if (!pieces.length) return;
+  if (pieces.length === 1 && pieces[0]!.type === "text") {
+    if (pieces[0].text) mapped.push({ role: "user", content: pieces[0].text });
+    return;
+  }
+  mapped.push({ role: "user", content: pieces });
+}
+
+function assistantContent(parts: readonly MessagePart[], calls: ToolCallPart[]) {
   const content: Array<
     | { type: "text"; text: string }
     | { type: "tool-call"; toolCallId: string; toolName: string; input: Record<string, unknown> }
@@ -142,9 +143,7 @@ function assistantContent(parts: readonly MessagePart[], toolNames: Map<string, 
     if (part.type === "text" && part.text) {
       content.push({ type: "text", text: part.text });
     } else if (part.type === "toolCall") {
-      const names = toolNames.get(part.id) ?? [];
-      names.push(part.toolName);
-      toolNames.set(part.id, names);
+      calls.push(part);
       content.push({
         type: "tool-call",
         toolCallId: part.id,
@@ -156,27 +155,90 @@ function assistantContent(parts: readonly MessagePart[], toolNames: Map<string, 
   return content;
 }
 
-function toolResults(parts: readonly MessagePart[], toolNames: Map<string, string[]>) {
-  return parts.flatMap((part) => {
-    if (part.type !== "toolResult") return [];
-    // 同一步内并行完成的结果由循环按调用顺序写入历史。
-    const names = toolNames.get(part.toolCallId);
-    const toolName = names?.shift();
-    if (names?.length === 0) toolNames.delete(part.toolCallId);
-    if (!toolName) {
-      throw new Error(`Tool result has no matching call: ${part.toolCallId}`);
+interface Pair { call: ToolCallPart; result: ToolResultPart }
+
+function validId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.trim() === value;
+}
+
+function invocation(part: ToolCallPart | ToolResultPart): string | undefined {
+  if (!("invocationId" in part) || part.invocationId === undefined) return undefined;
+  // 显式无效的编号不能降级为按顺序配对。
+  return validId(part.invocationId) ? part.invocationId : "";
+}
+
+function hasLiveMetadata(part: ToolResultPart): boolean {
+  return ("durationMs" in part && part.durationMs !== undefined)
+    || ("precheck" in part && part.precheck !== undefined)
+    || ("permissionSource" in part && part.permissionSource !== undefined)
+    || ("permissionNoteStart" in part && part.permissionNoteStart !== undefined);
+}
+
+/** 实例编号只用于历史配对。完整的旧结果按调用顺序落盘，缺项重号时不猜测归属。 */
+function matchToolResults(calls: ToolCallPart[], rows: MessagePart[][]): Pair[][] {
+  type Entry = { result: ToolResultPart; row: number };
+  type Slot = { call: ToolCallPart; entry?: Entry };
+  type Group = Map<string | undefined, Slot | null>;
+  const byId = new Map<string, Group>();
+  const slots: Slot[] = calls.map((call) => ({ call }));
+  const results: Entry[] = [];
+  let ordered = true;
+  for (const slot of slots) {
+    const id = slot.call.id;
+    const group: Group = byId.get(id) ?? new Map();
+    byId.set(id, group);
+    const key = invocation(slot.call);
+    if (key !== undefined || !validId(id)) ordered = false;
+    if (!validId(id) || key === "") continue;
+    group.set(key, group.has(key) ? null : slot);
+  }
+  rows.forEach((parts, row) => {
+    for (const result of parts) {
+      if (result.type !== "toolResult") continue;
+      const key = invocation(result);
+      const entry = { result, row };
+      results.push(entry);
+      if (key !== undefined || !validId(result.toolCallId) || hasLiveMetadata(result)) ordered = false;
+      if (!validId(result.toolCallId) || key === "") continue;
+      const group = byId.get(result.toolCallId);
+      if (!group) throw new Error(`Tool result has no matching call: ${result.toolCallId}`);
+      const slot = group.get(key);
+      if (!slot) continue;
+      if (slot.entry) {
+        // 同一实例出现多条结果，无法证明哪一条属于本次调用。
+        delete slot.entry;
+        group.set(key, null);
+      } else {
+        slot.entry = entry;
+      }
     }
-    return [
-      {
-        type: "tool-result" as const,
-        toolCallId: part.toolCallId,
-        toolName,
-        output: part.isError
-          ? ({ type: "error-text" as const, value: modelVisibleFailure(part.content) })
-          : ({ type: "text" as const, value: modelVisibleSuccess(part.content) }),
-      },
-    ];
   });
+  if (ordered && results.length === slots.length
+    && results.every(({ result }, i) => result.toolCallId === slots[i]!.call.id)) {
+    results.forEach((entry, i) => { slots[i]!.entry = entry; });
+  }
+  const groups: Pair[][] = [];
+  let previousRow: number | undefined;
+  for (const { call, entry } of slots) {
+    if (!groups.length || previousRow !== entry?.row) groups.push([]);
+    previousRow = entry?.row;
+    groups.at(-1)!.push({ call, result: entry?.result ?? {
+      type: "toolResult", toolCallId: call.id, isError: true,
+      content: "No tool result was recorded. Execution status is unknown. Verify the current state before retrying any action with side effects.",
+    } });
+  }
+  return groups;
+}
+
+function modelToolResult({ call, result }: Pair) {
+  return {
+    type: "tool-result" as const,
+    toolCallId: call.id,
+    toolName: call.toolName,
+    output: result.isError
+      ? ({ type: "error-text" as const, value: modelVisibleFailure(result.content) })
+      : ({ type: "text" as const, value: modelVisibleSuccess(result.content) }),
+  };
 }
 
 /**

@@ -144,13 +144,8 @@ describe("G-04 loop origin propagation", () => {
     expect(permissionEvents(events)[0]).toMatchObject({ origin });
     const invocationId = events.find((event) => event.type === "toolCall")?.invocationId;
     expect(invocationId).toBeTruthy();
-    if (origin.kind === "subagent") {
-      expect(asked[0]?.invocationId).toBe(invocationId);
-      expect(permissionEvents(events)[0]?.invocationId).toBe(invocationId);
-    } else {
-      expect(asked[0]).not.toHaveProperty("invocationId");
-      expect(permissionEvents(events)[0]).not.toHaveProperty("invocationId");
-    }
+    expect(asked[0]?.invocationId).toBe(invocationId);
+    expect(permissionEvents(events)[0]?.invocationId).toBe(invocationId);
   });
 
   it("同一步复用模型调用 ID 时，子代理各工具仍按照自己的作用域、参数和预审结果执行", async () => {
@@ -265,8 +260,10 @@ describe("G-04 loop origin propagation", () => {
 
     expect(Object.hasOwn(asked[0]!, "origin")).toBe(false);
     expect(Object.hasOwn(permissionEvents(events)[0]!, "origin")).toBe(false);
-    expect(asked[0]).not.toHaveProperty("invocationId");
-    expect(permissionEvents(events)[0]).not.toHaveProperty("invocationId");
+    const invocationId = events.find((event) => event.type === "toolCall")?.invocationId;
+    expect(invocationId).toBeTruthy();
+    expect(asked[0]?.invocationId).toBe(invocationId);
+    expect(permissionEvents(events)[0]?.invocationId).toBe(invocationId);
   });
 
   it("preserves a project resolution source on the permission event", async () => {

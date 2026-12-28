@@ -2,6 +2,7 @@
 // 动词（编辑/写入/读取/终端…）+ 标题（文件名/命令）+ 路径 + ±diff 计数。
 import { normalizePermissionPrecheck } from "../../../../shared/permissionRulesIpc";
 import type { MessagePart, PermissionPrecheck, PermissionSource, ToolCallPart, ToolResultPart } from "../../../../shared/ipc";
+import { pairToolCalls } from "../../../../shared/toolPairing";
 
 export const HUMAN_DECISION_SOURCES: ReadonlySet<PermissionSource> = new Set<PermissionSource>([
   "allowOnce", "allowedSession", "denied", "deniedNote", "savedAllow", "savedDeny", "savedDenyNote",
@@ -185,22 +186,8 @@ function permissionProjection(call: ToolCallPart, source: PermissionSource | und
   };
 }
 
-/** 实况按执行编号配对。旧记录和重放结果按调用顺序保存，同一模型编号可以重复。 */
-export function buildToolRows(parts: readonly MessagePart[]): ToolRowModel[] {
-  const calls = parts.filter((p): p is ToolCallPart => p.type === "toolCall");
-  const live = new Map<string, ToolResultPart>();
-  const ordered = new Map<string, ToolResultPart[]>();
-  for (const part of parts) {
-    if (part.type !== "toolResult") continue;
-    if (part.invocationId) live.set(part.invocationId, part);
-    else {
-      const queue = ordered.get(part.toolCallId) ?? [];
-      queue.push(part);
-      ordered.set(part.toolCallId, queue);
-    }
-  }
-  return calls.map((call) => {
-    const result = (call.invocationId ? live.get(call.invocationId) : undefined) ?? ordered.get(call.id)?.shift();
+export function buildToolRows(parts: readonly MessagePart[], streaming = false): ToolRowModel[] {
+  return pairToolCalls(parts, streaming).map(({ call, result }) => {
     const summary = summarize(call);
     const precheck = normalizePermissionPrecheck(result?.precheck);
     return {

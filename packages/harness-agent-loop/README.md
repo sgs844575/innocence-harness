@@ -24,7 +24,7 @@
 
 - 运行时通过 `LoopRunOptions.permissionOrigin` 或直接 `LoopOptions.permissionOrigin` 提供实际发起者；`createRunLoop` 原样转发。
 - 每个权限请求携带可选 `origin`，对应 `permission` 事件携带同名可选字段。未提供时不生成该字段，旧宿主与旧事件保持原语义。
-- 仅子代理的权限请求与 `permission` 事件附加 `invocationId`，与本次工具调用及结果共用执行作用域标识。模型在同一步重复给出调用 ID 时，各调用的参数、资源和回执仍独立。
+- 每次工具调用、权限请求、`permission` 事件和结果共用执行编号 `invocationId`，可区分同一步内重复的模型调用编号。主会话历史保留执行编号用于回放。子代理历史和发给模型的消息不附加此编号。
 - 权限事件中的 `resolution` 保留引擎给出的 `source` / `reasonCode`；循环不推断项目或插件来源。
 - 循环把每次运行的实际 `signal` 作为第三个参数传给 `PermissionEngine.resolveWithDenialNote`。主会话、子代理与直接 `runLoop` 使用同一路径；中止后不再发出新询问，已中止的答复不授权、不审计、不发权限事件，对应工具结果标记为中止。
 - 循环调用 `PermissionEngine.resolveWithDenialNote(request, toolMeta, signal?)`，将非空拒绝附注原样放入本轮对应工具结果的英文说明中。附注不进入权限事件、工具调用事件、子代理结果事件、审计、最近拒绝环或后续调用。

@@ -5,6 +5,7 @@ import type { TurnCompletion } from "@innocenceharness/harness-providers";
 import { DOCUMENT_PREVIEW_TYPE, isContentRef, type Message, type MessagePart, type ToolResultPart } from "@innocenceharness/harness-session";
 import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
 import type { LegacyTurnRecord, SessionMetaRecord, TranscriptRoute, TurnDeltaRecord, TurnRecordV2, TurnRecordV3 } from "./transcript";
+import { orderEmbeddedResults } from "./transcript-tool-order";
 
 /**
  * A decoded message: the canonical harness shape plus any parts whose type is
@@ -116,7 +117,7 @@ function classifyParts(message: { parts: readonly unknown[]; preservedParts?: un
       if (raw.type === "toolResult" && raw.previewRef !== undefined &&
           (raw.isError || !isContentRef(raw.previewRef) || (raw.previewRef.mediaType !== DOCUMENT_PREVIEW_TYPE &&
            !/^image\/(png|jpeg|webp|gif)$/.test(raw.previewRef.mediaType)))) {
-        const { previewRef: _, ...result } = raw;
+        const { previewRef: _ref, images: _images, ...result } = raw;
         parts.push(result);
       } else {
         parts.push(raw);
@@ -166,7 +167,7 @@ export function canonicalizeHistory(rawMessages: readonly unknown[]): DecodedMes
       if (results.length > 0) blocks.push({ role: "user", parts: results });
       results = [];
     };
-    for (const part of parts) {
+    for (const part of orderEmbeddedResults(parts)) {
       if (part.type === "toolResult") {
         flushAssistant();
         results.push(part);

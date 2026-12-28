@@ -221,6 +221,47 @@ describe("session fork store (M1)", () => {
     expect(listSessions().find((session) => session.id === parentId)?.forkedFrom).toBeUndefined();
   });
 
+  it("重号工具乱序返回后，分叉和重启保留调用实例与预览引用，预审不落盘", async () => {
+    const parent = createSession({ title: "工具" });
+    const previewRef = { key: `sha256:${"b".repeat(64)}`, mediaType: "image/png", byteLength: 3 };
+    appendMessage(parent.id, user("u1", "查一下"));
+    appendMessage(parent.id, {
+      id: "a1", role: "assistant", createdAt: 2,
+      parts: [
+        { type: "toolCall", id: "same", invocationId: "one", toolName: "Read", args: { path: "a.ts" } },
+        { type: "toolCall", id: "same", invocationId: "two", toolName: "Read", args: { path: "b.png" } },
+        { type: "toolResult", toolCallId: "same", invocationId: "two", content: "image", isError: false,
+          previewRef, precheck: { decision: "allow", reason: "live only" } },
+        { type: "toolResult", toolCallId: "same", invocationId: "one", content: "source", isError: false },
+      ],
+    });
+    const fork = (await forkSession(parent.id))!;
+    const raw = readFileSync(forkFile(fork), "utf8");
+    expect(raw).not.toContain("live only");
+    expect(raw).toContain('"invocationId":"two"');
+    initSessionStore(dir);
+    expect(listMessages(fork.id)[1]?.parts).toMatchObject([
+      { invocationId: "one" }, { invocationId: "two" },
+      { invocationId: "one", content: "source" }, { invocationId: "two", previewRef, content: "image" },
+    ]);
+  });
+
+  it("显式无效的实例编号不能在恢复或分叉后被当成无编号旧记录", async () => {
+    const parent = createSession({ title: "无效编号" });
+    await fsp.writeFile(forkFile(parent), JSON.stringify({
+      type: "turn", at: new Date().toISOString(), history: [
+        { role: "user", parts: [{ type: "text", text: "read" }] },
+        { role: "assistant", parts: [{ type: "toolCall", id: "same", invocationId: 7, toolName: "Read", args: {} }] },
+        { role: "user", parts: [{ type: "toolResult", toolCallId: "same", invocationId: " ", content: "file" }] },
+      ],
+    }) + "\n", "utf8");
+    initSessionStore(dir);
+    const invalid = [{ invocationId: "" }, { invocationId: "" }];
+    expect(listMessages(parent.id)[1]?.parts).toMatchObject(invalid);
+    const fork = (await forkSession(parent.id))!;
+    expect(listMessages(fork.id)[1]?.parts).toMatchObject(invalid);
+  });
+
   it("keeps tool parts through a fork", async () => {
     const parent = createSession({ title: "工具" });
     appendMessage(parent.id, user("u1", "查一下"));
@@ -238,6 +279,50 @@ describe("session fork store (M1)", () => {
     const messages = listMessages(fork!.id);
     expect(messages).toHaveLength(2);
     expect(messages[1]?.parts.map((p) => p.type)).toEqual(["toolCall", "toolResult", "text"]);
+  });
+
+  it.each(["fork", "rewind"])("旧实况重号不能在 %s 去掉附属字段后获得猜测的配对", async (mode) => {
+    const parent = createSession({ title: "旧实况" });
+    appendMessage(parent.id, user("u1", "查一下"));
+    appendMessage(parent.id, {
+      id: "a1", role: "assistant", createdAt: 2,
+      parts: [
+        { type: "toolCall", id: "same", toolName: "Read", args: { path: "a" } },
+        { type: "toolCall", id: "same", toolName: "Read", args: { path: "b" } },
+        { type: "toolResult", toolCallId: "same", content: "second", durationMs: 6, isError: false },
+        { type: "toolResult", toolCallId: "same", content: "first", isError: false },
+      ],
+    });
+    const target = mode === "fork" ? (await forkSession(parent.id))! : parent;
+    if (mode === "rewind") {
+      appendMessage(parent.id, user("edit", "改写"));
+      truncateMessagesFrom(parent.id, "edit");
+    }
+    initSessionStore(dir);
+    expect(listMessages(target.id)[1]!.parts.slice(2)).toMatchObject([
+      { content: "second", invocationId: "" }, { content: "first", invocationId: "" },
+    ]);
+  });
+
+  it.each(["fork", "rewind"])("先结束再复用旧编号的调用在 %s 后分别保留其完整结果", async (mode) => {
+    const parent = createSession();
+    appendMessage(parent.id, user("u1", "read"));
+    const call = (id: string) => ({ type: "toolCall" as const, id, toolName: "Read", args: {} });
+    const reply = (toolCallId: string, content: string) => ({
+      type: "toolResult" as const, toolCallId, content, isError: false, durationMs: 1,
+    });
+    appendMessage(parent.id, {
+      id: "a1", role: "assistant", createdAt: 2,
+      parts: [call("a"), call("b"), reply("a", "one"), call("a"), reply("b", "slow"), reply("a", "two")],
+    });
+    const target = mode === "fork" ? (await forkSession(parent.id))! : parent;
+    if (mode === "rewind") {
+      appendMessage(parent.id, user("edit", "next"));
+      truncateMessagesFrom(parent.id, "edit");
+    }
+    const history = decodeTranscript(readFileSync(forkFile(target), "utf8")).history;
+    expect(history.map((m) => m.parts.map((p) => p.type === "toolCall" ? p.id :
+      p.type === "toolResult" ? p.content : p.type))).toEqual([["text"], ["a", "b"], ["one", "slow"], ["a"], ["two"]]);
   });
 });
 

@@ -91,6 +91,46 @@ describe("legacy transcript decoding", () => {
     ]);
   });
 
+  it.each(["repeat", "unique", "legacy"])("并行调用交错时保留整批结果，下一步独立，编号 %s", (mode) => {
+    const call = (invocationId: string) => ({
+      type: "toolCall" as const, id: mode === "repeat" ? "same" : invocationId,
+      ...(mode === "legacy" ? {} : { invocationId }), toolName: "Read", args: {},
+    });
+    const result = (invocationId: string) => ({
+      type: "toolResult" as const, toolCallId: call(invocationId).id,
+      ...(mode === "legacy" ? {} : { invocationId }), content: invocationId,
+    });
+    const previewRef = { key: `sha256:${"a".repeat(64)}`, mediaType: "image/png", byteLength: 1 };
+    const messages: Message[] = [
+      { role: "user", parts: [{ type: "text", text: "read" }] },
+      { role: "assistant", parts: [
+        call("slow"), call("denied"), result("denied"), call("fast"), result("fast"),
+        { ...result("slow"), previewRef }, call("next"), result("next"), { type: "text", text: "done" },
+      ] },
+    ];
+    const history = decodeTranscript(encodeTurnV2("t", "t", messages)).history;
+    expect(history.map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant", "user", "assistant"]);
+    expect(history[1]?.parts).toEqual([call("slow"), call("denied"), call("fast")]);
+    expect(history[2]?.parts).toEqual([{ ...result("slow"), previewRef }, result("denied"), result("fast")]);
+    expect(history[3]?.parts).toEqual([call("next")]);
+    expect(history[4]?.parts).toEqual([result("next")]);
+  });
+
+  it("无效或失败的预览降级为文字，不能把附带字节当成旧版独立图片", () => {
+    const images = [{ mediaType: "image/png", data: "WQ==" }];
+    const result = { type: "toolResult", toolCallId: "x", content: "read", images };
+    const previewRef = { key: `sha256:${"a".repeat(64)}`, mediaType: "image/png", byteLength: 1 };
+    const block = canonicalizeHistory([{ role: "user", parts: [
+      { ...result, previewRef: {} }, { ...result, isError: true, previewRef }, { ...result, isError: true },
+    ] }])[0]!;
+    for (const part of block.parts.slice(0, 2)) {
+      expect(part).toMatchObject({ content: "read" });
+      expect(part).not.toHaveProperty("previewRef");
+      expect(part).not.toHaveProperty("images");
+    }
+    expect(block.parts[2]).toMatchObject({ images });
+  });
+
   it("UI 归并工具结果形状与 canonical 形状解码为同一逻辑轮", () => {
     const uiMessages: Message[] = [
       { role: "user", parts: [{ type: "text", text: "跑测试" }] },

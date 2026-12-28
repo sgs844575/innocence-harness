@@ -13,6 +13,7 @@ import {
   staticSpineSuite,
   type AgentSession,
   type HarnessSettings,
+  type LiveToolPart,
   type PermissionAsk,
   type PluginFactoryContext,
   type RuntimeHooks,
@@ -53,7 +54,7 @@ function readToolPlugin(executed: () => void): HarnessPlugin {
 function recordingHooks(answer: "allow" | { response: "deny"; note: string }) {
   const asks: Array<{ sessionId: string; messageId: string; ask: PermissionAsk }> = [];
   const receipts: RuntimePermissionEvent[] = [];
-  const tools: Array<{ messageId: string; part: unknown }> = [];
+  const tools: Array<{ messageId: string; part: LiveToolPart }> = [];
   const requests: Array<{ messageId: string; messages: Message[] }> = [];
   const errors: string[] = [];
   const hooks: RuntimeHooks = {
@@ -131,9 +132,14 @@ describe("G-09a runtime precheck", () => {
       expect(executions).toBe(1);
       expect(classificationInputs).toHaveLength(1);
       expect(classificationInputs[0]).not.toHaveProperty("request.toolCallId");
+      expect(classificationInputs[0]).not.toHaveProperty("request.invocationId");
+      const invocationId = recorded.tools[0]?.part.invocationId;
+      expect(invocationId).toBeTruthy();
+      expect(recorded.tools.map(({ part }) => part.invocationId)).toEqual([invocationId, invocationId]);
       expect(recorded.receipts).toEqual([{
         type: "permission",
         id: "call_1",
+        invocationId,
         toolName: "Read",
         origin: { kind: "main", routeId: "main" },
         resolution: { via: "classifier", decision: "allow", precheck },
@@ -155,6 +161,12 @@ describe("G-09a runtime precheck", () => {
       )));
       expect(historyTexts(decoded.history).filter((text) => text === "Read guide.md")).toHaveLength(1);
       expect(JSON.stringify(decoded.history)).toContain("guide contents");
+      const saved = decoded.history.flatMap((message) => message.parts)
+        .filter((part) => part.type === "toolCall" || part.type === "toolResult");
+      expect(saved).toMatchObject([
+        { type: "toolCall", id: "call_1", invocationId },
+        { type: "toolResult", toolCallId: "call_1", invocationId },
+      ]);
     } finally {
       await runtime?.disposeAll();
       await fs.rm(root, { recursive: true, force: true });
@@ -201,23 +213,22 @@ describe("G-09a runtime precheck", () => {
         expect(recorded.asks[0]!.messageId).toBe("message-fallback");
         expect(recorded.asks[0]!.ask.call).toMatchObject(readRequest);
         expect(recorded.asks[0]!.ask.call.precheck).toEqual(precheck);
+        const invocationId = recorded.asks[0]!.ask.call.invocationId;
+        expect(invocationId).toBeTruthy();
+        expect(recorded.tools.map(({ part }) => part.invocationId)).toEqual([invocationId, invocationId]);
         expect(recorded.receipts).toEqual([{
           type: "permission",
           id: "call_1",
+          invocationId,
           toolName: "Read",
           origin: { kind: "main", routeId: "main" },
           resolution: { via: "ask", decision: "deny", precheck },
         }]);
         expect(JSON.stringify(recorded.asks)).not.toContain(DENIAL_NOTE);
         expect(JSON.stringify(recorded.receipts)).not.toContain(DENIAL_NOTE);
-        const result = recorded.tools.find(({ part }) => (
-          typeof part === "object" && part !== null && "type" in part && part.type === "toolResult"
-        ));
-        expect(result?.part).toMatchObject({ type: "toolResult", isError: true });
-        const content = result?.part && typeof result.part === "object" && "content" in result.part
-          ? String(result.part.content)
-          : "";
-        expect(content).toContain(DENIAL_NOTE);
+        expect(recorded.tools[1]?.part).toMatchObject({
+          type: "toolResult", isError: true, content: expect.stringContaining(DENIAL_NOTE),
+        });
       } finally {
         await runtime?.disposeAll();
         await fs.rm(root, { recursive: true, force: true });
