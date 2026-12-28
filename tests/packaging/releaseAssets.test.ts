@@ -5,12 +5,14 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createPackage } from "@electron/asar";
 import { releaseVersion, stageRelease } from "../../scripts/packaging/releaseAssets.ts";
+import { latestStable } from "../../src/main/appUpdateFeed";
 
 const roots: string[] = [];
 const version = "0.1.16";
 const bundle = `InnocenceHarness-${version}-full.nupkg`;
 const zip = `InnocenceHarness-win32-x64-${version}.zip`;
 const setup = "InnocenceHarnessSetup.exe";
+const updateChecksum = createHash("sha1").update("package").digest("hex");
 
 async function fixture(appVersion = version) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "release-assets-"));
@@ -24,7 +26,7 @@ async function fixture(appVersion = version) {
   await createPackage(source, path.join(resources, "app.asar"));
   await fs.writeFile(path.join(installer, setup), "installer");
   await fs.writeFile(path.join(installer, bundle), "package");
-  await fs.writeFile(path.join(installer, "RELEASES"), `AABBCC ${bundle} 7\r\n`);
+  await fs.writeFile(path.join(installer, "RELEASES"), `${updateChecksum.toUpperCase()} ${bundle} 7\r\n`);
   await fs.writeFile(path.join(portable, zip), "archive");
   return { root, installer, portable };
 }
@@ -66,11 +68,25 @@ describe("发布文件", () => {
     await expect(stageRelease(root, version)).rejects.toThrow(/0\.1\.5/);
   });
 
-  it.each(["missing", "empty", "stale"])('拒绝不完整的发布文件 %s', async (failure) => {
+  it("发布清单能被客户端识别，仅提示升级到较新的稳定版本", async () => {
+    const { root } = await fixture();
+    await stageRelease(root, version);
+    const manifest = await fs.readFile(path.join(root, "release", "RELEASES"), "utf8");
+    const check = (current: string) => latestStable(current, async () => new Response(manifest), new AbortController().signal);
+    await expect(check("0.1.15")).resolves.toBe(version);
+    await expect(check(version)).resolves.toBeUndefined();
+    await expect(check("0.1.17")).resolves.toBeUndefined();
+  });
+
+  it.each(["missing", "empty", "stale", "same-size", "invalid-hash", "extra-row", "oversized"])('拒绝不完整的发布文件 %s', async (failure) => {
     const { root, installer, portable } = await fixture();
     if (failure === "missing") await fs.unlink(path.join(portable, zip));
     if (failure === "empty") await fs.truncate(path.join(installer, setup));
-    if (failure === "stale") await fs.writeFile(path.join(installer, "RELEASES"), "AABBCC stale.nupkg 7");
+    if (failure === "stale") await fs.writeFile(path.join(installer, "RELEASES"), `${updateChecksum} stale.nupkg 7`);
+    if (failure === "same-size") await fs.writeFile(path.join(installer, bundle), "changed");
+    if (failure === "invalid-hash") await fs.writeFile(path.join(installer, "RELEASES"), `AABBCC ${bundle} 7`);
+    if (failure === "extra-row") await fs.appendFile(path.join(installer, "RELEASES"), `${updateChecksum} ${bundle} 7`);
+    if (failure === "oversized") await fs.appendFile(path.join(installer, "RELEASES"), " ".repeat(4096));
     await expect(stageRelease(root, version)).rejects.toThrow();
     await expect(fs.stat(path.join(root, "release", "SHA256SUMS"))).rejects.toThrow();
   });

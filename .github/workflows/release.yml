@@ -34,9 +34,31 @@ jobs:
       - run: npm run typecheck
       - run: npm run typecheck:packages
       - run: npx --no-install vitest run tests/packaging scripts/packaging
+      - run: npm run build:plugins
+      - name: 验证会话恢复、权限、自动化、文件回放、费用与更新
+        run: >-
+          npx --no-install vitest run --maxWorkers=4
+          packages/harness-agent-loop packages/harness-ai-runtime packages/harness-electron
+          packages/harness-automation packages/secure-storage-node packages/tools-fs/tests/read
+          src/main/session src/main/automation src/main/manualAutomation src/main/harnessGlue
+          src/main/settings src/main/writeSettingsAtomic src/main/credentialStore src/main/runtimeHooks
+          src/main/permissionPrecheck src/main/subagentPrecheck src/main/pluginCatalogIpc
+          src/main/ipc.sidebar src/main/readImage src/main/appUpdate
+          src/webview/src/App.modelCost
+          src/webview/src/components/AutomationView src/webview/src/components/CallTraceDialog
+          src/webview/src/components/chat/toolPairing src/webview/src/components/chat/DocumentPreview
+          src/webview/src/components/ChatView.cost src/webview/src/components/settings/ModelsPanel
+          src/webview/src/state/automationTargets src/webview/src/state/chatStream
+          src/webview/src/state/useChatStream src/webview/src/state/useSessionCost
       # make 自带打包步骤，单独运行 package 会触发本地版本自增。
       - run: npm run make -- --platform=win32 --arch=x64
+      - name: 核对程序入口、运行库及插件资源
+        run: node --experimental-strip-types scripts/packaging/verifyRuntimeResources.ts
       - run: npm run package:smoke
+      - name: 验证成品加载外部界面
+        env:
+          INNOCENCEHARNESS_TEST_EXTERNAL_UI_PACKAGE_DIR: ${{ github.workspace }}\out\InnocenceHarness-win32-x64
+        run: npx --no-install vitest run tests/external-ui.acceptance.test.ts
       - run: npx --no-install vitest run tests/packaged-exit
       - name: 核对应用版本并生成校验清单
         run: node --experimental-strip-types scripts/packaging/releaseAssets.ts stage

@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const appDirectory = "InnocenceHarness-win32-x64";
+const maxManifestBytes = 4096;
 const require = createRequire(import.meta.url);
 const { valid } = require("semver") as { valid(input: string): string | null };
 const { extractFile } = require("@electron/asar") as typeof import("@electron/asar");
@@ -20,8 +21,8 @@ export function releaseVersion(ref: string): string {
   return version;
 }
 
-async function checksum(file: string): Promise<string> {
-  const hash = createHash("sha256");
+async function checksum(file: string, algorithm: "sha256" | "sha1" = "sha256"): Promise<string> {
+  const hash = createHash(algorithm);
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest("hex");
 }
@@ -43,11 +44,15 @@ export async function stageRelease(out: string, version: string): Promise<void> 
   ];
   for (const file of files) {
     const info = await lstat(file);
-    if (!info.isFile() || !info.size) throw new Error(`无效发布文件 ${file}`);
+    if (!info.isFile() || !info.size || (file === manifest && info.size > maxManifestBytes)) {
+      throw new Error(`无效发布文件 ${file}`);
+    }
   }
   const index = (await readFile(manifest, "utf8")).trim();
   const size = (await lstat(path.join(installer, update))).size;
-  if (index.includes("\n") || !index.endsWith(` ${update} ${size}`)) {
+  // 更新协议要求首列匹配完整更新包的摘要。发布附件仍单独生成 SHA256SUMS。
+  const digest = await checksum(path.join(installer, update), "sha1");
+  if (index.slice(0, digest.length).toLowerCase() !== digest || index.slice(digest.length) !== ` ${update} ${size}`) {
     throw new Error("更新清单与当前版本的更新包不一致");
   }
 
