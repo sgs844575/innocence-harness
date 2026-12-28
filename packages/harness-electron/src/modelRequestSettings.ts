@@ -1,4 +1,6 @@
-import { pickModelRequestOptions, reasoningOptionIssue, type ModelRequestOptions, type ProviderModel } from "@innocenceharness/harness-providers";
+import {
+  apiFormatOf, pickModelRequestOptions, reasoningLevelIssue, reasoningOptionIssue, type ModelRequestOptions, type ProviderModel,
+} from "@innocenceharness/harness-providers";
 import { presetEffortFixed, type ModelInfo } from "./modelPresets";
 import { syncModelCapabilities } from "./modelConfiguration";
 import type { ProviderProfile } from "./settings";
@@ -40,19 +42,25 @@ function capabilitiesOf(model: ModelInfo): NonNullable<ProviderModel["capabiliti
   return result;
 }
 
+export function modelEffortFixed(profile: Pick<ProviderProfile, "name" | "apiFormat">, model: ModelInfo): boolean {
+  // 单价、名称等变动也会置 dirty。只有模型自身提供了思考配置才覆盖固定档位。
+  const ownReasoning = (model.source !== "preset" || model.dirty) && (model.reasoningEfforts?.length || model.defaultReasoningEffort ||
+    model.reasoningTokenBudget || model.reasoningParamMap);
+  return !ownReasoning && presetEffortFixed(profile.name, model.id, profile.apiFormat);
+}
+
 export function modelRequestSettings(profile: ProviderProfile, id: string, legacyEffort?: string): ModelInvocationOptions {
   const matches = profile.models.filter((model) => model.id === id);
   if (matches.length !== 1) throw new Error("Model selection is ambiguous or unavailable");
   const model = syncModelCapabilities(matches[0]!);
   const capabilities = capabilitiesOf(model);
-  // 单价、名称等变动也会置 dirty。只有模型自身提供了思考配置才覆盖固定档位。
-  const ownReasoning = model.dirty && (model.reasoningEfforts?.length || model.defaultReasoningEffort ||
-    model.reasoningTokenBudget || model.reasoningParamMap);
-  const fixed = model.source === "preset" && !ownReasoning && presetEffortFixed(profile.name, id, profile.apiFormat);
+  const fixed = modelEffortFixed(profile, model);
   const allowed = (level?: string) => level && (!model.reasoningEfforts || model.reasoningEfforts.includes(level)) ? level : undefined;
+  // 旧的全局偏好仅在当前接口和额度下有效，不能让调整上限后的模型无法调用。
   const selected = model.reasoning === false || fixed ? undefined :
     allowed(model.selectedReasoningEffort) ?? allowed(model.defaultReasoningEffort) ??
-      (model.selectedReasoningEffort === undefined ? allowed(legacyEffort) : undefined);
+      (model.selectedReasoningEffort === undefined && !reasoningLevelIssue(profile, model, legacyEffort)
+        ? allowed(legacyEffort) : undefined);
   const mapped = wireReasoningEffort([model], id, selected);
   const effort = (selected === "off" || selected === "none") && mapped !== "none" ? "off" : mapped;
   const disabled = fixed || model.reasoning === false || selected === "off" || selected === "none" ||
@@ -73,7 +81,5 @@ export function modelRequestSettings(profile: ProviderProfile, id: string, legac
 export function unsupportedModelRequest(profile: ProviderProfile, config: ModelInvocationOptions): boolean {
   const { capabilities } = config;
   if (capabilities?.inputText === false || capabilities?.outputText === false) return true;
-  const format = profile.apiFormat ?? (profile.kind === "anthropic" ? "messages" :
-    profile.kind === "google" ? "native-generative" : "chat-completions");
-  return Boolean(reasoningOptionIssue(format, config));
+  return Boolean(reasoningOptionIssue(apiFormatOf(profile), config));
 }

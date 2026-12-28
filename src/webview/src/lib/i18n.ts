@@ -11,6 +11,7 @@ import { uiRefreshEn, uiRefreshZh } from "./uiRefreshI18n";
 import { permissionEn, permissionZh } from "./permissionI18n";
 import { modelCostEn, modelCostZh } from "./modelCostI18n";
 import { modelConnectionEn, modelConnectionZh } from "./modelConnectionI18n";
+import { modelEditorEn, modelEditorZh } from "./modelEditorI18n";
 import { forkEn, forkZh } from "./forkI18n";
 import { documentEnUS, documentZhCN } from "./documentI18n";
 
@@ -18,6 +19,7 @@ export const zhCN: Dict = {
   ...uiRefreshZh,
   ...permissionZh,
   ...modelConnectionZh,
+  ...modelEditorZh,
   ...modelCostZh,
   ...forkZh,
   ...documentZhCN,
@@ -679,6 +681,7 @@ export const enUS: Dict = {
   ...uiRefreshEn,
   ...permissionEn,
   ...modelConnectionEn,
+  ...modelEditorEn,
   ...modelCostEn,
   ...forkEn,
   ...documentEnUS,

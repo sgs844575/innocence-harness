@@ -1,5 +1,25 @@
 import { isModelParameters } from "./model-parameters";
-import type { ApiFormat } from "./apiFormat";
+import { apiFormatOf, type ApiFormat } from "./apiFormat";
+
+/** 保存、选择和调用共用档位校验。这里的 level 是模型声明的名称，映射后再校验协议值。 */
+export function reasoningLevelIssue(
+  profile: Parameters<typeof apiFormatOf>[0],
+  model: {
+    reasoningParamMap?: Record<string, string>;
+    reasoningTokenBudget?: number;
+    maxOutput?: number;
+    contextWindow?: number;
+  },
+  level?: string,
+) {
+  const map = model.reasoningParamMap;
+  const mapped = !!(level && map && Object.hasOwn(map, level));
+  const effort = level === "off" || level === "none" ? "off" : mapped ? map![level!] : level;
+  return reasoningOptionIssue(apiFormatOf(profile), {
+    reasoningEffort: effort, reasoningEffortMapped: mapped,
+    reasoningTokenBudget: model.reasoningTokenBudget, contextWindow: model.contextWindow, maxTokens: model.maxOutput,
+  });
+}
 import type { ModelRequestOptions } from "./types";
 
 /** 档位取已映射的接口值。显式预算优先于档位，关闭时两个值都不启用。 */

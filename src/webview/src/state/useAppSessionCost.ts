@@ -1,7 +1,7 @@
 // G-03a 会话费用与单价编辑：轮边界刷新、精确模型定位、会话隔离与弹窗回焦。
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatMessage, ModelInfo, ModelPrices, SessionCostEstimate, TurnCostEstimate } from "../../../shared/ipc";
-import type { HarnessSettingsPatch } from "../../../shared/settingsPatch";
+import type { HarnessSettingsPatch, ModelConfigurationMutation } from "../../../shared/settingsPatch";
 import { useSessionCost } from "./useSessionCost";
 
 interface ModelRatesTarget {
@@ -42,6 +42,7 @@ export function useAppSessionCost({
   cost?: SessionCostEstimate;
   editCost?: (turn: TurnCostEstimate) => void;
   saveModelRates?: (profileId: string, modelId: string, prices: ModelPrices) => Promise<void>;
+  saveModelConfiguration: (mutation: ModelConfigurationMutation) => Promise<void>;
   ratesTarget: ModelRatesTarget | null;
   closeRates: () => void;
   saveRates: (prices: ModelPrices) => Promise<void>;
@@ -66,12 +67,18 @@ export function useAppSessionCost({
     if (!settingsViewOpen) refresh();
   }, [refresh, settingsViewOpen]);
 
-  const saveModelRates = useCallback(async (profileId: string, modelId: string, prices: ModelPrices): Promise<void> => {
+  const saveAndRefresh = useCallback(async (changes: HarnessSettingsPatch): Promise<void> => {
     const targetSession = activeSessionRef.current;
-    await patch({ modelRates: { profileId, modelId, prices } });
+    await patch(changes);
     // 宿主已提交最新单价：强制新请求，不复用保存前的在途结果。
     if (targetSession !== null && targetSession === activeSessionRef.current) sessionCost.refresh(true);
   }, [patch, sessionCost.refresh]);
+
+  const saveModelRates = useCallback((profileId: string, modelId: string, prices: ModelPrices) =>
+    saveAndRefresh({ modelRates: { profileId, modelId, prices } }), [saveAndRefresh]);
+
+  const saveModelConfiguration = useCallback((modelConfiguration: ModelConfigurationMutation) =>
+    saveAndRefresh({ modelConfiguration }), [saveAndRefresh]);
 
   const editCost = useCallback((turn: TurnCostEstimate) => {
     if (turn.editable !== true || turn.providerId === undefined || turn.modelId === undefined) return;
@@ -112,6 +119,7 @@ export function useAppSessionCost({
     cost: sessionCost.cost,
     editCost,
     saveModelRates,
+    saveModelConfiguration,
     ratesTarget,
     closeRates,
     saveRates,

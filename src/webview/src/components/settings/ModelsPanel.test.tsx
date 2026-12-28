@@ -77,7 +77,7 @@ function targetButton(modelId: string): HTMLButtonElement {
 }
 
 function rateButton(modelId: string): HTMLButtonElement {
-  const button = screen.getAllByRole("button", { name: "settings.models.rates.edit" })
+  const button = screen.getAllByRole("button", { name: /settings\.models\.rates\.edit/ })
     .find((item) => item.getAttribute("title") === `settings.models.rates.editorLabel:${modelId}`);
   expect(button, `缺少单价入口 ${modelId}`).toBeTruthy();
   return button as HTMLButtonElement;
@@ -487,11 +487,11 @@ describe("ModelsPanel G-03a", () => {
     fireEvent.click(screen.getByRole("button", { name: /Provider B/ }));
     expect(screen.getByRole("button", { name: "settings.models.fetch" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "settings.models.fetch" }));
-    expect(await screen.findByRole("dialog", { name: "settings.models.import.title" })).toHaveTextContent("Model B new");
+    expect(await screen.findByRole("dialog", { name: "settings.models.editor.import" })).toHaveTextContent("model-b-new");
 
     await act(async () => pending.resolve([{ id: "model-a-stale", name: "Model A stale", source: "fetch" }]));
-    expect(screen.getByRole("dialog", { name: "settings.models.import.title" })).toHaveTextContent("Model B new");
-    expect(screen.getByRole("dialog", { name: "settings.models.import.title" })).not.toHaveTextContent("Model A stale");
+    expect(screen.getByRole("dialog", { name: "settings.models.editor.import" })).toHaveTextContent("model-b-new");
+    expect(screen.getByRole("dialog", { name: "settings.models.editor.import" })).not.toHaveTextContent("model-a-stale");
     expect(screen.queryByText("settings.models.fetch.failed")).toBeNull();
     expect(screen.queryByText("settings.models.fetch.noNew")).toBeNull();
   });
@@ -518,7 +518,7 @@ describe("ModelsPanel G-03a", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /智谱开放平台/ }));
     await act(async () => empty.resolve([]));
-    expect(screen.queryByRole("dialog", { name: "settings.models.import.title" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "settings.models.editor.import" })).toBeNull();
     expect(screen.queryByText("settings.models.fetch.noNew")).toBeNull();
     expect(screen.getByRole("button", { name: "settings.models.fetch" })).toBeEnabled();
   });
@@ -595,7 +595,7 @@ describe("ModelsPanel G-03a", () => {
 
     await waitFor(() => expect(screen.getByText("settings.models.fetch.noNew")).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Model A" })).toBeInTheDocument();
-    expect(screen.queryByRole("dialog", { name: "settings.models.import.title" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "settings.models.editor.import" })).toBeNull();
     expect(onPatchSettings).not.toHaveBeenCalled();
   });
 });
@@ -762,20 +762,94 @@ describe("ModelsPanel", () => {
     expect(JSON.stringify(patch.providerProfiles)).toContain('"enabled":false');
   });
 
-  it("弹窗添加模型（ID + 上下文窗口 + 图片输入）", () => {
+  it("弹窗添加模型（ID + 上下文窗口 + 图片输入）", async () => {
     const onPatchSettings = vi.fn();
     renderPanel({ onPatchSettings });
     fireEvent.click(screen.getByRole("button", { name: "settings.models.addModel" }));
-    const dialog = screen.getByRole("dialog", { name: "settings.models.dialog.title" });
-    fireEvent.change(screen.getByPlaceholderText("settings.models.dialog.modelId"), { target: { value: "glm-4.5-air" } });
-    fireEvent.change(within(dialog).getByLabelText("settings.models.dialog.contextWindow"), { target: { value: "131072" } });
-    fireEvent.click(screen.getByRole("checkbox", { name: "settings.models.dialog.image" }));
-    fireEvent.click(within(dialog).getByRole("button", { name: "settings.models.save" }));
-    const patch = onPatchSettings.mock.calls[0]![0];
-    const text = JSON.stringify(patch.providerProfiles);
-    expect(text).toContain("glm-4.5-air");
-    expect(text).toContain('"contextWindow":131072');
-    expect(text).toContain('"vision":true');
+    const dialog = within(screen.getByRole("dialog", { name: "settings.models.editor.add" }));
+    fireEvent.change(dialog.getByRole("textbox", { name: "settings.models.editor.id" }), { target: { value: "new-model" } });
+    fireEvent.change(dialog.getByRole("textbox", { name: "settings.models.editor.contextWindow" }), { target: { value: "131072" } });
+    fireEvent.click(dialog.getByRole("tab", { name: "settings.models.editor.capabilities" }));
+    const inputs = dialog.getByRole("group", { name: "settings.models.editor.inputs" });
+    fireEvent.click(within(inputs).getByRole("button", { name: "settings.models.editor.image" }));
+    fireEvent.click(dialog.getByRole("button", { name: "settings.models.editor.save" }));
+    await waitFor(() => expect(onPatchSettings).toHaveBeenCalledOnce());
+    expect(onPatchSettings.mock.calls[0][0]).toMatchObject({ modelConfiguration: {
+      op: "add", profileId: "p1", models: [{ id: "new-model", contextWindow: 131072, vision: true }],
+    } });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("编辑完整配置按原服务提交，重试使用未丢失的草稿，关闭后回焦原行", async () => {
+    const onSaveModelConfiguration = vi.fn(async () => {}).mockRejectedValueOnce(new Error("sensitive failure"));
+    const onPatchSettings = vi.fn();
+    const settings = g03Settings([{ id: "same", source: "manual" }, { id: "other", source: "manual", maxInput: 25 }]);
+    settings.profiles.push({ ...settings.profiles[0], id: "p2" });
+    renderPanel({ settings, onPatchSettings, onSaveModelConfiguration });
+    const trigger = screen.getByRole("button", { name: "settings.models.editor.edit · other" });
+    fireEvent.click(trigger);
+    const dialog = within(screen.getByRole("dialog", { name: "settings.models.editor.edit" }));
+    const field = dialog.getByRole("textbox", { name: "settings.models.editor.maxInput" });
+    fireEvent.change(field, { target: { value: "100" } });
+    const save = dialog.getByRole("button", { name: "settings.models.editor.save" });
+    fireEvent.click(save);
+    expect(await dialog.findByRole("alert")).not.toHaveTextContent("sensitive failure");
+    expect(field).toHaveValue("100");
+    fireEvent.click(save);
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(onPatchSettings).not.toHaveBeenCalled();
+    expect(onSaveModelConfiguration).toHaveBeenCalledTimes(2);
+    expect(onSaveModelConfiguration).toHaveBeenLastCalledWith({
+      op: "edit", profileId: "p1", modelId: "other", changes: { maxInput: 100 }, expected: { maxInput: 25 },
+    });
+  });
+
+  it("取消删除不提交，失败时可重试，始终只删除一个目标", async () => {
+    const onSaveModelConfiguration = vi.fn(async () => {}).mockRejectedValueOnce(new Error("sensitive failure"));
+    renderPanel({ onSaveModelConfiguration });
+    const trigger = screen.getByRole("button", { name: /settings.models.deleteModel/ });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("button", { name: "settings.models.editor.cancel" }));
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(onSaveModelConfiguration).not.toHaveBeenCalled();
+    fireEvent.click(trigger);
+    const remove = screen.getByRole("button", { name: "settings.models.editor.remove" });
+    fireEvent.click(remove);
+    expect(await screen.findByRole("alert")).not.toHaveTextContent("sensitive failure");
+    fireEvent.click(remove);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(onSaveModelConfiguration).toHaveBeenLastCalledWith({ op: "remove", profileId: "p1", modelId: baseSettings.activeModel });
+  });
+
+  it("同服务的密钥和地址回执保留在编草稿，使用最新接口校验且仍按打开时原值防冲突", async () => {
+    const onSaveModelConfiguration = vi.fn(async () => {});
+    const panel = (apiKey: string, apiFormat: "messages" | "responses", name: string) => {
+      const settings = g03Settings([{
+        id: "test", name, source: "manual", reasoning: true, reasoningTokenBudget: 1024, maxOutput: 2048,
+      }]);
+      Object.assign(settings.profiles[0], { apiKey, apiFormat, baseURL: "https://example.invalid/" + apiKey });
+      return <ModelsPanel t={t} settings={settings} onPatchSettings={vi.fn()} onSaveModelConfiguration={onSaveModelConfiguration} />;
+    };
+    const { rerender } = render(panel("first", "messages", "Original"));
+    fireEvent.click(screen.getByRole("button", { name: "settings.models.editor.edit · test" }));
+    const field = screen.getByRole("textbox", { name: "settings.models.editor.nameModel" });
+    fireEvent.change(field, { target: { value: "My draft" } });
+    rerender(panel("changed", "messages", "Original"));
+    expect(field).toBeInTheDocument();
+    expect(field).toHaveValue("My draft");
+    rerender(panel("changed", "responses", "Later"));
+    const save = screen.getByRole("button", { name: "settings.models.editor.save" });
+    fireEvent.click(save);
+    expect(screen.getByRole("alert")).toHaveTextContent("settings.models.editor.budgetUnsupported");
+    expect(onSaveModelConfiguration).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole("textbox", { name: "settings.models.editor.budget" }), { target: { value: "" } });
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(onSaveModelConfiguration).toHaveBeenCalledWith({
+      op: "edit", profileId: "p1", modelId: "test",
+      changes: { name: "My draft", reasoningTokenBudget: null },
+      expected: { name: "Original", reasoningTokenBudget: 1024 },
+    });
   });
 
   it("从预设添加供应商并选中", () => {
@@ -809,17 +883,22 @@ describe("ModelsPanel", () => {
     expect(input.value).toBe("sk-test");
   });
 
-  it("删除模型与供应商", () => {
+  it("删除模型需确认，删除后聚焦添加，供应商仍单独删除", async () => {
     const onPatchSettings = vi.fn();
     renderPanel({ onPatchSettings });
     fireEvent.click(screen.getByRole("button", { name: /settings.models.deleteModel/ }));
-    expect(JSON.stringify(onPatchSettings.mock.calls[0]![0].providerProfiles)).not.toContain("glm-4.6");
+    const dialog = screen.getByRole("dialog", { name: "settings.models.editor.delete" });
+    expect(onPatchSettings).not.toHaveBeenCalled();
+    expect(dialog).toHaveTextContent(baseSettings.activeModel);
+    fireEvent.click(within(dialog).getByRole("button", { name: "settings.models.editor.remove" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "settings.models.addModel" })).toHaveFocus());
+    expect(onPatchSettings).toHaveBeenCalledWith({ modelConfiguration: { op: "remove", profileId: "p1", modelId: baseSettings.activeModel } });
     fireEvent.click(screen.getByRole("button", { name: /settings.models.deleteProvider/ }));
     const last = onPatchSettings.mock.calls.at(-1)![0];
     expect(JSON.stringify(last.providerProfiles)).toContain('"removeIds":["p1"]');
   });
 
-  it("拉取模型后弹勾选导入：默认上下文 1000000 / 输出 128000，已有 id 不再列出", async () => {
+  it("按导入缺省值补齐新模型并排除已保存的模型", async () => {
     const onFetchModels = vi.fn(async () => [
       { id: "glm-4.6", name: "glm-4.6", source: "fetch" as const },
       { id: "glm-5", name: "glm-5", source: "fetch" as const },
@@ -827,15 +906,20 @@ describe("ModelsPanel", () => {
     const onPatchSettings = vi.fn();
     renderPanel({ onPatchSettings, onFetchModels });
     fireEvent.click(screen.getByRole("button", { name: "settings.models.fetch" }));
-    const dialog = await screen.findByRole("dialog", { name: "settings.models.import.title" });
-    // 已存在的 glm-4.6 不再出现在候选里
-    expect(within(dialog).queryByRole("checkbox", { name: "glm-4.6" })).toBeNull();
-    expect(within(dialog).getByRole("checkbox", { name: "glm-5" })).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole("button", { name: /settings.models.import.action/ }));
-    const text = JSON.stringify(onPatchSettings.mock.calls[0]![0].providerProfiles);
-    expect(text).toContain("glm-5");
-    expect(text).toContain('"contextWindow":1000000');
-    expect(text).toContain('"maxOutput":128000');
+    const dialog = await screen.findByRole("dialog", { name: "settings.models.editor.import" });
+    const picker = within(dialog);
+    expect(picker.queryByRole("button", { name: baseSettings.activeModel })).toBeNull();
+    const option = picker.getByRole("button", { name: "glm-5" });
+    if (option.getAttribute("aria-pressed") === "false") fireEvent.click(option);
+    fireEvent.click(picker.getByRole("tab", { name: "settings.models.editor.defaults" }));
+    fireEvent.change(picker.getByRole("textbox", { name: "settings.models.editor.contextWindow" }), { target: { value: "8000" } });
+    fireEvent.change(picker.getByRole("textbox", { name: "settings.models.editor.maxOutput" }), { target: { value: "800" } });
+    fireEvent.click(picker.getByRole("button", { name: /settings\.models\.editor\.import/ }));
+    await waitFor(() => expect(onPatchSettings).toHaveBeenCalledOnce());
+    expect(onPatchSettings.mock.calls[0][0].modelConfiguration).toMatchObject({
+      op: "add", profileId: "p1", models: [{ id: "glm-5", contextWindow: 8000, maxOutput: 800 }],
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 });
 

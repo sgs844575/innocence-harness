@@ -29,7 +29,7 @@ import { SettingsRow } from "./settings/rows";
 import { Select } from "./ui/Select";
 import { Switch } from "./ui/Switch";
 import { MarkdownView } from "./chat/MarkdownView";
-import type { HarnessSettingsPatch } from "../../../shared/settingsPatch";
+import type { HarnessSettingsPatch, ModelConfigurationMutation } from "../../../shared/settingsPatch";
 import {
   DARK_CODE_THEMES,
   DEFAULT_CODE_THEME_DARK,
@@ -92,6 +92,7 @@ interface Props {
   onTestConnection?: (profileId: string, modelId: string) => Promise<ModelConnectionResult>;
   /** 保存指定模型的每百万 token 单价。 */
   onSaveModelRates?: (profileId: string, modelId: string, prices: ModelPrices) => Promise<void>;
+  onSaveModelConfiguration?: (mutation: ModelConfigurationMutation) => Promise<void>;
   /** 智能配置：按模型名称匹配内置模型清单；缺省 = 关闭自动填充。 */
   onMatchModel?: (profile: ProviderProfile, modelId: string) => Promise<ModelInfo | null>;
   /** 关于页「反馈问题」入口（缺省隐藏该行）。 */
@@ -187,7 +188,7 @@ export function SettingsView({
   t, settings, readState, onRetryRead, providerEditor, appInfo, updates, section, onPatchSettings, onPatchPermissionSettings,
   onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi,
   hooksApi, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace, sessionId = "", permissionWorkspace = "",
-  onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onMatchModel,
+  onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onSaveModelConfiguration, onMatchModel,
   onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme,
 }: Props): React.JSX.Element {
   const extension = usePluginClients().settings.find((slot) => section === "plugin:" + slot.key);
@@ -339,6 +340,7 @@ export function SettingsView({
             onFetchModels={onFetchModels}
             onTestConnection={onTestConnection}
             onSaveModelRates={onSaveModelRates}
+            onSaveModelConfiguration={onSaveModelConfiguration}
             onMatchModel={onMatchModel}
           />
         </div>

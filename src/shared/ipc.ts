@@ -623,6 +623,8 @@ export interface ModelInfo extends ModelPrices {
   parallelTools?: boolean;
   defaultReasoningEffort?: string;
   selectedReasoningEffort?: string;
+  /** 宿主按服务和接口投影给选择器，不是可写设置。 */
+  reasoningEffortFixed?: boolean;
   reasoningTokenBudget?: number;
   customParameters?: Record<string, ModelParameterValue>;
   vision?: boolean;

@@ -42,7 +42,8 @@ export function ModelConnectionSection({
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <span className="text-(--color-muted)">{t("settings.models.test.model")}</span>
-        <div role="group" aria-label={t("settings.models.test.model")} className="flex min-w-0 flex-wrap gap-1.5">
+        <div role="group" aria-label={t("settings.models.test.model")}
+          className="scrollbar-thin flex max-h-36 min-w-0 flex-wrap gap-1.5 overflow-y-auto p-0.5">
           {models.map((model) => (
             <button
               key={model.id}

@@ -25,6 +25,6 @@ export {
   type ProvidersService,
 } from "./service";
 
-export { apiFormatKind, normalizeApiFormat, type ApiFormat } from "./apiFormat";
+export { apiFormatKind, apiFormatOf, normalizeApiFormat, type ApiFormat } from "./apiFormat";
 export { isModelParameters, type JsonValue, type ModelParameters } from "./model-parameters";
-export { pickModelRequestOptions, reasoningOptionIssue } from "./model-request-options";
+export { pickModelRequestOptions, reasoningLevelIssue, reasoningOptionIssue } from "./model-request-options";

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { mergeSettings, validateModelConfiguration, type HarnessSettings } from "@innocenceharness/harness-electron";
+import {
+  mergeSettings, modelRequestSettings, unsupportedModelRequest, validateModelConfiguration, type HarnessSettings,
+} from "@innocenceharness/harness-electron";
 import { PRESET_MODELS } from "../../packages/harness-electron/src/modelPresets";
 import { applySettingsPatch } from "./settingsPatchMutation";
 import { createSettingsMutationGate } from "./settingsMutationGate";
@@ -136,6 +138,38 @@ describe("按服务和模型保存配置", () => {
   const add = (models: ModelInfo[]) => ({
     modelConfiguration: { op: "add" as const, profileId: "p1", models },
   });
+  it("新增和导入均跟随模型，不让旧全局档位挤占小输出上限", () => {
+    const current = settings();
+    current.reasoningEffort = "high";
+    current.profiles[0].apiFormat = "messages";
+    const added = applySettingsPatch(current, add([
+      { id: "short", source: "manual", maxOutput: 512 },
+      { id: "imported", source: "fetch", maxOutput: 512 },
+      { id: "preset", source: "preset", reasoning: true, defaultReasoningEffort: "low" },
+    ]));
+    const profile = mergeSettings(JSON.parse(JSON.stringify(added))).profiles[0];
+    for (const id of ["short", "imported"]) {
+      const options = modelRequestSettings(profile, id, added.reasoningEffort);
+      expect(options.reasoningEffort).toBeUndefined();
+      expect(unsupportedModelRequest(profile, options)).toBe(false);
+    }
+    expect(modelRequestSettings(profile, "preset", added.reasoningEffort).reasoningEffort).toBe("low");
+    expect(modelRequestSettings(profile, "m1", added.reasoningEffort).reasoningEffort).toBe("high");
+  });
+  it("确认删除只移除所选模型，保留并发新增和另一服务的同名模型", () => {
+    const current = settings();
+    const remove = { modelConfiguration: { op: "remove" as const, ...target } };
+    current.profiles[0].models.push({ id: "later", source: "manual", priceInput: 0 });
+    current.profiles[1].models.push({ id: "m1", source: "manual" });
+    const updated = applySettingsPatch(current, remove);
+    expect(updated.activeModel).toBe("later");
+    expect(updated.profiles[0].models).toMatchObject([{ id: "later", priceInput: 0 }]);
+    expect(updated.profiles[1].models.map((m) => m.id)).toEqual(["m2", "m1"]);
+    expect(() => applySettingsPatch(updated, remove)).toThrow();
+    expect(() => applySettingsPatch(current, { ...remove, modelRates: { ...target, prices: {} } })).toThrow();
+    current.profiles[0].models.push({ id: "m1", source: "manual" });
+    expect(() => applySettingsPatch(current, remove)).toThrow();
+  });
   it("只切换当前模型的思考档位，保留预设来源、其他服务与旧设置", () => {
     const current = settings();
     current.reasoningEffort = "max";
@@ -153,6 +187,22 @@ describe("按服务和模型保存配置", () => {
     expect(mergeSettings(JSON.parse(JSON.stringify(reset))).profiles[0].models[0].selectedReasoningEffort).toBe("");
     const removed = applySettingsPatch(changed, edit({ reasoningEfforts: ["low"] }));
     expect(removed.profiles[0].models[0].selectedReasoningEffort).toBe("");
+  });
+
+  it("缩小输出时不再继承超限的旧偏好，拒绝过期选择并保留可用的映射", () => {
+    const current = settings();
+    current.reasoningEffort = "high";
+    current.profiles[0].apiFormat = "messages";
+    current.profiles[0].models[0].maxOutput = 4096;
+    const reduced = applySettingsPatch(current, edit({ maxOutput: 512 }));
+    const config = (state: HarnessSettings) => modelRequestSettings(state.profiles[0], "m1", state.reasoningEffort);
+    expect(config(current).reasoningEffort).toBe("high");
+    expect(config(reduced).reasoningEffort).toBeUndefined();
+    expect(unsupportedModelRequest(reduced.profiles[0], config(reduced))).toBe(false);
+    expect(() => applySettingsPatch(reduced, edit({ selectedReasoningEffort: "high" }))).toThrow("Invalid model configuration");
+    const mapped = applySettingsPatch(reduced, edit({ reasoningParamMap: { high: "high" }, selectedReasoningEffort: "high" }));
+    expect(config(mapped).reasoningEffort).toBe("high");
+    expect(unsupportedModelRequest(mapped.profiles[0], config(mapped))).toBe(false);
   });
   it("导入时按最终继承的上限和档位校验，重启不再改变有效配置", () => {
     const current = settings();

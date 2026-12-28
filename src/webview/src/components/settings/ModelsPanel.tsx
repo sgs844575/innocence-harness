@@ -1,6 +1,5 @@
-// 模型设置面板：供应商选择与详情、独立连接测试、每模型单价编辑。
-// 纯受控：所有写入经 diffSettingsSnapshot 生成可 rebase 补丁交给 onPatchSettings。
-import { useCallback, useEffect, useRef, useState } from "react";
+// 服务设置沿用可重放补丁，模型的添加、修改和删除通过单独的模型更新命令提交。
+import { useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import {
   PROVIDER_PRESET_MIRROR,
@@ -11,9 +10,10 @@ import {
   type ProviderProfile,
 } from "../../../../shared/ipc";
 import { diffSettingsSnapshot } from "../../../../shared/settingsPatch";
-import type { HarnessSettingsPatch } from "../../../../shared/settingsPatch";
-import { AddModelDialog } from "./AddModelDialog";
-import { ImportModelsDialog } from "./ImportModelsDialog";
+import type { HarnessSettingsPatch, ModelConfigurationMutation } from "../../../../shared/settingsPatch";
+import { ModelEditorDialog } from "./ModelEditorDialog";
+import { RemoveModelDialog } from "./RemoveModelDialog";
+import { useModelListEditor } from "./useModelListEditor";
 import { ModelRatesDialog } from "./ModelRatesDialog";
 import { ModelConnectionSection } from "./ModelConnectionSection";
 import { ModelRateList } from "./ModelRateList";
@@ -33,31 +33,20 @@ interface Props {
   /** 测试用户选择的配置与模型；缺省 = 不显示测试入口。 */
   onTestConnection?: (profileId: string, modelId: string) => Promise<ModelConnectionResult>;
   /** 保存指定模型的每百万 token 单价；缺省 = 不显示单价编辑。 */
+  onSaveModelConfiguration?: (mutation: ModelConfigurationMutation) => Promise<void>;
   onSaveModelRates?: (profileId: string, modelId: string, prices: ModelPrices) => Promise<void>;
   /** 智能配置：按模型名称匹配内置模型清单（null = 未命中/不支持）。 */
   onMatchModel?: (profile: ProviderProfile, modelId: string) => Promise<ModelInfo | null>;
 }
 
-export function ModelsPanel({ t, settings, providerEditor, onPatchSettings, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onMatchModel }: Props): React.JSX.Element {
+export function ModelsPanel({ t, settings, providerEditor, onPatchSettings, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onSaveModelConfiguration, onMatchModel }: Props): React.JSX.Element {
   const profiles = settings.profiles;
   const editor = useProviderEditor(profiles, providerEditor);
   const selected = useSelectedProvider(editor, profiles, settings.activeProfileId);
   const [addingProvider, setAddingProvider] = useState(false);
-  const [addingModel, setAddingModel] = useState(false);
-  const [fetching, setFetching] = useState(false);
-  const [fetchFailed, setFetchFailed] = useState(false);
-  const [noNewModels, setNoNewModels] = useState(false);
-  const [importing, setImporting] = useState<ModelInfo[] | null>(null);
-  const fetchSequence = useRef(0);
-  const fetchReset = useCallback(() => {
-    fetchSequence.current += 1;
-    setFetching(false);
-    setFetchFailed(false);
-    setNoNewModels(false);
-    setImporting(null);
-  }, []);
-  useEffect(() => () => { fetchSequence.current += 1; }, []);
   const connection = useModelConnectionRequest();
+  const list = useModelListEditor({ selected, onFetchModels, onSaveModelConfiguration, onPatchSettings, resetConnection: connection.reset });
+  const { fetching, fetchFailed, noNewModels, clear: fetchReset, target } = list;
   const testButton = useRef<HTMLButtonElement>(null);
   const keyDraft = useProviderKeyDraft(editor, selected, onSetApiKey);
   const requestBlocked = Boolean(keyDraft.state) || connection.pending || fetching;
@@ -78,37 +67,7 @@ export function ModelsPanel({ t, settings, providerEditor, onPatchSettings, onSe
     if ((target?.id ?? "") !== testModelId) setTestModelId(target?.id ?? "");
   }, [selected, testModelId]);
 
-  const selectedProfileIdRef = useRef(selected?.id);
-  selectedProfileIdRef.current = selected?.id;
-
-  const fetchModels = useCallback((): void => {
-    const profile = selected;
-    if (!profile || !onFetchModels || requestBlocked) return;
-    reset();
-    const current = ++fetchSequence.current;
-    const existing = new Set(profile.models.map((model) => model.id));
-    setFetching(true);
-    setFetchFailed(false);
-    setNoNewModels(false);
-    void onFetchModels(profile)
-      .then((fetched) => {
-        if (fetchSequence.current !== current || selectedProfileIdRef.current !== profile.id) return;
-        const fresh = fetched.filter((model) => !existing.has(model.id));
-        setImporting(fresh.length > 0 ? fresh : null);
-        setNoNewModels(fresh.length === 0);
-      })
-      .catch(() => {
-        if (fetchSequence.current !== current || selectedProfileIdRef.current !== profile.id) return;
-        setFetchFailed(true);
-      })
-      .finally(() => {
-        if (fetchSequence.current === current) setFetching(false);
-      });
-  }, [onFetchModels, selected, requestBlocked, reset]);
-
   const commit = (next: HarnessSettings): void => onPatchSettings(diffSettingsSnapshot(settings, next));
-  const mutateProfile = (id: string, changes: Partial<ProviderProfile>): void =>
-    commit({ ...settings, profiles: profiles.map((p) => (p.id === id ? { ...p, ...changes } : p)) });
 
   const selectProfile = (id: string): void => {
     if (selected?.id === id) return;
@@ -126,7 +85,9 @@ export function ModelsPanel({ t, settings, providerEditor, onPatchSettings, onSe
           apiKey: "",
           baseURL: preset.baseURL,
           enabled: true,
-          models: preset.models.map((modelId) => ({ id: modelId, name: modelId, source: "preset" as const })),
+          models: preset.models.map((modelId) => ({
+            id: modelId, name: modelId, source: "preset" as const, selectedReasoningEffort: "",
+          })),
           preset: true,
         }
       : {
@@ -153,28 +114,6 @@ export function ModelsPanel({ t, settings, providerEditor, onPatchSettings, onSe
     }
     commit(next);
     if (selected?.id === id) editor.select(remaining[0]?.id);
-  };
-
-  const addModel = (model: ModelInfo): void => {
-    if (!selected || selected.models.some((item) => item.id === model.id)) return;
-    mutateProfile(selected.id, { models: [...selected.models, model] });
-    setAddingModel(false);
-  };
-
-  const deleteModel = (model: ModelInfo): void => {
-    if (!selected) return;
-    const active = settings.activeProfileId === selected.id && settings.activeModel === model.id;
-    const models = selected.models.filter((item) => item.id !== model.id);
-    mutateProfile(selected.id, { models });
-    if (active) onPatchSettings({ activeModel: models[0]?.id ?? "" });
-    if (testModelId === model.id) setTestModelId(models[0]?.id ?? "");
-  };
-
-  const importModels = (models: ModelInfo[]): void => {
-    if (!selected) return;
-    mutateProfile(selected.id, { models: [...selected.models, ...models] });
-    setImporting(null);
-    setNoNewModels(false);
   };
 
   const testConnection = (): void => {
@@ -252,11 +191,14 @@ export function ModelsPanel({ t, settings, providerEditor, onPatchSettings, onSe
               fetching={fetching}
               noNewModels={noNewModels}
               busy={connection.pending || fetching}
-              onFetch={fetchModels}
-              onAdd={() => setAddingModel(true)}
+              receipt={list.receipt}
+              addButton={list.addButton}
+              onFetch={list.fetchModels}
+              onAdd={list.open}
+              onEdit={list.open}
               onActivate={(modelId) => onPatchSettings({ activeProfileId: selected.id, activeModel: modelId })}
               onEditRates={setRatesModel}
-              onDelete={deleteModel}
+              onDelete={list.confirmRemoval}
             />
             <div className="flex justify-end border-t border-(--color-hairline) pt-3">
               <button
@@ -274,17 +216,18 @@ export function ModelsPanel({ t, settings, providerEditor, onPatchSettings, onSe
       ) : (
         <div className="grid flex-1 place-items-center p-6 text-(--color-muted)">{t("settings.models.empty")}</div>
       )}
-      {addingModel && selected && (
-        <AddModelDialog
+      {target && selected && ("context" in target ? (
+        <ModelEditorDialog
           t={t}
-          onClose={() => setAddingModel(false)}
-          onSave={addModel}
-          onMatch={onMatchModel ? (modelId) => onMatchModel(selected, modelId) : undefined}
+          context={{ ...target.context, profile: selected }}
+          returnFocus={target.returnFocus}
+          onClose={list.close}
+          onSave={list.save}
+          onMatch={onMatchModel ? (id) => onMatchModel(selected, id) : undefined}
         />
-      )}
-      {importing && selected && (
-        <ImportModelsDialog t={t} models={importing} onClose={() => setImporting(null)} onImport={importModels} />
-      )}
+      ) : (
+        <RemoveModelDialog t={t} {...target} addButton={list.addButton} onClose={list.close} onSave={list.save} />
+      ))}
       {ratesModel && selected && onSaveModelRates && (
         <ModelRatesDialog
           t={t}

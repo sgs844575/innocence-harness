@@ -16,11 +16,12 @@ export interface ProviderProfilesMutation {
 
 /** 仅传用户修改的字段。外层 null 表示清空，参数对象内部的 null 保留原义。 */
 export type ModelConfigurationChanges = {
-  [Key in Exclude<keyof ModelInfo, "id" | "source" | "dirty">]?: ModelInfo[Key] | null;
+  [Key in Exclude<keyof ModelInfo, "id" | "source" | "dirty" | "reasoningEffortFixed">]?: ModelInfo[Key] | null;
 };
 
 export type ModelConfigurationMutation =
   | { op: "add"; profileId: string; models: ModelInfo[] }
+  | { op: "remove"; profileId: string; modelId: string }
   | {
       op: "edit";
       profileId: string;

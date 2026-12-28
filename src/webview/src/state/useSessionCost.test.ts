@@ -151,6 +151,20 @@ describe("useSessionCost", () => {
     await waitFor(() => expect(getSessionCost).toHaveBeenCalledTimes(3));
   });
 
+  it("配置弹窗更改单价后重新计价，失败时向表单返回错误并保留旧值", async () => {
+    const patch = vi.fn(async () => {}).mockRejectedValueOnce(new Error("save failed"));
+    const { result } = renderHook(() => useAppSessionCost({
+      sessionId: "session-a", settingsViewOpen: true, messages: [], settings: null, patch,
+    }));
+    await waitFor(() => expect(result.current.cost?.amount).toBe(0.00225));
+    const edit = { op: "edit" as const, profileId: "provider-a", modelId: "model-a", changes: { priceInput: 0 } };
+    await expect(result.current.saveModelConfiguration(edit)).rejects.toThrow("save failed");
+    expect(getSessionCost).toHaveBeenCalledOnce();
+    await act(() => result.current.saveModelConfiguration(edit));
+    expect(patch).toHaveBeenLastCalledWith({ modelConfiguration: edit });
+    expect(getSessionCost).toHaveBeenCalledTimes(2);
+  });
+
   it("保存 A 的迟到回执不刷新或覆盖已切换到的 B", async () => {
     let resolveSave!: () => void;
     const patch = vi.fn(() => new Promise<void>((resolve) => { resolveSave = resolve; }));

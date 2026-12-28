@@ -4,7 +4,8 @@ import type { AttachmentPart, ChatContextUsageSnapshot, HarnessSettings, Permiss
 import { ModelPicker } from "./composer/ModelPicker";
 import { PermissionModePicker } from "./composer/PermissionModePicker";
 import { AgentModePicker } from "./composer/AgentModePicker";
-import { ThinkingEffortPicker, type EffortValue } from "./composer/ThinkingEffortPicker";
+import type { HarnessSettingsPatch } from "../../../shared/settingsPatch";
+import { ThinkingEffortPicker } from "./composer/ThinkingEffortPicker";
 import { ContextMeter } from "./composer/ContextMeter";
 import { ComputerButton } from "./composer/ComputerButton";
 import { ComposerSuggest } from "./composer/ComposerSuggest";
@@ -28,7 +29,7 @@ interface Props {
   mode: "landing" | "existing";
   streaming: boolean;
   settings: HarnessSettings | null;
-  onPatchSettings: (patch: Partial<HarnessSettings>) => void;
+  onPatchSettings: (patch: HarnessSettingsPatch) => void;
   onSend: (text: string, attachments: AttachmentPart[]) => void | Promise<void>;
   onStop: () => void;
   workspaceRoot?: string;
@@ -250,7 +251,7 @@ export function Composer({
           ) : (
             <button type="button" disabled className="flex max-w-[200px] items-center gap-1 font-medium"><span className="truncate">{t("provider.mock")}</span></button>
           )}
-          <ThinkingEffortPicker t={t} value={(settings?.reasoningEffort ?? "") as EffortValue} onChange={(effort) => onPatchSettings({ reasoningEffort: effort })} />
+          <ThinkingEffortPicker t={t} settings={settings} onPatchSettings={onPatchSettings} />
           <button
             type="button" data-toolbar-action onClick={streaming ? onStop : submit}
             disabled={!streaming && (!canSend || sendBlocked)}

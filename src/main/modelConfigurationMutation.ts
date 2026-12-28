@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
+import { reasoningLevelIssue } from "@innocenceharness/harness-providers";
 import {
-  mergeModelCapabilities, normalizeModel, validateModelConfiguration, type ModelInfo, type ProviderProfile,
+  mergeModelCapabilities, modelEffortFixed, normalizeModel, validateModelConfiguration, type ModelInfo, type ProviderProfile,
 } from "@innocenceharness/harness-electron";
 import type { HarnessSettingsPatch, ModelConfigurationChanges, ModelConfigurationMutation } from "../shared/settingsPatch";
 
@@ -70,7 +71,8 @@ export function applyModelConfiguration(
   { providerProfiles, modelRates }: HarnessSettingsPatch,
 ): ProviderProfile[] {
   if (!isRecord(mutation) || !validId(mutation.profileId)) invalid();
-  const keys = mutation.op === "add" ? ["op", "profileId", "models"] : ["op", "profileId", "modelId", "changes", "expected"];
+  const keys = mutation.op === "add" ? ["op", "profileId", "models"] :
+    mutation.op === "remove" ? ["op", "profileId", "modelId"] : ["op", "profileId", "modelId", "changes", "expected"];
   if (Object.keys(mutation).some((key) => !keys.includes(key))) invalid();
   const { profileId } = mutation;
   const matches = profiles.filter((profile) => profile.id === profileId);
@@ -95,15 +97,24 @@ export function applyModelConfiguration(
         if (model[key] !== undefined && model[key] !== resolved[key]) invalid();
       }
       checkModel(resolved);
+      // 新增目标从模型默认档位开始。缺失选择的旧记录仍兼容全局偏好。
+      resolved.selectedReasoningEffort ??= "";
       models.push(model.source === "manual" ? { ...resolved, dirty: true } : resolved);
     }
-  } else if (mutation.op === "edit") {
+  } else if (mutation.op === "edit" || mutation.op === "remove") {
     if (!validId(mutation.modelId)) invalid();
     if (modelRates?.profileId === profileId && modelRates.modelId === mutation.modelId) invalid();
     const targets = profile.models.filter((model) => model.id === mutation.modelId);
     if (targets.length !== 1) throw new Error("Model is no longer available");
-    const edited = editModel(targets[0], mutation.changes, mutation.expected);
-    models = profile.models.map((model) => model === targets[0] ? edited : model);
+    if (mutation.op === "remove") {
+      models = profile.models.filter((model) => model !== targets[0]);
+    } else {
+      const edited = editModel(targets[0], mutation.changes, mutation.expected);
+      const selection = mutation.changes.selectedReasoningEffort;
+      if (selection && (edited.reasoning === false || modelEffortFixed(profile, edited) ||
+          reasoningLevelIssue(profile, edited, selection))) invalid();
+      models = profile.models.map((model) => model === targets[0] ? edited : model);
+    }
   } else {
     invalid();
   }

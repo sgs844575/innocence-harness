@@ -1100,7 +1100,7 @@ export function App(): React.JSX.Element {
                 hasBridge()
                   ? async (profile, modelId) => {
                       // 智能配置：清单/预设命中（source "preset"）才回填表单。
-                      const [hit] = await api.enrichModels(profile.name, [modelId], profile.apiFormat).catch(() => []);
+                      const [hit] = await api.enrichModels(profile.name, [modelId], profile.apiFormat);
                       return hit && hit.source === "preset" ? hit : null;
                     }
                   : undefined
@@ -1110,6 +1110,7 @@ export function App(): React.JSX.Element {
                   ? (profileId, modelId) => api.testProviderConnection(profileId, modelId)
                   : undefined
               }
+              onSaveModelConfiguration={sessionCost.saveModelConfiguration}
               onSaveModelRates={
                 hasBridge() && typeof window.innocencecode?.getSessionCost === "function"
                   ? sessionCost.saveModelRates

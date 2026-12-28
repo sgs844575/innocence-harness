@@ -3,6 +3,7 @@ import { DEFAULT_SETTINGS, type RuntimeOptions } from "@innocenceharness/harness
 import { IPC } from "../shared/ipc";
 import { autoDownloadEnabled, getHarnessSettings, initHarness } from "./harnessGlue";
 import { registerIpcHandlers } from "./ipc";
+import { toSettingsMirror } from "./settingsMirror";
 
 const host = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -143,7 +144,7 @@ describe("宿主设置恢复", () => {
   it("首次运行缺少文件时使用默认设置，之后可正常创建文件", async () => {
     host.read.mockRejectedValue(missing());
     await initHarness();
-    await expect(read()).resolves.toEqual(DEFAULT_SETTINGS);
+    await expect(read()).resolves.toEqual(toSettingsMirror(DEFAULT_SETTINGS));
     expect(autoDownloadEnabled()).toBe(true);
     await expect(patch()).resolves.toMatchObject({ uiFontSize: 16 });
     expect(host.read).toHaveBeenCalledOnce();
@@ -212,7 +213,7 @@ describe("宿主设置恢复", () => {
     "文件损坏时拒绝展示默认值和覆盖文件，坏输入 %s", async (raw) => {
       host.read.mockResolvedValue(raw);
       await initHarness();
-      expect(getHarnessSettings()).toEqual(DEFAULT_SETTINGS);
+      expect(getHarnessSettings()).toEqual(toSettingsMirror(DEFAULT_SETTINGS));
       expect(() => host.runtime!.settings()).toThrow(unavailable);
       await expect(read()).rejects.toThrow(unavailable);
       await expect(patch()).rejects.toThrow(unavailable);
@@ -268,7 +269,7 @@ describe("宿主设置恢复", () => {
     host.credentials.read.mockImplementationOnce(() => { notify(); return pending; });
     const inFlight = Promise.all([read(), read()]);
     await started;
-    expect(getHarnessSettings()).toEqual(DEFAULT_SETTINGS);
+    expect(getHarnessSettings()).toEqual(toSettingsMirror(DEFAULT_SETTINGS));
     const writes = [patch(), key()];
     release("saved-fixture");
     await Promise.all(writes.map((write) => expect(write).rejects.toThrow(unavailable)));

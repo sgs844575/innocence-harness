@@ -141,7 +141,7 @@ export function handleWorkbenchFocusNotice(notice: {
   }).catch(() => {/* LSP 焦点失败静默：TS 诊断已就位 */});
 }
 import { secureSettingsUpdate, setProfileCredential } from "./settingsCredentials";
-import { toSettingsMirror } from "./settingsMirror";
+import { toModelMirror, toSettingsMirror } from "./settingsMirror";
 import { createSettingsMutationGate } from "./settingsMutationGate";
 import { assertProfileIds, createSettingsRecovery } from "./settingsRecovery";
 import { writeSettingsAtomic } from "./writeSettingsAtomic";
@@ -946,7 +946,7 @@ export async function enrichProviderModels(providerName: string, ids: string[], 
   return Promise.all(
     ids.map(async (id) => {
       const catalog = boot ? await matchModelCatalog(boot, id) : undefined;
-      return resolveCatalogModel(providerName, id, apiFormat, catalog);
+      return toModelMirror({ name: providerName, apiFormat }, resolveCatalogModel(providerName, id, apiFormat, catalog));
     }),
   );
 }

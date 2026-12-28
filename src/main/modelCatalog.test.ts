@@ -3,6 +3,7 @@
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { mergeSettings, modelRequestSettings } from "@innocenceharness/harness-electron";
 import { applySettingsPatch } from "./settingsPatchMutation";
+import { toSettingsMirror } from "./settingsMirror";
 import { matchModelCatalog, mergeModelMeta, resolveCatalogModel, sanitizeCatalogMeta } from "./modelCatalog";
 import services from "../../packages/harness-electron/src/presets/provider-models.json";
 import { MODEL_CATALOG, matchCatalogEntry, type CatalogModelMeta } from "@innocenceharness/plugin-model-catalog";
@@ -27,9 +28,24 @@ describe("按服务接口补齐模型元数据", () => {
         const renamed = applySettingsPatch(priced, { modelConfiguration: {
           op: "edit", profileId, modelId, changes: { name: "Custom" },
         } });
-        for (const snapshot of [original, priced, renamed, mergeSettings(JSON.parse(JSON.stringify(renamed)))]) {
+        const empty = { ...original, profiles: [{ ...original.profiles[0], models: [] }] };
+        const matched = applySettingsPatch(empty, { modelConfiguration: {
+          op: "add", profileId, models: [{ ...model, source: "manual", dirty: true }],
+        } });
+        const fetched = applySettingsPatch(empty, { modelConfiguration: {
+          op: "add", profileId, models: [{ ...model, source: "fetch" }],
+        } });
+        for (const snapshot of [original, priced, renamed, mergeSettings(JSON.parse(JSON.stringify(renamed))), matched, fetched, mergeSettings(JSON.parse(JSON.stringify(matched)))]) {
           expect(modelRequestSettings(snapshot.profiles[0], modelId, snapshot.reasoningEffort).reasoningEffort).toBeUndefined();
+          expect(toSettingsMirror(snapshot).profiles[0].models[0].reasoningEffortFixed).toBe(true);
+          expect(toSettingsMirror({ ...snapshot, activeModel: "another" }).profiles[0].models[0].reasoningEffortFixed).toBe(true);
+          expect(snapshot.profiles[0].models[0]).not.toHaveProperty("reasoningEffortFixed");
         }
+        const overridden = applySettingsPatch(matched, { modelConfiguration: {
+          op: "edit", profileId, modelId, changes: { reasoningEfforts: ["low"], defaultReasoningEffort: "low" },
+        } });
+        expect(modelRequestSettings(overridden.profiles[0], modelId, "high").reasoningEffort).toBe("low");
+        expect(toSettingsMirror(overridden).profiles[0].models[0].reasoningEffortFixed).toBeUndefined();
         checked++;
       }
     }
