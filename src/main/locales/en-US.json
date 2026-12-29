@@ -12,6 +12,7 @@
   "menu.edit.selectAll": "Select All",
   "menu.view": "View",
   "menu.view.reload": "Reload",
+  "menu.view.forceReload": "Force Reload",
   "menu.view.toggleDevTools": "Toggle Developer Tools",
   "menu.view.zoomIn": "Zoom In",
   "menu.view.zoomOut": "Zoom Out",

@@ -116,7 +116,7 @@ export interface AutomationServiceOptions {
 }
 
 export interface AutomationService {
-  generateCandidate(prompt: string): Promise<AutomationCandidate>;
+  generateCandidate(prompt: string, signal?: AbortSignal): Promise<AutomationCandidate>;
   confirmCandidate(
     candidate: unknown, name: string, targetSessionId?: string, options?: AutomationSaveOptions,
   ): Promise<AutomationDefinition>;

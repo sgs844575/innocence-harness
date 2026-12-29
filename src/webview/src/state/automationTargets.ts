@@ -33,25 +33,35 @@ export interface AutomationTarget {
   title: string;
   chatName: string;
   project: string;
+  path?: string;
+  createdAt?: number;
+  shortId?: string;
+  /** 同一会话移除后重新出现，也要再次确认。 */
+  generation?: number;
 }
 
-export function automationTargets(sessions: Session[], noProject: string): AutomationTarget[] {
+export function automationTargets(
+  sessions: Session[], noProject: string, archived: Readonly<Record<string, boolean>> = {},
+): AutomationTarget[] {
   const repeated = duplicates(sessions.map((session) => session.id));
   const chats = withoutAuxSessions(sessions)
-    .filter(({ id }) => typeof id === "string" && id.length > 0 && id.trim() === id && !repeated.has(id))
-    .map(({ id, workspaceRoot, title }) => {
+    .filter(({ id }) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id) && !repeated.has(id) && archived[id] !== true)
+    .map(({ id, workspaceRoot, title, createdAt }) => {
       const path = workspaceRoot?.trim() || noProject;
       const name = projectName(path);
       const chars = Array.from(name);
       const project = chars.length > 10 ? chars.slice(0, 10).join("") + "…" : name;
-      return { id, path, title, project, group: JSON.stringify([project, title]) };
+      return { id, path, root: workspaceRoot ?? "", createdAt, title, project, group: JSON.stringify([project, title]) };
     });
   const ids = shortIds(chats.map((chat) => chat.id));
   const sameTitle = duplicates(chats.map((chat) => chat.group));
-  return chats.map(({ id, path, title, project, group }) => {
+  return chats.map(({ id, path, root, createdAt, title, project, group }) => {
     const reference = `${project} · ${ids.get(id)}`;
     return {
       value: id,
+      path: root,
+      createdAt,
+      shortId: ids.get(id),
       label: `${reference} · ${title}`,
       title: `${path} · ${id} · ${title}`,
       chatName: title,

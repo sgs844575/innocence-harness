@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   parseStoredCandidate, type AutomationDefinition, type AutomationService, type StoredAutomationCandidate,
 } from "@innocenceharness/harness-automation";
-import type { AutomationSaveRequest, AutomationSaveResult } from "../shared/automationIpc";
+import { activeAutomationRunId, type AutomationSaveRequest, type AutomationSaveResult } from "../shared/automationIpc";
 import type { AutomationLifecycle } from "./automationLifecycle";
 import { automationView } from "./automationResults";
 import type { AutomationTargets } from "./automationTargets";
@@ -18,16 +18,20 @@ interface Ports {
 
 const only = (obj: object, keys: string[]) => Object.keys(obj).every((key) => keys.includes(key));
 const identifier = (id: unknown): id is string => typeof id === "string" && !!id && id.trim() === id;
+const validRun = (value: unknown) => value === null || identifier(value);
+const activeRun = (item: AutomationDefinition) => activeAutomationRunId({ latestRun: item.history?.at(-1) });
 const failed = (reason: Extract<AutomationSaveResult, { ok: false }>["reason"]): AutomationSaveResult => ({ ok: false, reason });
 
 function validRequest(request: AutomationSaveRequest) {
   if (!request || typeof request !== "object" || Array.isArray(request) ||
-      !only(request, ["id", "expectedUpdatedAt", "target", "name", "maxRuns", "candidate", "enabled"])) return false;
+      !only(request, ["id", "expectedUpdatedAt", "expectedActiveRunId", "expectedTarget", "target", "name", "maxRuns", "candidate", "enabled"])) return false;
   const { id, expectedUpdatedAt, target, name, maxRuns, enabled } = request;
   if (typeof name !== "string" || !name.trim() || typeof enabled !== "boolean" ||
       (maxRuns !== null && !(Number.isSafeInteger(maxRuns) && maxRuns >= 1 && maxRuns <= 999_999))) return false;
   if (id === undefined ? expectedUpdatedAt !== undefined : !identifier(id) || !Number.isSafeInteger(expectedUpdatedAt)) return false;
+  if (request.expectedActiveRunId !== undefined && (!id || !validRun(request.expectedActiveRunId))) return false;
   if (!target || typeof target !== "object" || Array.isArray(target)) return false;
+  if (request.expectedTarget !== undefined && (target.kind === "choose" || !target.sessionId)) return false;
   if (target.kind === "choose") return only(target, ["kind"]);
   return only(target, ["kind", "sessionId"]) && (target.kind === "session" ? identifier(target.sessionId) :
     target.kind === "independent" && (target.sessionId === undefined || identifier(target.sessionId)));
@@ -53,6 +57,19 @@ export function createAutomationManagement(ports: Ports) {
     if (!available()) throw new Error("Automation lifecycle disposed");
   }
 
+  // 在同一次主线程处理内核实确认时看到的运行，随后同步交由生命周期保存或删除。
+  function checkRunVersion(id: string, version?: number, expected?: string | null) {
+    if (expected === undefined) return;
+    requireAvailable();
+    if (!identifier(id) || !Number.isSafeInteger(version) || !validRun(expected)) {
+      throw new Error("Invalid automation confirmation");
+    }
+    const current = ports.service().list().find((item) => item.id === id);
+    if (!current || current.updatedAt !== version || activeRun(current) !== expected) {
+      throw new Error("Automation run changed");
+    }
+  }
+
   async function save(input: AutomationSaveRequest): Promise<AutomationSaveResult> {
     if (!available()) return failed("unavailable");
     if (!validRequest(input)) return failed("invalid");
@@ -65,6 +82,9 @@ export function createAutomationManagement(ports: Ports) {
       const definitions = ports.service().list();
       const previous = id ? definitions.find((item) => item.id === id) : undefined;
       if (id && (!previous || previous.updatedAt !== expectedUpdatedAt)) return failed("stale");
+      if (previous && request.expectedActiveRunId !== undefined && activeRun(previous) !== request.expectedActiveRunId) {
+        return failed("runChanged");
+      }
       const candidate = candidateOf(request, previous);
       if (!candidate) return failed("invalid");
       let sessionId = target.kind === "choose" ? undefined : target.sessionId;
@@ -78,7 +98,9 @@ export function createAutomationManagement(ports: Ports) {
       }
       if (sessionId) {
         try {
-          ports.targets.resolve(sessionId);
+          if (request.expectedTarget !== undefined) {
+            if (!ports.targets.asShown(sessionId, request.expectedTarget)) return failed("target");
+          } else ports.targets.resolve(sessionId);
           if (previous?.target?.sessionId === sessionId && !ports.targets.matches(previous.target)) return failed("target");
         } catch { return failed("target"); }
       }
@@ -108,7 +130,7 @@ export function createAutomationManagement(ports: Ports) {
   }
 
   return {
-    available, requireAvailable, save,
+    available, requireAvailable, checkRunVersion, save,
     async migrate(operation: () => Promise<{ ok: boolean; error?: string }>) {
       if (!available() || writes) return { ok: false, error: "Automation is busy" };
       migrating = true;

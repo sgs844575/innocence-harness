@@ -3,6 +3,7 @@
 // 关闭行为不变。主窗口访问口注入（initTray）以避免与 appWindow 的循环依赖。
 import { app, Menu, nativeImage, Tray, type BrowserWindow } from "electron";
 import { resolveAssetIcon } from "./appWindow";
+import { deferAutomationClose } from "./automationClose";
 import { logger } from "./logger";
 
 /** 托盘菜单标签（zh 优先，集中一处）。 */
@@ -50,6 +51,7 @@ function createTray(): Tray {
       {
         label: TRAY_LABELS.quit,
         click: () => {
+          if (deferAutomationClose(getWindow(), "quit", () => app.quit())) return;
           // 退出标记必须先置位：随后的 app.quit() 触发的窗口 close 不再被
           // 拦截为隐藏。
           quitting = true;

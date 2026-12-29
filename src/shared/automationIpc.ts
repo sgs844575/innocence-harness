@@ -38,12 +38,23 @@ export function canRunOnce(candidate: StoredAutomationCandidate): boolean {
     && !Object.hasOwn(trigger, "everyMs") && !Object.hasOwn(trigger, "idleForMs");
 }
 
+/** 已核对的目标仅用于展示和比较。运行时仍由宿主从会话重新解析目录。 */
+export interface AutomationTargetPreview {
+  sessionId: string;
+  createdAt: number;
+  workspaceRoot: string;
+  taskId: string;
+  routeId: string;
+  workspaceId: string;
+}
+
 export interface AutomationRunOnceRequest {
   id: string;
   sessionId: string;
   updatedAt: number;
   /** 用户确认实际执行一次，也适用于有调度间隔的定义。 */
   testRun?: true;
+  expectedTarget?: AutomationTargetPreview;
 }
 
 export interface AutomationRunOnceResult {
@@ -64,6 +75,12 @@ export interface AutomationRunView {
   endedAt?: number;
 }
 
+/** 定义版本不随运行进度变化。显式 null 表示确认时没有在途运行。 */
+export function activeAutomationRunId(item: { latestRun?: Pick<AutomationRunView, "id" | "status"> }): string | null {
+  const run = item.latestRun;
+  return run?.status === "reserved" || run?.status === "running" ? run.id : null;
+}
+
 export type AutomationTargetChoice =
   | { kind: "choose" }
   | { kind: "session"; sessionId: string }
@@ -72,6 +89,8 @@ export type AutomationTargetChoice =
 export interface AutomationSaveRequest {
   id?: string;
   expectedUpdatedAt?: number;
+  expectedActiveRunId?: string | null;
+  expectedTarget?: AutomationTargetPreview;
   name: string;
   candidate: StoredAutomationCandidate;
   target: AutomationTargetChoice;
@@ -81,7 +100,7 @@ export interface AutomationSaveRequest {
 
 export type AutomationSaveResult =
   | { ok: true; definition: AutomationDefinition }
-  | { ok: false; reason: "invalid" | "target" | "stale" | "unavailable" | "storage" };
+  | { ok: false; reason: "invalid" | "target" | "stale" | "runChanged" | "unavailable" | "storage" };
 
 /** 产物归属由宿主按原始运行号解析，界面只用当前可见的助手消息编号导航。 */
 export type AutomationRunLocation =
@@ -92,6 +111,7 @@ export type AutomationRunLocation =
 
 export const AutomationIpcChannels = {
   automationCandidate: "automation:candidate",
+  automationCancelCandidate: "automation:cancel-candidate",
   automationConfirm: "automation:confirm",
   automationUpdate: "automation:update",
   automationDelete: "automation:delete",
@@ -102,6 +122,10 @@ export const AutomationIpcChannels = {
   automationHistory: "automation:history",
   automationLocate: "automation:locate",
   automationsChanged: "automation:changed",
+  automationDraft: "automation:draft",
+  automationCloseRequested: "automation:close-requested",
+  automationCloseConfirmed: "automation:close-confirmed",
+  automationTarget: "automation:target",
 } as const;
 
 export interface AutomationCandidateRequest {
@@ -123,14 +147,19 @@ export interface AutomationTriggerRequest {
 }
 
 export type AutomationUpdateRequest =
-  | { op: "setEnabled"; id: string; enabled: boolean; expectedUpdatedAt?: number }
+  | { op: "setEnabled"; id: string; enabled: boolean; expectedUpdatedAt?: number; expectedActiveRunId?: string | null }
   | (AutomationConfirmRequest & { op?: undefined; id: string; enabled: boolean; expectedUpdatedAt: number });
 
 export interface AutomationApi {
-  generateAutomationCandidate(prompt: string): Promise<AutomationCandidate>;
+  getAutomationTarget(sessionId: string): Promise<AutomationTargetPreview>;
+  watchAutomationDraft(active: boolean): Promise<void>;
+  onAutomationCloseRequested(callback: (requestId: number) => void): () => void;
+  confirmAutomationClose(requestId: number): Promise<void>;
+  generateAutomationCandidate(prompt: string, generationId?: string): Promise<AutomationCandidate>;
+  cancelAutomationCandidate(generationId: string): Promise<void>;
   confirmAutomation(request: AutomationConfirmRequest): Promise<AutomationDefinition>;
   updateAutomation(request: AutomationUpdateRequest): Promise<AutomationDefinition>;
-  deleteAutomation(id: string, expectedUpdatedAt?: number): Promise<boolean>;
+  deleteAutomation(id: string, expectedUpdatedAt?: number, expectedActiveRunId?: string | null): Promise<boolean>;
   listAutomations(): Promise<AutomationDefinition[]>;
   triggerAutomation(request: AutomationTriggerRequest): Promise<void>;
   runAutomationOnce(request: AutomationRunOnceRequest): Promise<AutomationRunOnceResult>;

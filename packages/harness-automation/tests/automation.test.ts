@@ -279,3 +279,23 @@ describe("controlled automation service", () => {
     expect(service.list()[0]?.loop).toEqual(loop);
   });
 });
+
+it("草案取消会传入生成端口并阻止使用延迟到达的候选", async () => {
+  const pending = new AbortController();
+  const generate = vi.fn(async (input: { signal?: AbortSignal }) => {
+    expect(input.signal).toBe(pending.signal);
+    return { candidate, metadata: { providerId: "p", modelId: "m" } };
+  });
+  const storage = store();
+  const dispatch = vi.fn(async () => {});
+  const service = createAutomationService({
+    candidateService: { generate }, candidateModel: model, store: storage, dispatch: { dispatch },
+  });
+  const result = service.generateCandidate("Review a change.", pending.signal);
+  pending.abort();
+  await expect(result).rejects.toMatchObject({ name: "AbortError" });
+  await expect(service.generateCandidate("Create a report.", pending.signal)).rejects.toMatchObject({ name: "AbortError" });
+  expect(generate).toHaveBeenCalledOnce();
+  expect(storage.list()).toEqual([]);
+  expect(dispatch).not.toHaveBeenCalled();
+});

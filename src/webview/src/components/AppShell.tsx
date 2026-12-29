@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ElementKeyEvent } from "react";
 import { loadUiState, patchUiState } from "../state/uiState";
 import { isDockDrawer } from "../state/shellLayout";
+import { useActivationPointer, useHeldActivation } from "./ui/useActivationGuard";
 
 export type ShellView = "chat" | "settings" | "automation" | "workbench";
 
@@ -68,6 +69,8 @@ export function AppShell({
 }: Props): React.JSX.Element {
   const [uncontrolledView, setUncontrolledView] = useState<ShellView>("chat");
   const view = controlledView ?? uncontrolledView;
+  const guardClick = useActivationPointer();
+  const guardKey = useHeldActivation();
   const changeView = useCallback(
     (next: ShellView) => {
       onViewChange?.(next);
@@ -142,14 +145,15 @@ export function AppShell({
         dismiss();
         return;
       }
-      if (!(event.ctrlKey || event.metaKey)) return;
+      if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
       if (key === "k") {
         event.preventDefault();
         onOpenSearch();
       } else if (key === "n") {
         event.preventDefault();
-        backToChat();
+        // 受控模式由宿主统一确认切页和新建，避免放弃草稿前先清空当前会话。
+        if (controlledView === undefined) backToChat();
         onNewSession();
       } else if (key === "o" && onOpenWorkspace) {
         event.preventDefault();
@@ -158,10 +162,12 @@ export function AppShell({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [backToChat, dismiss, drawerOpen, onNewSession, onOpenSearch, onOpenWorkspace]);
+  }, [backToChat, controlledView, dismiss, drawerOpen, onNewSession, onOpenSearch, onOpenWorkspace]);
 
   return (
-    <div className="relative flex h-full w-full flex-col overflow-hidden bg-(--color-sidebar) text-(--color-foreground)">
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-(--color-sidebar) text-(--color-foreground)"
+      onClickCapture={view === "automation" ? guardClick : undefined}
+      onKeyDownCapture={view === "automation" ? guardKey : undefined}>
       {titleBar(nav)}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* 侧栏与页面同为灰色（无描边）；主区带发丝描边、左侧上下两个圆角浮起。

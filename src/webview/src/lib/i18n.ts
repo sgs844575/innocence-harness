@@ -13,6 +13,10 @@ import { modelCostEn, modelCostZh } from "./modelCostI18n";
 import { modelConnectionEn, modelConnectionZh } from "./modelConnectionI18n";
 import { modelEditorEn, modelEditorZh } from "./modelEditorI18n";
 import { turnReviewEnUS, turnReviewZhCN } from "./turnReviewI18n";
+import { automationNavigationEnUS, automationNavigationZhCN } from "./automationNavigationI18n";
+import { automationEditorEnUS, automationEditorZhCN } from "./automationEditorI18n";
+import { automationEnUS, automationZhCN } from "./automationI18n";
+import { automationHistoryEnUS, automationHistoryZhCN } from "./automationHistoryI18n";
 import { pendingRecoveryEnUS, pendingRecoveryZhCN } from "./pendingRecoveryI18n";
 import { forkEn, forkZh } from "./forkI18n";
 import { documentEnUS, documentZhCN } from "./documentI18n";
@@ -23,6 +27,10 @@ export const zhCN: Dict = {
   ...modelConnectionZh,
   ...modelEditorZh,
   ...turnReviewZhCN,
+  ...automationNavigationZhCN,
+  ...automationEditorZhCN,
+  ...automationZhCN,
+  ...automationHistoryZhCN,
   ...pendingRecoveryZhCN,
   ...modelCostZh,
   ...forkZh,
@@ -687,6 +695,10 @@ export const enUS: Dict = {
   ...modelConnectionEn,
   ...modelEditorEn,
   ...turnReviewEnUS,
+  ...automationNavigationEnUS,
+  ...automationEditorEnUS,
+  ...automationEnUS,
+  ...automationHistoryEnUS,
   ...pendingRecoveryEnUS,
   ...modelCostEn,
   ...forkEn,

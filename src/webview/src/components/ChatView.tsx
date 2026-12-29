@@ -1,8 +1,10 @@
 // 会话页：消息时间线 + 左缘虚线刻度 + 输入卡上方活动胶囊行 + 底部输入卡；
 // 中断的末条助手消息带「继续」图标钮；上滚脱离贴底时出回到底部钮；发送即回贴底。
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
 import type { AttachmentPart, ChatMessage, ChatContextUsageSnapshot, ChatPermissionEvent, ChatQuestionEvent, ChatQuestionResponse, HarnessSettings, PermissionChoice, PermissionResponseOptions, PermissionResult, SessionCostEstimate, TurnCostEstimate } from "../../../shared/ipc";
+import { AutomationRunHeader } from "./automation/navigation/AutomationRunHeader";
+import type { AutomationOrigin } from "./automation/navigation/useAutomationNavigation";
 import { MessageItem } from "./MessageItem";
 import type { OpenTurnReview } from "../state/useTurnReview";
 import { Composer } from "./Composer";
@@ -73,6 +75,7 @@ interface Props {
   /** 文件工具行：文件簇点击在右侧 dock 打开文件标签。 */
   onOpenFile?: (row: ToolRowModel) => void;
   onReviewTurn?: OpenTurnReview;
+  automationOrigin?: AutomationOrigin;
   /** 上次待审批的文件修改经单次核对并实际写入后刷新工作区。 */
   onRecoveryApplied?: () => void;
   /** 底部终端面板（顶栏终端钮开合；挂在输入卡之后，聊天列全宽）。 */
@@ -124,6 +127,7 @@ export function ChatView({
   onOpenSubagent,
   onOpenFile,
   onReviewTurn,
+  automationOrigin,
   onRecoveryApplied,
   terminalPanel,
   contextUsage,
@@ -168,8 +172,25 @@ export function ChatView({
   const pinnedRef = useRef(pinned);
   pinnedRef.current = pinned;
 
+  const selectedReply = useRef<HTMLDivElement>(null);
+  const positioned = useRef<object | undefined>(undefined);
+  const destination = automationOrigin?.target;
+  const linkedReply = destination?.kind === "turn" && destination.sessionId === sessionId ? destination : undefined;
+  const anchor = automationOrigin?.anchor ?? linkedReply;
+  useLayoutEffect(() => {
+    const reply = selectedReply.current;
+    if (!linkedReply || !reply || positioned.current === anchor) return;
+    positioned.current = anchor;
+    // 定位一次即可。随后用户仍能自由滚动，发送新消息恢复跟随。
+    reply.scrollIntoView?.({ behavior: "instant", block: "start", inline: "nearest" });
+    const scroll = scrollRef.current;
+    pinnedRef.current = !!scroll && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48;
+    setPinned(pinnedRef.current);
+    if (automationOrigin?.focus) reply.focus({ preventScroll: true });
+  }, [linkedReply, anchor, automationOrigin?.focus]);
+
   useEffect(() => {
-    if (!pinned) return;
+    if (!pinned || !pinnedRef.current) return;
     // 流式期间瞬时贴底：smooth 动画追不上持续增长的内容。
     scrollToBottom(streaming ? "auto" : "smooth");
   }, [messages, pinned, streaming]);
@@ -228,6 +249,7 @@ export function ChatView({
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
+      {automationOrigin && <AutomationRunHeader t={t} origin={automationOrigin} />}
       <div className="relative min-h-0 flex-1">
         {!historyRecovery && messages.length > 0 && (
           <div className="absolute left-[12px] top-1/2 z-[5] -translate-y-1/2">
@@ -251,8 +273,9 @@ export function ChatView({
                     key={JSON.stringify([sessionId, message.id])}
                     t={t}
                     message={message}
+                    assistantRef={linkedReply?.messageId === message.id ? selectedReply : undefined}
                     reviewNumber={message.role === "assistant" && !message.streaming ? ++completedTurns : undefined}
-                    onReviewTurn={onReviewTurn}
+                    onReviewTurn={destination?.kind === "task" ? undefined : onReviewTurn}
                     onForkMessage={message.role === "user" ? onForkMessage : undefined}
                     forkRunning={streaming}
                     forkPending={forkPending}

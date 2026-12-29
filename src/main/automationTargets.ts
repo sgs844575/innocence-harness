@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { AutomationStore, AutomationTarget } from "@innocenceharness/harness-automation";
+import type { AutomationTargetPreview } from "../shared/automationIpc";
 import { workspaceIdentity, type InputTarget } from "./pendingInputContext";
 import { sessionScratchDir } from "./sessionScratch";
 import {
@@ -17,8 +19,8 @@ function unavailable(): never { throw new Error("Automation target unavailable")
 
 /** 调度、试运行和历史定位均由宿主重取真实会话与工作目录。 */
 export function createAutomationTargets(ports: Ports) {
-  function resolve(sessionId: string): AutomationTarget {
-    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId) || !ports.ready(sessionId)) unavailable();
+  function preview(sessionId: string): AutomationTargetPreview {
+    if (typeof sessionId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId) || !ports.ready(sessionId)) unavailable();
     const session = requireSessionHistory(sessionId);
     if (session.aux || getSidebarState().archived[sessionId]) unavailable();
     const { taskId, routeId, workspaceRoot, recoverable, background } = ports.resolve(sessionId);
@@ -30,7 +32,16 @@ export function createAutomationTargets(ports: Ports) {
     }
     const workspaceId = workspaceIdentity(workspaceRoot);
     if (!workspaceId) unavailable();
-    return { sessionId, sessionCreatedAt: session.createdAt, routeId, taskId, workspaceId };
+    return { sessionId, createdAt: session.createdAt, routeId, taskId, workspaceId, workspaceRoot };
+  }
+
+  function resolve(sessionId: string): AutomationTarget {
+    const { createdAt, routeId, taskId, workspaceId } = preview(sessionId);
+    return { sessionId, sessionCreatedAt: createdAt, routeId, taskId, workspaceId };
+  }
+
+  function asShown(sessionId: string, expected: AutomationTargetPreview): boolean {
+    return isDeepStrictEqual(preview(sessionId), expected);
   }
 
   function matches(target: AutomationTarget): boolean {
@@ -76,7 +87,7 @@ export function createAutomationTargets(ports: Ports) {
     }
   }
 
-  return { resolve, matches, independent };
+  return { resolve, preview, asShown, matches, independent };
 }
 export type AutomationTargets = ReturnType<typeof createAutomationTargets>;
 

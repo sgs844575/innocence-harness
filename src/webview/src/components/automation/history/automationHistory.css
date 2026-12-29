@@ -1,0 +1,221 @@
+@layer components {
+  .automation-history, .automation-task-review {
+    --history-sub: color-mix(in srgb, var(--color-foreground) 74%, var(--color-background));
+    --history-good: color-mix(in srgb, var(--color-tool-ok) 65%, var(--color-foreground));
+    --history-alert: color-mix(in srgb, var(--color-tool-err) 65%, var(--color-foreground));
+    --history-warning: color-mix(in srgb, var(--color-tool-warn) 64%, var(--color-foreground));
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    flex: 1;
+    flex-direction: column;
+    color: var(--color-foreground);
+    background: var(--color-background);
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+  }
+  .automation-history {
+    container: automation-history / inline-size;
+  }
+  :where(.automation-history, .automation-task-review) svg { flex: none; }
+  :where(.automation-history, .automation-task-review) button {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: var(--layout-capsule-gap);
+    min-height: var(--space-8);
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-control-sm);
+    color: var(--history-sub);
+    white-space: nowrap;
+    line-height: var(--line-height-small);
+    font-size: var(--font-size-small);
+    font-weight: var(--font-weight-medium);
+    transition: color var(--duration-quick), background-color var(--duration-quick), border-color var(--duration-quick);
+  }
+  :where(.automation-history, .automation-task-review) button:enabled:hover {
+    color: var(--color-foreground-strong);
+    background: var(--color-hover);
+  }
+  :where(.automation-history, .automation-task-review) button:enabled:active { background: var(--color-selected); }
+  :where(.automation-history, .automation-task-review) button:disabled {
+    cursor: default;
+    opacity: var(--state-disabled-opacity);
+  }
+  :where(.automation-history, .automation-task-review) :focus-visible {
+    outline: var(--focus-ring-width) solid var(--color-accent);
+    outline-offset: var(--focus-ring-offset);
+  }
+  .automation-history-secondary {
+    padding-inline: var(--space-3);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    color: var(--color-foreground);
+  }
+  .automation-history-secondary:enabled:hover { border-color: var(--color-border-hover); }
+  .automation-history-header, .automation-history-meta, .automation-history-actions, .automation-task-scope {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+  .automation-history-header {
+    flex: none;
+    padding: var(--layout-row-padding-inline) var(--space-6);
+    border-bottom: 1px solid var(--color-hairline);
+  }
+  .automation-history-back, .automation-task-refresh {
+    width: var(--layout-control-height);
+    min-height: var(--layout-control-height);
+    padding: 0;
+  }
+  .automation-history-header h1, .automation-history-name h2, .automation-task-review h2 {
+    font-weight: var(--font-weight-emphasis);
+    color: var(--color-foreground-strong);
+    line-height: var(--line-height-heading);
+    overflow-wrap: anywhere;
+  }
+  .automation-history-header h1 {
+    margin-right: auto;
+    font-size: var(--font-size-body);
+  }
+  .automation-history-scroll, .automation-task-review {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .automation-history-scroll {
+    padding: var(--space-5) var(--space-6);
+    flex: 1;
+    min-height: 0;
+  }
+  .automation-history-scroll:focus-visible,
+  .automation-task-diff:focus-visible { outline-offset: calc(-1 * var(--focus-ring-width)); }
+  .automation-history-name, .automation-history-target, .automation-history-status, .automation-history-source {
+    display: flex;
+    align-items: center;
+    gap: var(--layout-capsule-gap);
+    min-width: 0;
+  }
+  .automation-history-name {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    margin-bottom: var(--space-1);
+    font-size: var(--font-size-heading);
+  }
+  .automation-history-hint, .automation-history-badge, .automation-history-meta time, .automation-history-source {
+    font-size: var(--font-size-meta);
+    color: var(--history-sub);
+    line-height: var(--line-height-small);
+  }
+  .automation-history-badge {
+    flex: none;
+    padding-inline: var(--layout-capsule-gap);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-control-sm);
+    line-height: 1.65;
+    font-variant-numeric: tabular-nums;
+  }
+  .automation-history-badge[data-capped="true"] {
+    color: var(--history-warning);
+    border-color: transparent;
+    background: color-mix(in srgb, var(--color-tool-warn) 10%, transparent);
+  }
+  .automation-history-row, .automation-history-empty {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    color: var(--history-sub);
+  }
+  .automation-history-empty {
+    align-items: center;
+    padding-top: var(--space-16);
+    text-align: center;
+  }
+  .automation-history-row {
+    padding-block: var(--space-4);
+    border-top: 1px solid var(--color-border);
+    font-size: var(--font-size-small);
+    overflow-wrap: anywhere;
+  }
+  .automation-history-meta, .automation-history-actions { flex-wrap: wrap; }
+  .automation-history-meta time { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .automation-history-status {
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-medium);
+    color: var(--color-foreground);
+  }
+  .automation-history-status[data-status="completed"] { color: var(--history-good); }
+  .automation-history-status[data-status="failed"] { color: var(--history-alert); }
+  .automation-history-status[data-status="unknown"], .automation-history-warning { color: var(--history-warning); }
+  .automation-history-actions { min-height: var(--space-7); gap: var(--space-2); }
+  .automation-history-actions > span { flex: 1 1 220px; }
+  .automation-task-review {
+    gap: var(--space-3);
+    padding: var(--space-4);
+    font-size: var(--font-size-small);
+    overflow-wrap: anywhere;
+  }
+  .automation-task-review > * { flex: none; }
+  .automation-task-review h2 { font-size: var(--font-size-body); }
+  .automation-task-scope {
+    padding-top: var(--space-2);
+    border-top: 1px solid var(--color-border);
+    gap: var(--space-2);
+    color: var(--history-sub);
+  }
+  .automation-task-scope span { flex: none; }
+  .automation-task-scope code { margin-left: auto; }
+  .automation-task-file {
+    width: 100%;
+    min-width: 0;
+    padding-inline: var(--space-1);
+    text-align: left;
+    color: var(--color-foreground);
+  }
+  .automation-task-diff {
+    border-radius: var(--radius-row);
+    overflow: auto;
+    max-height: 240px;
+    border: 1px solid var(--color-border);
+  }
+  .automation-task-diff > div + div { border-top: 1px solid var(--color-border); }
+  .automation-task-diff code {
+    display: block;
+    padding: var(--space-1) var(--space-2);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-family: var(--font-mono);
+  }
+  @container automation-history (max-width: 685px) {
+    .automation-history-actions > span { flex-basis: 100%; }
+  }
+  @container automation-history (max-width: 575px) {
+    .automation-history-header, .automation-history-meta { gap: var(--space-2); }
+    .automation-history-header { padding-inline: var(--space-4); }
+    .automation-history-scroll { padding: var(--space-4); }
+    .automation-history-header .automation-history-secondary { padding-inline: var(--space-2); }
+  }
+  @container automation-history (max-width: 440px) {
+    .automation-history-header > div { gap: var(--space-1); }
+    .automation-history-header > div button:first-child svg { display: none; }
+    .automation-history-meta time { flex-basis: 100%; }
+  }
+  @keyframes automation-history-entry {
+    from { opacity: 0; transform: translateY(var(--distance-micro)); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .automation-history-scroll > div, .automation-task-diff {
+    animation: automation-history-entry var(--duration-quick) var(--ease-smooth-out);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .automation-history-scroll > div, .automation-task-diff { animation: none; }
+    :where(.automation-history, .automation-task-review) button { transition: none; }
+  }
+}
+
+/* 沿用审查面板的行数对比度，保留共享计数组件的读屏说明。 */
+.automation-task-counts > span:first-child { color: var(--history-good); }
+.automation-task-counts > span:last-child { color: var(--history-alert); }

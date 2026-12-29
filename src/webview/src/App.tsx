@@ -7,7 +7,7 @@ import type { HarnessSettingsPatch } from "../../shared/settingsPatch";
 import { api, hasBridge } from "./lib/ipc";
 import { createT } from "./lib/i18n";
 import { applyTheme } from "./lib/theme";
-import { AppShell, type ShellView } from "./components/AppShell";
+import { AppShell } from "./components/AppShell";
 import { TitleBar } from "./components/TitleBar";
 import { TitleBarCommitButton } from "./components/TitleBarCommitButton";
 import { WorkspaceEditorLauncher } from "./components/EditorLauncher";
@@ -17,6 +17,9 @@ import { ChatView } from "./components/ChatView";
 import { SettingsView, type SettingsSection } from "./components/SettingsView";
 import { useProviderEditor } from "./components/settings/useProviderKeyDraft";
 import { SettingsSidebar } from "./components/SettingsSidebar";
+import { useAutomationNavigation } from "./components/automation/navigation/useAutomationNavigation";
+import { AutomationTaskReview } from "./components/automation/history/AutomationTaskReview";
+import { useGuardedView } from "./components/automation/navigation/useGuardedView";
 import { AutomationView } from "./components/AutomationView";
 import { WorkbenchView } from "./components/workbench/WorkbenchView";
 import { SearchDialog } from "./components/SearchDialog";
@@ -114,11 +117,8 @@ export function App(): React.JSX.Element {
   const providerEditor = useProviderEditor(settings?.profiles);
   const sessions = useSessions();
   const sidebar = useSidebarState();
-  // 外壳视图随 uiState 持久化——重启后回到上次关闭时所在视图。
-  const [view, setView] = useState<ShellView>(() => loadUiState().shellView);
-  useEffect(() => {
-    patchUiState({ shellView: view });
-  }, [view]);
+  const { view, setView, guardRef, openCreated } = useGuardedView();
+  const newChat = useCallback(() => setView("chat", sessions.newSession), [setView, sessions.newSession]);
   // 活动会话被归档（侧栏行归档/启动自动归档/重启回放）即离开——主区不得停留在
   // 已归档任务上，标题栏菜单路径之外的全部归档来源由此统一兜底。
   useArchivedSessionGuard(sessions.activeId, sidebar.archived, sessions.newSession);
@@ -697,42 +697,39 @@ export function App(): React.JSX.Element {
   const landing = sessions.activeId === null;
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const openSettings = useCallback(() => {
-    setSettingsSection("general");
-    setView("settings");
-  }, []);
+    setView("settings", () => setSettingsSection("general"));
+  }, [setView]);
   const updates = useAppUpdates(
     hasBridge() && typeof api.getAppUpdate === "function" && typeof api.onAppUpdate === "function" ? api : undefined,
     openSettings,
   );
   // 「管理模型」入口直达模型分区。
   const openModelSettings = useCallback(() => {
-    setSettingsSection("models");
-    setView("settings");
-  }, []);
+    setView("settings", () => setSettingsSection("models"));
+  }, [setView]);
 
   // 应用菜单/Ctrl+O「打开工作区」：选目录后落回落地态并绑定该项目；取消不动。
   const openWorkspace = useCallback(async () => {
     if (!hasBridge()) return;
-    const dir = await sessions.pickProjectDir();
-    if (!dir) return;
-    sessions.newSession();
-    setView("chat");
-  }, [sessions]);
+    const dir = await api.pickWorkspace();
+    if (dir) setView("chat", () => {
+      sessions.setPendingProject(dir);
+      sessions.newSession();
+    });
+  }, [sessions, setView]);
 
   // 分组「⊕」/空分组提示：建空会话并归入该组（项目根沿用当前会话/落地态选择）。
   const newSessionInGroup = useCallback(
-    async (groupId: string) => {
+    (groupId: string) => {
       if (!hasBridge()) return;
       const root = sessionRoot || sessions.pendingProject.trim();
-      const session = await api
-        .createSession({ title: t("sidebar.nav.newChat"), workspaceRoot: root || undefined })
-        .catch(() => null);
-      if (!session) return;
-      await api.moveSession(session.id, { kind: "group", groupId }).catch(() => undefined);
-      sessions.selectSession(session.id);
-      setView("chat");
+      openCreated(async () => {
+        const session = await api.createSession({ title: t("sidebar.nav.newChat"), workspaceRoot: root || undefined });
+        await api.moveSession(session.id, { kind: "group", groupId });
+        return () => sessions.selectSession(session.id);
+      }, () => showError(t("chat.error.createSession")));
     },
-    [sessionRoot, sessions, t],
+    [openCreated, sessionRoot, sessions, showError, t],
   );
 
   // 「…」菜单「复制任务/日志路径」：main 侧现取产物路径后写剪贴板。
@@ -755,9 +752,8 @@ export function App(): React.JSX.Element {
   const archiveActiveSession = useCallback(async () => {
     if (!activeSession) return;
     await sidebar.archive(activeSession.id);
-    sessions.newSession();
-    setView("chat");
-  }, [activeSession, sessions, sidebar]);
+    newChat();
+  }, [activeSession, newChat, sidebar]);
 
   const renameActiveSession = useCallback(async () => {
     if (!activeSession) return;
@@ -769,15 +765,22 @@ export function App(): React.JSX.Element {
   const markActiveSessionUnread = useCallback(async () => {
     if (!activeSession) return;
     await sidebar.markUnread(activeSession.id, true);
-    sessions.newSession();
-    setView("chat");
-  }, [activeSession, sessions, sidebar]);
+    newChat();
+  }, [activeSession, newChat, sidebar]);
 
   const selectSession = useCallback((id: string) => {
-    void sidebar.markUnread(id, false);
-    sessions.selectSession(id);
-    setView("chat");
-  }, [sessions, sidebar]);
+    setView("chat", () => {
+      void sidebar.markUnread(id, false);
+      sessions.selectSession(id);
+    });
+  }, [sessions, sidebar, setView]);
+
+  const automation = useAutomationNavigation({
+    view, activeId: sessions.activeId, selectSession, openHistory: () => setView("automation"),
+    ready: !chat.historyLoading && !chat.historyRecovery, messages: chat.messages, revision: chat.historyRevision,
+    closeDock: () => setDockOpen(false), openReview: () => newDockTab("review"), openTurn,
+    reviewActive: dockOpen && activeDockTabId === "review", turnSequence: reviewTarget?.sequence ?? 0,
+  });
 
   const fork = useSessionFork({
     activeId: sessions.activeId,
@@ -833,7 +836,7 @@ export function App(): React.JSX.Element {
     <AppShell
       view={view}
       onViewChange={setView}
-      onNewSession={sessions.newSession}
+      onNewSession={newChat}
       onOpenSearch={() => setSearchOpen(true)}
       onOpenWorkspace={() => void openWorkspace()}
       toast={error}
@@ -874,7 +877,9 @@ export function App(): React.JSX.Element {
               onError={showError}
             />
           )}
-          renderReviewTab={() => !dockOpen ? null : (
+          renderReviewTab={() => !dockOpen ? null : automation.task ? (
+            <AutomationTaskReview t={t} location={automation.task} />
+          ) : (
             <TurnReviewPanel t={t} sessionId={sessions.activeId ?? ""} historyRevision={chat.historyRevision}
               workspaceRoot={sessionRoot}
               command={hasBridge() ? api.turnReviewCommand : undefined}
@@ -907,8 +912,7 @@ export function App(): React.JSX.Element {
               enabled={settings?.browserEnabled !== false}
               t={t}
               onOpenSettings={() => {
-                setSettingsSection("browser");
-                setView("settings");
+                setView("settings", () => setSettingsSection("browser"));
               }}
             >
               <BrowserView
@@ -981,10 +985,7 @@ export function App(): React.JSX.Element {
               platform={appInfo?.platform}
               version={appInfo?.version}
               workspaceRoot={sessionRoot || sessions.pendingProject.trim()}
-              onNewTask={() => {
-                sessions.newSession();
-                setView("chat");
-              }}
+              onNewTask={newChat}
               onOpenWorkspace={() => void openWorkspace()}
               onCheckUpdates={updates?.openFromMenu}
               onFeedback={hasBridge() ? () => void api.openExternal(ISSUES_URL).catch(() => undefined) : undefined}
@@ -1028,22 +1029,20 @@ export function App(): React.JSX.Element {
             }}
             onNew={() => {
               dismiss();
-              sessions.newSession();
-              setView("chat");
+              newChat();
             }}
             onDelete={(id) => void deleteSession(id)}
             onArchive={(id) => void sidebar.archive(id)}
             onRestore={(id) => void sidebar.restore(id)}
             onOpenSettings={openSettings}
             onSearch={() => setSearchOpen(true)}
-            onAutomation={() => setView("automation")}
-            onWorkbench={() => setView("workbench")}
+            onAutomation={() => { dismiss(); setView("automation"); }}
+            onWorkbench={() => { dismiss(); setView("workbench"); }}
             onNewProject={hasBridge() ? () => void openWorkspace() : undefined}
-            onNewTaskInProject={(root) => {
+            onNewTaskInProject={(root) => setView("chat", () => {
               sessions.setPendingProject(root);
               sessions.newSession();
-              setView("chat");
-            }}
+            })}
             onOpenProjectFile={(root, rel) => openProjectFile(root, rel)}
             onRevealProject={
               hasBridge()
@@ -1054,7 +1053,7 @@ export function App(): React.JSX.Element {
               createGroup: (name, color) => void sidebar.createGroup(name, color),
               moveSession: (id, groupId) => void sidebar.moveSessionTo(id, groupId),
               moveToTop: (groupId, sessionId) => void sidebar.moveGroupSessionToTop(groupId, sessionId),
-              newSessionInGroup: (groupId) => void newSessionInGroup(groupId),
+              newSessionInGroup: (groupId) => { dismiss(); newSessionInGroup(groupId); },
               deleteGroup: (groupId) => void sidebar.deleteGroup(groupId),
             }}
           />
@@ -1141,7 +1140,10 @@ export function App(): React.JSX.Element {
           );
         }
         if (nav.view === "automation") {
-          return <AutomationView t={t} onBack={nav.backToChat} />;
+          return (
+            <AutomationView t={t} onBack={nav.backToChat} guardRef={guardRef}
+              initialHistoryId={automation.initialHistoryId} onNavigate={automation.navigate} />
+          );
         }
         if (nav.view === "workbench") {
           return (
@@ -1182,6 +1184,7 @@ export function App(): React.JSX.Element {
         }
         return (
           <ChatView
+            automationOrigin={automation.origin}
             onRecoveryApplied={() => setGitTick((tick) => tick + 1)}
             t={t}
             messages={chat.messages}
@@ -1248,13 +1251,10 @@ export function App(): React.JSX.Element {
                 id: "new-task",
                 label: t("sidebar.nav.newChat"),
                 kbd: "Ctrl+N",
-                onSelect: () => {
-                  sessions.newSession();
-                  setView("chat");
-                },
+                onSelect: newChat,
               },
               { id: "automation", label: t("sidebar.nav.automation"), onSelect: () => setView("automation") },
-              { id: "settings", label: t("sidebar.settings"), onSelect: () => setView("settings") },
+              { id: "settings", label: t("sidebar.settings"), onSelect: openSettings },
             ]}
             onSelect={selectSession}
             onClose={() => setSearchOpen(false)}

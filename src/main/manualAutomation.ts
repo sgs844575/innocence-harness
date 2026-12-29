@@ -1,10 +1,11 @@
 import { automationLimitReached, type AutomationService } from "@innocenceharness/harness-automation";
-import { canRunOnce, type AutomationRunOnceRequest, type AutomationRunOnceResult } from "../shared/automationIpc";
+import { canRunOnce, type AutomationRunOnceRequest, type AutomationRunOnceResult, type AutomationTargetPreview } from "../shared/automationIpc";
 import type { ChatAutomationStartedEvent, ChatMessage } from "../shared/ipc";
 import type { ManualTurnLifecycle, ManualTurnTarget } from "./automationRuntimeAdapter";
 
 interface Binding { taskId: string; routeId: string }
 interface ManualPorts {
+  asShown?(sessionId: string, expected: AutomationTargetPreview): boolean;
   service(): Pick<AutomationService, "list" | "trigger">;
   session(id: string): { messages: ChatMessage[]; workspaceRoot?: string; aux?: boolean };
   fallbackRoot(sessionId: string): string;
@@ -37,7 +38,7 @@ export function createManualAutomation(ports: ManualPorts) {
     try {
       if (!input || typeof input !== "object" || Array.isArray(input) ||
           !["id", "sessionId", "updatedAt"].every((key) => Object.hasOwn(input, key)) ||
-          Object.keys(input).some((key) => !["id", "sessionId", "updatedAt", "testRun"].includes(key))) return failed;
+          Object.keys(input).some((key) => !["id", "sessionId", "updatedAt", "testRun", "expectedTarget"].includes(key))) return failed;
       const { id, sessionId, updatedAt } = input;
       const testRun = Object.hasOwn(input, "testRun");
       if (!validId(id) || !validId(sessionId) || !Number.isSafeInteger(updatedAt) || updatedAt < 0 ||
@@ -47,6 +48,7 @@ export function createManualAutomation(ports: ManualPorts) {
       if (!definition?.enabled || definition.updatedAt !== updatedAt || automationLimitReached(definition) ||
           (definition.targetSessionId !== undefined && definition.targetSessionId !== sessionId)) return failed;
       if (!canRunOnce(definition.candidate) && (!testRun || definition.targetSessionId !== sessionId)) return failed;
+      if (input.expectedTarget !== undefined && !ports.asShown?.(sessionId, input.expectedTarget)) return failed;
       resolve(sessionId);
       const outcome = await service.trigger(id, {
         trigger: "manual", sessionId, routeId: "main", runOnce: true,

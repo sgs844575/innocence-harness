@@ -162,3 +162,80 @@ it("旧定义首次可信读取后绑定目录，列表不写盘，同路径替�
   expect(send).not.toHaveBeenCalled();
   expect(fs.readFileSync(file, "utf8")).toBe(legacy);
 });
+
+it.each(["reserved", "running"])("同一编辑版本的 %s 运行已改变时不沿用旧确认，也不新建独立目录", async (phase) => {
+  const saved = await host.saveAutomation(request);
+  if (!saved.ok) throw new Error(saved.reason);
+  const { id: job, updatedAt } = saved.definition;
+  let release!: () => void;
+  let ready!: (signal: AbortSignal) => void;
+  const started = new Promise<AbortSignal>(resolve => { ready = resolve; });
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  send.mockImplementationOnce(async (input) => {
+    if (phase === "running") {
+      input.onDisposition?.("started");
+      input.beforePrompt?.(root);
+      input.onTurnStart?.();
+    } else input.onDisposition?.("queued");
+    ready(input.signal);
+    await wait;
+  });
+  const pending = host.runAutomationOnce({ id: job, updatedAt, testRun: true, sessionId: id });
+  const signal = await started;
+  try {
+    const [run] = host.automationHistory(job);
+    expect(run.status).toBe(phase);
+    const update = { ...request, id: job, expectedUpdatedAt: updatedAt, target: { kind: "independent" as const } };
+    for (const expected of [null, "previous"]) {
+      await expect(host.saveAutomation({ ...update, expectedActiveRunId: expected }))
+        .resolves.toEqual({ ok: false, reason: "runChanged" });
+      await expect(host.setAutomationEnabled(job, false, updatedAt, expected)).rejects.toThrow();
+      expect(() => host.deleteAutomation(job, updatedAt, expected)).toThrow();
+      expect(signal.aborted).toBe(false);
+      expect(host.listAutomations()[0]).toMatchObject({ enabled: true, updatedAt, targetSessionId: id });
+    }
+    expect(host.deleteAutomation(job, updatedAt, run.id)).toBe(true);
+    expect(signal.aborted).toBe(true);
+  } finally {
+    release();
+    await pending;
+  }
+});
+
+it("禁止编辑器以无效在途标识发起新建，空闲时允许显式空值更新", async () => {
+  expect(await host.saveAutomation({ ...request, expectedActiveRunId: null })).toEqual({ ok: false, reason: "invalid" });
+  const saved = await host.saveAutomation(request);
+  if (!saved.ok) throw new Error(saved.reason);
+  const { id: job, updatedAt } = saved.definition;
+  await expect(host.setAutomationEnabled(job, false, undefined, null)).rejects.toThrow();
+  await expect(host.setAutomationEnabled(job, false, updatedAt, "")).rejects.toThrow();
+  const next = await host.setAutomationEnabled(job, false, updatedAt, null);
+  expect(next.enabled).toBe(false);
+  expect(host.deleteAutomation(job, next.updatedAt, null)).toBe(true);
+});
+
+it("试运行及绑定前核对用户看过的工作区，目标不一致时不创建运行，不改变定义", async () => {
+  const original = await host.saveAutomation({
+    ...request, candidate: { ...request.candidate, trigger: { kind: "manual", expression: "Manual" } },
+    target: { kind: "choose" },
+  });
+  if (!original.ok) throw new Error(original.reason);
+  const { id: job, updatedAt } = original.definition;
+  const destination = host.getAutomationTarget(id);
+  expect(destination).toMatchObject({ sessionId: id, workspaceRoot: root, createdAt: getSession(id)?.createdAt });
+  const once = { id: job, sessionId: id, updatedAt, testRun: true as const };
+  const edit = { ...request, id: job, expectedUpdatedAt: updatedAt };
+  for (const patch of [
+    { sessionId: "other" }, { createdAt: destination.createdAt + 1 }, { workspaceId: "older" },
+    { workspaceRoot: path.dirname(root) }, { routeId: "other" }, { taskId: "other" },
+  ]) {
+    const expectedTarget = { ...destination, ...patch };
+    expect(await host.saveAutomation({ ...edit, expectedTarget })).toMatchObject({ ok: false, reason: "target" });
+    expect(await host.runAutomationOnce({ ...once, expectedTarget })).toEqual({ status: "failed" });
+  }
+  expect(send).not.toHaveBeenCalled();
+  expect(host.automationHistory(job)).toEqual([]);
+  expect(host.listAutomations()[0]?.targetSessionId).toBeUndefined();
+  expect(await host.runAutomationOnce({ ...once, expectedTarget: destination })).toEqual({ status: "completed" });
+  expect(await host.saveAutomation({ ...edit, expectedTarget: destination })).toMatchObject({ ok: true });
+});

@@ -206,11 +206,12 @@ const api: InnocenceCodeApi = {
     ipcRenderer.invoke(IPC.attachmentsImportPath, absPath),
   importAttachmentBytes: (name: string, bytes: Uint8Array) =>
     ipcRenderer.invoke(IPC.attachmentsImportBytes, name, bytes),
-  generateAutomationCandidate: (prompt) => ipcRenderer.invoke(IPC.automationCandidate, prompt),
+  generateAutomationCandidate: (...args) => ipcRenderer.invoke(IPC.automationCandidate, ...args),
+  cancelAutomationCandidate: (id) => ipcRenderer.invoke(IPC.automationCancelCandidate, id),
+  getAutomationTarget: (sessionId) => ipcRenderer.invoke(IPC.automationTarget, sessionId),
   confirmAutomation: (request) => ipcRenderer.invoke(IPC.automationConfirm, request),
   updateAutomation: (request) => ipcRenderer.invoke(IPC.automationUpdate, request),
-  deleteAutomation: (id, updatedAt) => updatedAt === undefined
-    ? ipcRenderer.invoke(IPC.automationDelete, id) : ipcRenderer.invoke(IPC.automationDelete, id, updatedAt),
+  deleteAutomation: (...args) => ipcRenderer.invoke(IPC.automationDelete, ...args),
   listAutomations: () => ipcRenderer.invoke(IPC.automationList),
   triggerAutomation: (request) => ipcRenderer.invoke(IPC.automationTrigger, request),
   runAutomationOnce: (request) => ipcRenderer.invoke(IPC.automationRunOnce, request),
@@ -218,6 +219,9 @@ const api: InnocenceCodeApi = {
   automationHistory: (id) => ipcRenderer.invoke(IPC.automationHistory, id),
   locateAutomationRun: (id, runId) => ipcRenderer.invoke(IPC.automationLocate, id, runId),
   onAutomationsChanged: (cb) => subscribe(IPC.automationsChanged, cb as never),
+  watchAutomationDraft: (active) => ipcRenderer.invoke(IPC.automationDraft, active),
+  onAutomationCloseRequested: (cb) => subscribe(IPC.automationCloseRequested, cb as never),
+  confirmAutomationClose: (requestId) => ipcRenderer.invoke(IPC.automationCloseConfirmed, requestId),
   onPluginsChanged: (cb) => subscribe(IPC.pluginsChanged, cb as never),
   discoverSkills: (): Promise<DiscoveredSkillMirror[]> => ipcRenderer.invoke(IPC.skillsDiscover),
   importSkill: (discovered: DiscoveredSkillMirror) =>

@@ -271,7 +271,7 @@ const automationHost: ReturnType<typeof createAutomationHost> = createAutomation
 export const {
   startAutomationLifecycle, disposeAutomationLifecycle, generateAutomationCandidate, confirmAutomation,
   updateAutomation, setAutomationEnabled, deleteAutomation, listAutomations, triggerAutomation, runAutomationOnce,
-  saveAutomation, automationHistory, locateAutomationRun, migrate: migrateAutomations,
+  saveAutomation, automationHistory, locateAutomationRun, getAutomationTarget, migrate: migrateAutomations,
 } = automationHost;
 const manualAutomation = automationHost.manual;
 

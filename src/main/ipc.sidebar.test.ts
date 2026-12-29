@@ -150,6 +150,17 @@ describe("sidebar mutation IPC durability", () => {
     expect(mocks.updateAutomation).not.toHaveBeenCalled();
   });
 
+  it("启停和删除将空闲确认与具体在途编号分别传入宿主", async () => {
+    for (const expected of [null, "active"]) {
+      await mocks.handles.get(IPC.automationUpdate)?.(automationEvent, {
+        op: "setEnabled", id: "entry", enabled: false, expectedUpdatedAt: 23, expectedActiveRunId: expected,
+      });
+      await mocks.handles.get(IPC.automationDelete)?.(automationEvent, "entry", 23, expected);
+      expect(mocks.setAutomationEnabled).toHaveBeenLastCalledWith("entry", false, 23, expected);
+      expect(mocks.deleteAutomation).toHaveBeenLastCalledWith("entry", 23, expected);
+    }
+  });
+
   it("拒绝其他文档并隔离服务异常，不由界面指定执行来源", async () => {
     const generate = mocks.handles.get(IPC.automationCandidate)!;
     await expect(generate({ ...automationEvent, senderFrame: {} }, "test")).rejects.toThrow("Invalid message source");

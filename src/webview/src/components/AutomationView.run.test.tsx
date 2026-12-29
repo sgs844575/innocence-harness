@@ -43,80 +43,110 @@ function setup(items = [legacy], sessions = [chat]) {
   return { ...bridge, notify: (list: Session[]) => act(() => notify(list)), unsubscribe };
 }
 
+function submit(name = "Review", zh = false) {
+  fireEvent.click(button((zh ? "试运行 · " : "Test run · ") + name));
+  fireEvent.click(button(zh ? "确认运行一次" : "Run once"));
+}
+
 describe("单次运行自动化", () => {
-  it("真实定时与空闲任务沿用原操作，不读取会话或增加运行说明", async () => {
-    const bridge = setup([
-      { ...legacy, candidate: { ...legacy.candidate, trigger: { kind: "schedule", expression: "09:00", everyMs: 1000 } } },
-      { ...manual, candidate: { ...manual.candidate, trigger: { kind: "idle", expression: "idle", idleForMs: 60000 } } },
-    ]);
+  it.each(["schedule", "idle"] as const)("已绑定的 %s 任务可确认试运行，共用会话清单，不改变触发配置", async (kind) => {
+    const trigger = kind === "schedule" ? { kind, expression: "09:00", everyMs: 1000 } as const
+      : { kind, expression: "idle", idleForMs: 60000 } as const;
+    const bridge = setup([{ ...legacy, candidate: { ...legacy.candidate, trigger } }]);
     renderPage();
-    expect(await screen.findAllByRole("switch")).toHaveLength(2);
-    expect(screen.queryByText("Run now")).toBeNull();
+    expect(await screen.findAllByRole("switch")).toHaveLength(1);
     expect(screen.queryByText(/When a run starts/)).toBeNull();
-    expect(bridge.listSessions).not.toHaveBeenCalled();
+    expect(bridge.listSessions).toHaveBeenCalledOnce();
+    const run = button("Test run · Review");
+    run.focus();
+    fireEvent.click(run);
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("Start a test run?");
+    expect(button("Cancel")).toHaveFocus();
+    expect(screen.getByRole("dialog")).toHaveTextContent("D:/Guide");
+    expect(screen.getByRole("dialog")).toHaveTextContent("incur charges");
+    expect(screen.getByRole("dialog")).toHaveTextContent("Cancellation while queued does not count.");
+    fireEvent.click(screen.getByText("Preview"));
+    expect(screen.getByText("Review changes")).toBeVisible();
+    expect(bridge.runAutomationOnce).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(run).toHaveFocus());
+    expect(bridge.runAutomationOnce).not.toHaveBeenCalled();
+    submit();
+    expect(bridge.runAutomationOnce).toHaveBeenCalledExactlyOnceWith({
+      id: legacy.id, sessionId: chat.id, updatedAt: 8, testRun: true,
+    });
+    expect(bridge.updateAutomation).not.toHaveBeenCalled();
+    await screen.findByText("This run has ended.");
   });
 
-  it("旧定时和空闲提示仅手动运行，普通手动任务没有旧任务说明，停用时选择和执行均禁用", async () => {
+  it("旧定时和空闲提示仅手动运行，普通手动任务没有旧任务说明，停用时不能选择或执行", async () => {
     const idle: AutomationDefinition = {
       ...legacy, name: "Idle", id: "idle", targetSessionId: undefined,
       candidate: { ...legacy.candidate, trigger: { kind: "idle", expression: "idle" } },
     };
     const bridge = setup([legacy, idle, { ...manual, enabled: false }]);
     renderPage("zh-CN");
-    await screen.findByText("目标会话");
-    expect(screen.getByText("运行开始后，任务消息会发到目标会话。")).toBeVisible();
-    expect(screen.getAllByText("仅手动运行")).toHaveLength(2);
-    expect(screen.getAllByText("旧任务缺少有效的触发间隔。")).toHaveLength(2);
-    expect(button("立即运行 · Review")).toBeEnabled();
-    expect(button("立即运行 · Idle")).toBeDisabled();
-    expect(button("本次会话 · Check")).toBeDisabled();
-    expect(button("立即运行 · Check")).toHaveAttribute("title", "启用任务后可运行。");
+    await screen.findByText("Guide · Release checklist");
+    expect(screen.getAllByText("仅可手动运行")).toHaveLength(2);
+    expect(screen.getAllByText(/原表达式没有有效间隔/)).toHaveLength(2);
+    expect(button("试运行 · Review")).toBeEnabled();
+    fireEvent.click(button("试运行 · Check"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(button("试运行 · Check")).toHaveAttribute("title", "启用任务后可试运行。");
+    fireEvent.click(button("试运行 · Idle"));
+    expect(button("确认运行一次")).toBeDisabled();
+    expect(bridge.runAutomationOnce).not.toHaveBeenCalled();
     expect(bridge.listSessions).toHaveBeenCalledTimes(1);
   });
 
   it("绑定目标不可用或辅助会话时不改选；同名项目下的重复标题有唯一标识", async () => {
     const bridge = setup([legacy, { ...manual, targetSessionId: auxiliary.id }], [chat, another, auxiliary]);
     renderPage();
-    await screen.findByText("Target chat");
-    expect(screen.getByText(/Guide · 10c8d/)).toBeVisible();
-    expect(screen.getByText("The original chat is unavailable.")).toBeVisible();
-    expect(button("Run now · Check")).toBeDisabled();
+    expect(await screen.findByText(/Guide · 10c8d/)).toBeVisible();
+    expect(screen.getByText("Choose another target first")).toBeVisible();
+    expect(button("Test run · Check")).toBeDisabled();
     bridge.notify([another]);
-    expect(screen.getAllByText("The original chat is unavailable.")).toHaveLength(2);
+    expect(screen.getAllByText("Choose another target first")).toHaveLength(2);
     expect(screen.queryByText("Choose a chat")).toBeNull();
-    fireEvent.click(button("Run now · Review"));
+    fireEvent.click(button("Test run · Review"));
     expect(bridge.runAutomationOnce).not.toHaveBeenCalled();
   });
 
-  it("未绑定不预选，关闭弹层不执行，选择只用于本次并在结束时回焦选择器", async () => {
+  it("未绑定不预选，关闭弹层不执行，选择只用于本次并在结束时回焦", async () => {
     const bridge = setup([manual], [chat, another, auxiliary]);
     renderPage();
-    const picker = await screen.findByRole("button", { name: "For this run · Check" });
-    const run = button("Run now · Check");
-    expect(run).toBeDisabled();
+    const run = await screen.findByRole("button", { name: "Test run · Check" });
+    run.focus();
+    fireEvent.click(run);
+    const picker = button("Chat for this run · Check");
+    expect(picker).toHaveFocus();
+    expect(button("Run once")).toBeDisabled();
     expect(picker).toHaveTextContent("Choose a chat");
     fireEvent.click(picker);
-    const popup = within(await screen.findByRole("dialog"));
+    const first = await screen.findByRole("button", { name: "Guide · 10c8d · Release checklist" });
+    const popup = within(first.closest('[role="dialog"]') as HTMLElement);
     expect(popup.getAllByRole("button")).toHaveLength(2);
-    expect(popup.getByRole("button", { name: "Guide · 10c8d · Release checklist" })).toHaveAttribute("aria-pressed", "false");
+    expect(first).toHaveAttribute("aria-pressed", "false");
     fireEvent.keyDown(document, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(run).toBeDisabled();
+    await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(1));
+    expect(button("Run once")).toBeDisabled();
     fireEvent.click(picker);
     const choice = await screen.findByRole("button", { name: "Guide · 20c8d · Release checklist" });
     expect(choice.title).toContain(another.workspaceRoot);
     expect(choice.title).toContain(another.id);
     fireEvent.click(choice);
     expect(picker.title).toContain(another.id);
-    expect(run).toBeEnabled();
+    expect(button("Run once")).toBeEnabled();
     expect(bridge.runAutomationOnce).not.toHaveBeenCalled();
-    run.focus();
-    fireEvent.click(run);
+    fireEvent.click(button("Run once"));
     expect(await screen.findByText("This run has ended. Guide · 20c8d · Release checklist")).toBeVisible();
-    expect(bridge.runAutomationOnce).toHaveBeenCalledWith({ id: manual.id, sessionId: another.id, updatedAt: manual.updatedAt });
-    expect(run).toBeDisabled();
-    expect(picker).toHaveTextContent("Choose a chat");
-    expect(picker).toHaveFocus();
+    expect(bridge.runAutomationOnce).toHaveBeenCalledWith({
+      id: manual.id, sessionId: another.id, updatedAt: manual.updatedAt, testRun: true,
+    });
+    await waitFor(() => expect(run).toHaveFocus());
+    fireEvent.click(run);
+    expect(button("Chat for this run · Check")).toHaveTextContent("Choose a chat");
+    expect(button("Run once")).toBeDisabled();
     expect(bridge.updateAutomation).not.toHaveBeenCalled();
   });
 
@@ -131,13 +161,15 @@ describe("单次运行自动化", () => {
     expect(screen.getByRole("status")).toHaveTextContent("正在读取会话…");
     bridge.notify([chat]);
     await act(async () => finish([]));
+    fireEvent.click(button("试运行 · Check"));
     fireEvent.click(button("本次会话 · Check"));
     fireEvent.click(await screen.findByRole("button", { name: /Guide · 0c8d/ }));
-    expect(button("立即运行 · Check")).toBeEnabled();
+    expect(button("确认运行一次")).toBeEnabled();
     bridge.notify([auxiliary]);
-    expect(screen.getByText("暂无可用会话，请先创建会话。")).toBeVisible();
+    expect(within(screen.getByRole("dialog")).getByText("暂无可用会话，请先创建会话。")).toBeVisible();
     bridge.notify([chat]);
-    expect(button("立即运行 · Check")).toBeDisabled();
+    expect(button("确认运行一次")).toBeDisabled();
+    expect(bridge.runAutomationOnce).not.toHaveBeenCalled();
     page.unmount();
     expect(bridge.unsubscribe).toHaveBeenCalledTimes(bridge.onSessionsChanged.mock.calls.length);
   });
@@ -148,23 +180,26 @@ describe("单次运行自动化", () => {
     bridge.runAutomationOnce.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     bridge.updateAutomation.mockResolvedValue({ ...legacy, updatedAt: 9, enabled: false });
     const page = renderPage();
-    await screen.findByText("Target chat");
-    fireEvent.click(button("Run now · Review"));
+    await screen.findByText("Guide · Release checklist");
+    submit();
     page.unmount();
     renderPage();
-    await screen.findByText("Target chat");
-    const run = button("Run now · Review");
+    await screen.findByText("Guide · Release checklist");
+    const run = button("Test run · Review");
     expect(run).toHaveAttribute("aria-busy", "true");
     expect(run).toBeDisabled();
-    expect(run).toHaveTextContent("Queued or running…");
+    expect(run).toHaveAttribute("title", "This automation is already queued or running.");
     fireEvent.click(run);
     expect(bridge.runAutomationOnce).toHaveBeenCalledTimes(1);
-    expect(bridge.runAutomationOnce).toHaveBeenCalledWith({ id: legacy.id, sessionId: chat.id, updatedAt: 8 });
+    expect(bridge.runAutomationOnce).toHaveBeenCalledWith({ id: legacy.id, sessionId: chat.id, updatedAt: 8, testRun: true });
     const toggle = screen.getByRole("switch");
     expect(toggle).toBeEnabled();
     fireEvent.click(toggle);
+    expect(button("Cancel")).toHaveFocus();
+    expect(bridge.updateAutomation).not.toHaveBeenCalled();
+    fireEvent.click(button("Disable"));
     await waitFor(() => expect(toggle).not.toBeChecked());
-    const remove = button("Delete Review");
+    const remove = button("Delete · Review");
     remove.focus();
     await act(async () => finish({ status: "cancelled" }));
     expect(screen.getByText("This run has stopped.")).toBeVisible();
@@ -177,13 +212,17 @@ describe("单次运行自动化", () => {
     let finish!: (result: AutomationRunOnceResult) => void;
     bridge.runAutomationOnce.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     renderPage();
-    const picker = await screen.findByRole("button", { name: "For this run · Check" });
+    fireEvent.click(await screen.findByRole("button", { name: "Test run · Check" }));
+    const picker = button("Chat for this run · Check");
     fireEvent.click(picker);
     fireEvent.click(await screen.findByRole("button", { name: /Guide · 0c8d/ }));
-    fireEvent.click(button("Run now · Check"));
-    expect(picker).toBeDisabled();
-    expect(picker).toHaveTextContent("0c8d");
-    fireEvent.click(button("Delete Check"));
+    fireEvent.click(button("Run once"));
+    expect(button("Test run · Check")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Chat for this run · Check" })).toBeNull();
+    expect(screen.getByText(/Guide · 0c8d/)).toBeVisible();
+    fireEvent.click(button("Delete · Check"));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Started runs still count.");
+    fireEvent.click(button("Delete"));
     expect(await screen.findByText("No automations yet")).toBeVisible();
     await act(async () => finish({ status: "failed" }));
     expect(screen.queryByRole("alert")).toBeNull();
@@ -194,17 +233,18 @@ describe("单次运行自动化", () => {
     const bridge = setup();
     bridge.runAutomationOnce.mockRejectedValueOnce(privateError).mockResolvedValueOnce({ status: "failed" });
     renderPage("zh-CN");
-    await screen.findByText("目标会话");
-    const run = button("立即运行 · Review");
+    await screen.findByText("Guide · Release checklist");
+    const run = button("试运行 · Review");
     run.focus();
-    fireEvent.click(run);
-    expect(await screen.findByRole("alert")).toHaveTextContent("本次运行失败，请重试。");
+    submit("Review", true);
+    expect(await screen.findByRole("alert")).toHaveTextContent("未收到试运行回执，请先核对运行历史。");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("请重试");
     expect(document.body).not.toHaveTextContent(privateError.message);
     expect(run).toBeEnabled();
-    expect(run).toHaveFocus();
-    fireEvent.click(run);
+    await waitFor(() => expect(run).toHaveFocus());
+    submit("Review", true);
     expect(await screen.findByRole("alert")).toHaveTextContent("本次运行失败，请重试。");
-    fireEvent.click(run);
+    submit("Review", true);
     expect(await screen.findByText("本次运行已结束。")).toBeVisible();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(bridge.runAutomationOnce).toHaveBeenCalledTimes(3);
@@ -216,23 +256,23 @@ describe("单次运行自动化", () => {
     let list!: (items: AutomationDefinition[]) => void;
     bridge.runAutomationOnce.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     const first = renderPage();
-    await screen.findByText("Target chat");
-    fireEvent.click(button("Run now · Review"));
+    await screen.findByText("Guide · Release checklist");
+    submit();
     first.unmount();
     bridge.listAutomations.mockImplementationOnce(() => new Promise((resolve) => { list = resolve; }));
     renderPage();
     await act(async () => finish({ status: "completed", disabledAt: 9 }));
     await act(async () => list([legacy]));
-    await screen.findByText("Target chat");
+    await screen.findByText("Guide · Release checklist");
     expect(screen.getByRole("switch")).not.toBeChecked();
-    expect(button("Run now · Review")).toBeDisabled();
+    expect(button("Test run · Review")).toBeDisabled();
     expect(screen.getByText("This run has ended.")).toBeVisible();
     expect(bridge.updateAutomation).not.toHaveBeenCalled();
     bridge.updateAutomation.mockResolvedValueOnce({ ...legacy, updatedAt: 10 });
     fireEvent.click(screen.getByRole("switch"));
-    await waitFor(() => expect(button("Run now · Review")).toBeEnabled());
-    fireEvent.click(button("Run now · Review"));
-    expect(bridge.runAutomationOnce).toHaveBeenLastCalledWith({ id: legacy.id, sessionId: chat.id, updatedAt: 10 });
+    await waitFor(() => expect(button("Test run · Review")).toBeEnabled());
+    submit();
+    expect(bridge.runAutomationOnce).toHaveBeenLastCalledWith({ id: legacy.id, sessionId: chat.id, updatedAt: 10, testRun: true });
     expect(await screen.findByText("This run has ended.")).toBeVisible();
   });
 
@@ -244,16 +284,17 @@ describe("单次运行自动化", () => {
       .mockResolvedValueOnce({ ...legacy, enabled: false, updatedAt: 10 })
       .mockResolvedValueOnce({ ...legacy, enabled: true, updatedAt: 11 });
     renderPage();
-    await screen.findByText("Target chat");
+    await screen.findByText("Guide · Release checklist");
     const toggle = screen.getByRole("switch");
-    fireEvent.click(button("Run now · Review"));
+    submit();
     fireEvent.click(toggle);
+    fireEvent.click(button("Disable"));
     await waitFor(() => expect(toggle).not.toBeChecked());
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).toBeChecked());
     await act(async () => finish({ status: "completed", disabledAt: 9 }));
     expect(screen.getByText("This run has ended.")).toBeVisible();
     expect(toggle).toBeChecked();
-    expect(button("Run now · Review")).toBeEnabled();
+    expect(button("Test run · Review")).toBeEnabled();
   });
 });

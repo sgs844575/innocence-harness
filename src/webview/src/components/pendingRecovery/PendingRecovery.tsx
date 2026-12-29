@@ -1,9 +1,9 @@
 import { ChevronRight, CircleCheck, History, Info, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { HarnessSettings } from "../../../../shared/ipc";
 import { usePendingRecovery } from "../../state/usePendingRecovery";
 import { PendingRecoveryDialog } from "./PendingRecoveryDialog";
-import { useRecoveryPointer } from "./useRecoveryPointer";
+import { useActivationPointer, useHeldActivation } from "../ui/useActivationGuard";
 import { attachmentModelKey, type Outcome, type Translate } from "./pendingRecoveryModel";
 import "./pendingRecovery.css";
 
@@ -17,46 +17,11 @@ interface Props {
   onRecoveryApplied?: () => void;
 }
 
-/** 打开、重试或处理末项都可能清空列表。仅拦截从恢复控件延续到原输入框的同键重复事件。 */
-function useHeldActivation(input: Props["input"]) {
-  const held = useRef(new Map<string, AbortController>());
-  useLayoutEffect(() => () => {
-    for (const controller of held.current.values()) controller.abort();
-    held.current.clear();
-  }, []);
-  return (event: KeyboardEvent<HTMLElement>) => {
-    const { key } = event;
-    if ((key !== "Enter" && key !== " ") || !(event.target instanceof HTMLButtonElement) ||
-        event.nativeEvent.isComposing || event.defaultPrevented) return;
-    if (event.repeat) return event.preventDefault();
-    held.current.get(key)?.abort();
-    const controller = new AbortController();
-    const { signal } = controller;
-    held.current.set(key, controller);
-    const release = () => {
-      controller.abort();
-      held.current.delete(key);
-    };
-    window.addEventListener("blur", release, { signal });
-    window.addEventListener("keyup", (event) => {
-      if (event.key === key) release();
-    }, { signal, capture: true });
-    window.addEventListener("keydown", (event) => {
-      if (event.key !== key) return;
-      if (!event.repeat) return release();
-      if (event.target === input.current) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    }, { signal, capture: true });
-  };
-}
-
 /** 入口和弹窗按原会话挂载，普通输入、继续和实时审批仍由各自的控件处理。 */
 export function PendingRecovery({ sessionId, streaming, settings, t, input, historyBlocked, onRecoveryApplied }: Props) {
   const recovery = usePendingRecovery(sessionId, streaming, attachmentModelKey(settings));
   const holdActivation = useHeldActivation(input);
-  const guardClick = useRecoveryPointer();
+  const guardClick = useActivationPointer();
   const items = recovery.items.filter((row) => row.sessionId === sessionId);
   const [open, setOpen] = useState(false);
   const [notice, setNotice] = useState<Outcome>();

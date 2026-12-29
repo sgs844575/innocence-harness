@@ -85,15 +85,19 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
   }
 
   return {
-    async generateCandidate(prompt) {
+    async generateCandidate(prompt, signal) {
+      signal?.throwIfAborted();
       const normalized = requiredText(prompt, "automation prompt is required");
       const candidateModel = typeof options.candidateModel === "function"
         ? await options.candidateModel()
         : options.candidateModel;
+      signal?.throwIfAborted();
       const result = await options.candidateService.generate({
+        ...(signal && { signal }),
         model: candidateModel,
         messages: [{ role: "user", parts: [{ type: "text", text: normalized }] }],
       });
+      signal?.throwIfAborted();
       return requireCurrentCandidate(result.candidate);
     },
 

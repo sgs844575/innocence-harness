@@ -12,6 +12,7 @@
   "menu.edit.selectAll": "全选",
   "menu.view": "视图",
   "menu.view.reload": "重新加载",
+  "menu.view.forceReload": "忽略缓存并重新加载",
   "menu.view.toggleDevTools": "切换开发者工具",
   "menu.view.zoomIn": "放大",
   "menu.view.zoomOut": "缩小",

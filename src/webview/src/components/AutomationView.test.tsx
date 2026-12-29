@@ -37,8 +37,11 @@ describe("AutomationView", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("未能加载自动化任务，请重试。");
     expect(screen.queryByText("暂无自动化任务")).toBeNull();
     expect(document.body).not.toHaveTextContent(privateError.message);
-    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    const retry = screen.getByRole("button", { name: "重试" });
+    retry.focus();
+    fireEvent.click(retry);
     expect(await screen.findByText("暂无自动化任务")).toBeVisible();
+    expect(screen.getAllByRole("button", { name: "新建自动化" })[0]).toHaveFocus();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(bridge.listAutomations).toHaveBeenCalledTimes(2);
   });
@@ -49,16 +52,20 @@ describe("AutomationView", () => {
     else bridge.deleteAutomation.mockResolvedValueOnce(false);
     render(<AutomationView t={createT("zh-CN")} onBack={vi.fn()} />);
     const row = within(await screen.findByRole("listitem"));
-    const remove = row.getByRole("button", { name: "删除 Daily checks" });
+    const remove = row.getByRole("button", { name: "删除 · Daily checks" });
     fireEvent.click(remove);
-    expect(await row.findByRole("alert")).toHaveTextContent("未能删除任务。请重试。");
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByRole("button", { name: "取消" })).toHaveFocus();
+    expect(bridge.deleteAutomation).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("button", { name: "删除" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("未能删除任务，原任务已保留。请重试。");
     expect(document.body).not.toHaveTextContent(privateError.message);
-    expect(row.getByRole("switch")).toBeChecked();
+    expect(row.getByRole("switch", { hidden: true })).toBeChecked();
     expect(remove).toBeEnabled();
-    fireEvent.click(remove);
+    fireEvent.click(dialog.getByRole("button", { name: "删除" }));
     expect(await screen.findByText("暂无自动化任务")).toBeVisible();
-    expect(bridge.deleteAutomation).toHaveBeenCalledWith(daily.id);
-    expect(bridge.listAutomations).toHaveBeenCalledTimes(1);
+    expect(bridge.deleteAutomation).toHaveBeenCalledWith(daily.id, daily.updatedAt, null);
+    expect(bridge.listAutomations).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a failed toggle unchanged and only replaces its row with the saved definition", async () => {
@@ -69,8 +76,8 @@ describe("AutomationView", () => {
       .mockResolvedValueOnce({ ...daily, name: "Saved checks", enabled: false });
     render(<AutomationView t={createT("en-US")} onBack={vi.fn()} />);
     const [row, other] = (await screen.findAllByRole("listitem")).map((node) => within(node));
-    const toggle = row.getByRole("switch", { name: daily.name });
-    const remove = row.getByRole("button", { name: "Delete Daily checks" });
+    const toggle = row.getByRole("switch", { name: "Disable · Daily checks" });
+    const remove = row.getByRole("button", { name: "Delete · Daily checks" });
     fireEvent.click(toggle);
     expect(toggle).toBeChecked();
     expect(toggle).toBeDisabled();
@@ -82,18 +89,18 @@ describe("AutomationView", () => {
     expect(bridge.deleteAutomation).not.toHaveBeenCalled();
     expect(bridge.updateAutomation).toHaveBeenCalledTimes(1);
     expect(bridge.updateAutomation).toHaveBeenCalledWith({
-      op: "setEnabled", id: daily.id, enabled: false,
+      op: "setEnabled", id: daily.id, enabled: false, expectedUpdatedAt: daily.updatedAt, expectedActiveRunId: null,
     });
     await act(async () => reject(privateError));
-    expect(row.getByRole("alert")).toHaveTextContent("Could not change the automation status. Try again.");
+    expect(row.getByRole("alert")).toHaveTextContent("Could not update the status. The previous settings are still active. Try again.");
     expect(document.body).not.toHaveTextContent(privateError.message);
     expect(other.queryByRole("alert")).toBeNull();
     expect(toggle).toBeChecked();
     expect(toggle).toBeEnabled();
     fireEvent.click(toggle);
-    expect(await row.findByRole("switch", { name: "Saved checks" })).not.toBeChecked();
+    expect(await row.findByRole("switch", { name: "Enable · Saved checks" })).not.toBeChecked();
     expect(row.queryByRole("alert")).toBeNull();
-    expect(bridge.listAutomations).toHaveBeenCalledTimes(1);
+    expect(bridge.listAutomations).toHaveBeenCalledTimes(2);
   });
 
   it("applies independent results out of order without restoring a deleted row", async () => {
@@ -103,13 +110,21 @@ describe("AutomationView", () => {
     bridge.updateAutomation.mockImplementationOnce(() => new Promise((resolve) => { save = resolve; }));
     bridge.deleteAutomation.mockImplementationOnce(() => new Promise((resolve) => { remove = resolve; }));
     render(<AutomationView t={createT("en-US")} onBack={vi.fn()} />);
-    const toggle = await screen.findByRole("switch", { name: daily.name });
+    const toggle = await screen.findByRole("switch", { name: "Disable · Daily checks" });
     fireEvent.click(toggle);
-    const removeButton = screen.getByRole("button", { name: "Delete Weekly summary" });
+    const removeButton = screen.getByRole("button", { name: "Delete · Weekly summary" });
+    const otherToggle = screen.getByRole("switch", { name: "Enable · Weekly summary" });
     fireEvent.click(removeButton);
+    const dialog = screen.getByRole("dialog");
+    const overlay = dialog.previousElementSibling!;
+    expect(fireEvent.mouseDown(overlay)).toBe(false);
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(fireEvent.mouseDown(overlay)).toBe(false);
+    expect(dialog).toHaveFocus();
     expect(removeButton).toBeDisabled();
-    expect(screen.getByRole("switch", { name: weekly.name })).toBeDisabled();
-    expect(screen.getByText("Deleting…")).toHaveAttribute("role", "status");
+    expect(otherToggle).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Deleting…");
     await act(async () => remove(true));
     expect(screen.queryByText(weekly.name)).toBeNull();
     expect(toggle).toBeDisabled();

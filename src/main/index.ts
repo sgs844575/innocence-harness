@@ -45,6 +45,7 @@ import { defaultUserPluginRoot } from "./pluginBoot/compose";
 import { disposePluginCatalog } from "./pluginCatalogIpc";
 import { disposeWorkbenchWatchers } from "./workbenchIpc";
 import { createMainWindow, getMainWindow } from "./appWindow";
+import { deferAutomationClose } from "./automationClose";
 import { createMainAppLifecycle } from "./mainAppLifecycle";
 import { createOwnedShutdown } from "./ownedShutdown";
 import { registerIpcHandlers } from "./ipc";
@@ -327,6 +328,10 @@ if (!gotLock) {
     },
   });
   app.on("before-quit", (e) => {
+    if (!shutdown.isShuttingDown() && deferAutomationClose(getMainWindow(), "quit", () => app.quit())) {
+      e.preventDefault();
+      return;
+    }
     // 退出流程置标：关闭到托盘的 close 拦截自此失效，托盘随退出销毁；巡
     // 检计时器与电源阻止器同步释放（幂等，quit 重入安全）。
     markTrayQuitting();

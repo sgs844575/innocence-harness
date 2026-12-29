@@ -55,6 +55,7 @@ export function createAutomationHost(ports: Ports) {
   const results = createAutomationResults({ service: getService, targets, review: ports.review });
   const manual = createManualAutomation({
     service: getService,
+    asShown: targets.asShown,
     session(id) {
       control.requireAvailable();
       if (!ports.ready(id)) throw new Error("Automation target unavailable");
@@ -123,25 +124,28 @@ export function createAutomationHost(ports: Ports) {
     manual, migrate: control.migrate,
     createdAt: (id: string) => getService().list().find((item) => item.id === id)?.createdAt,
     runAutomationOnce: manual.run,
+    getAutomationTarget: targets.preview,
     saveAutomation: control.save,
     automationHistory: results.history,
     locateAutomationRun: results.locate,
-    async generateAutomationCandidate(prompt: string) {
+    async generateAutomationCandidate(prompt: string, signal?: AbortSignal) {
       control.requireAvailable();
-      return getService().generateCandidate(prompt);
+      return getService().generateCandidate(prompt, signal);
     },
     listAutomations() {
       if (starting) start();
       return getService().list().map(view);
     },
-    async setAutomationEnabled(id: string, enabled: boolean, expectedUpdatedAt?: number) {
+    async setAutomationEnabled(id: string, enabled: boolean, expectedUpdatedAt?: number, expectedActiveRunId?: string | null) {
+      control.checkRunVersion(id, expectedUpdatedAt, expectedActiveRunId);
       if (enabled === true && typeof id === "string") {
         const target = getService().list().find((entry) => entry.id === id.trim())?.targetSessionId;
         if (target && !sessions.getSession(target)) throw new Error("automation session not found");
       }
       return view(await getLifecycle().setEnabled(id, enabled, expectedUpdatedAt));
     },
-    deleteAutomation(id: string, expectedUpdatedAt?: number) {
+    deleteAutomation(id: string, expectedUpdatedAt?: number, expectedActiveRunId?: string | null) {
+      control.checkRunVersion(id, expectedUpdatedAt, expectedActiveRunId);
       return getLifecycle().delete(id, expectedUpdatedAt);
     },
     async confirmAutomation(candidate: AutomationCandidate, name: string, sessionId?: string) {

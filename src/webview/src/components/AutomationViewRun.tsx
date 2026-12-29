@@ -1,152 +1,204 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { Check, CircleAlert, CircleStop, Clock3, MessagesSquare, Play } from "lucide-react";
-import type { AutomationDefinition } from "../../../shared/automationIpc";
-import type { AutomationControls } from "../state/useAutomationRun";
+import * as Dialog from "@radix-ui/react-dialog";
+import { ChevronDown, CircleAlert, CircleStop, ListChecks, LoaderCircle, Play, Trash2, TriangleAlert, X } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { activeAutomationRunId, type AutomationDefinition } from "../../../shared/automationIpc";
+import type { AutomationTarget } from "../state/automationTargets";
+import type { AutomationControls, AutomationRunState } from "../state/useAutomationRun";
+import { activeRun, runCount, sameVersion, trialIssue } from "./automation/automationListModel";
+import type { AutomationTranslate } from "./automation/contracts";
+import { AutomationDetails } from "./automation/editor/AutomationDetails";
+import { loopPace } from "./automation/editor/EditorFields";
+import { labels } from "./automation/editor/editorText";
+import { useAutomationDestination } from "./automation/useAutomationDestination";
+import type { AutomationListState } from "./automation/useAutomationList";
 import { Select } from "./ui/Select";
+import "./automation/automationConfirm.css";
 
-const icon = { size: 14, strokeWidth: 1.5, "aria-hidden": true, className: "shrink-0" } as const;
-const small = "text-(length:--font-size-small) leading-(--line-height-small)";
-const action = [
-  "inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-(--radius-control-sm) border border-(--color-border) bg-(--color-surface) text-(--color-foreground)",
-  "transition-colors duration-(--duration-quick) ease-(--ease-smooth-out) motion-reduce:transition-none enabled:hover:bg-(--color-hover) enabled:active:bg-(--color-selected)",
-  "focus-visible:outline-(length:--focus-ring-width) focus-visible:outline-offset-(--focus-ring-offset) focus-visible:outline-(--color-accent) disabled:cursor-not-allowed disabled:opacity-(--state-disabled-opacity)",
-].join(" ");
-const message = `flex min-w-0 items-center gap-1 wrap-anywhere ${small} text-(--color-muted) [&[role=alert]]:text-(--color-foreground)`;
-
-export function AutomationViewRun({ item, t, busy, controls, onSaved }: {
+export interface AutomationConfirmation {
+  action: "trial" | "disable" | "delete";
   item: AutomationDefinition;
-  t: (key: string) => string;
-  busy: boolean;
+  bound?: AutomationTarget;
+  pending?: AutomationRunState;
+  opener: HTMLElement | null;
+}
+
+interface Props {
+  dialog: AutomationConfirmation;
+  t: AutomationTranslate;
+  catalog: AutomationListState;
   controls: AutomationControls;
-  onSaved: (saved: AutomationDefinition) => void;
-}): React.JSX.Element {
-  const [selected, setSelected] = useState<string | null>(null);
-  const { sessions, runs, clear, start } = controls;
-  const run = runs.get(item.id);
-  const active = run?.status === "pending";
-  const bound = item.targetSessionId !== undefined;
-  const id = bound ? item.targetSessionId : active ? run.target.value : selected;
-  const target = sessions.targets.find((chat) => chat.value === id);
-  const failed = sessions.phase === "failed";
-  const issue = sessions.phase === "loading" ? "loadingTargets"
-    : failed ? "targetsFailed"
-    : bound && !target ? "targetMissing"
-    : !sessions.targets.length ? "noTargets" : null;
-  const disabled = !item.enabled || active || busy;
-  const hint = active ? "pending" : !item.enabled ? "enableFirst" : issue ?? (!target ? "chooseTarget" : "runHint");
-  const infoId = useId();
-  const button = useRef<HTMLButtonElement>(null);
+  close: (notice?: string) => void;
+  restore: () => void;
+}
+
+export function AutomationViewRun({ dialog, t, catalog, controls, close, restore }: Props) {
+  const { action, item, bound } = dialog;
+  const { sessions, runs } = controls;
+  const current = catalog.rows.find((row) => row.id === item.id);
+  const trial = action === "trial";
+  const deleting = action === "delete";
+  const select = trial && item.targetSessionId === undefined;
+  const [selected, choose] = useState<AutomationTarget>();
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const submitted = useRef(false);
+  const content = useRef<HTMLDivElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLDivElement>(null);
-  const retry = useRef<HTMLButtonElement>(null);
-  const restore = useRef<"retry" | "run" | null>(null);
-
-  // 循环结束后的自动停用只应用于本次执行所见的版本，不能覆盖后来的人工开关。
-  useEffect(() => {
-    const disabledAt = run?.disabledAt;
-    if (busy || !item.enabled || !run || disabledAt === undefined || !Number.isFinite(disabledAt)
-      || disabledAt < run.submittedAt || item.updatedAt > run.submittedAt) return;
-    onSaved({ ...item, enabled: false, updatedAt: disabledAt });
-  }, [busy, item, onSaved, run]);
-
-  // 会话被删除后又恢复，也需要重新明确选取。
-  useEffect(() => {
-    if (selected && !target) setSelected(null);
-  }, [selected, target]);
-
-  useEffect(() => {
-    if (!restore.current || busy || active || sessions.phase === "loading") return;
-    restore.current = null;
-    if (document.activeElement !== document.body && document.activeElement !== button.current) return;
-    const next = failed ? retry.current : bound ? button.current : picker.current?.querySelector("button");
-    next?.focus();
-  }, [active, busy, sessions.phase, failed, bound, run]);
-
-  function execute() {
-    if (disabled || issue || !target) return;
-    restore.current = document.activeElement === button.current ? "run" : null;
-    setSelected(null);
-    void start(item, target);
+  const chosen = select ? selected : bound;
+  const target = chosen && sessions.targets.find((row) =>
+    row.value === chosen.value && row.generation === chosen.generation);
+  const gone = !!chosen && !target;
+  const [lost, setLost] = useState(false);
+  const local = runs.get(item.id);
+  const stale = !current || !sameVersion(item, current) || item.latestRun?.id !== current.latestRun?.id ||
+    activeAutomationRunId(item) !== activeAutomationRunId(current) ||
+    (local?.status === "pending" && local !== dialog.pending) ||
+    (trial && (item.runCount ?? 0) !== (current.runCount ?? 0));
+  const issue = stale ? "automation.list.reloadOld" :
+    catalog.phase === "failed" ? "automation.loadFailed" :
+    trial && current ? trialIssue(current, sessions, runs.get(item.id)) ??
+      (lost || gone ? select ? "automation.list.checkTarget" : "automation.list.targetReason" : undefined)
+      : undefined;
+  const { phase, destination, retry } = useAutomationDestination(trial && !issue ? target : undefined);
+  const waiting = catalog.refreshing.has(item.id);
+  const disabled = busy || waiting || catalog.phase !== "ready" || !!issue || (trial && (!target || phase !== "ready"));
+  const label = (key: string) => t("automation.list." + key);
+  const Icon = trial ? Play : deleting ? Trash2 : CircleStop;
+  const inFlight = activeRun(current ?? item, runs.get(item.id));
+  const fields: [string, string][] = [];
+  if (item.loop) {
+    fields.push(["loop", item.loop.loopFile]);
+    if (item.loop.pacing) fields.push(["pace", loopPace(item.loop, labels(t))]);
   }
 
-  return (
-    <>
-      {item.candidate.trigger.kind !== "manual" && (
-        <p className={`mt-2 flex items-baseline gap-2 wrap-anywhere text-(--color-muted) max-[600px]:gap-1 ${small}`}>
-          <strong className="shrink-0 font-medium text-(--color-foreground)">{t("automation.manualOnly")}</strong>
-          <span aria-hidden className="shrink-0 text-(--color-faint)">·</span>
-          <span>{t("automation.noInterval")}</span>
-        </p>
-      )}
-      <div className="mt-3 flex min-w-0 items-center gap-3 max-[600px]:gap-2 max-[440px]:items-end">
-        {issue ? (
-          <div id={infoId} role={failed ? "alert" : "status"} className={`${message} flex-1 flex-wrap gap-x-2`}>
-            {failed && <CircleAlert {...icon} className="shrink-0 text-(--color-tool-err)" />}
-            <span>{t(`automation.${issue}`)}</span>
-            {failed && (
-              <button
-                ref={retry}
-                type="button"
-                className={`${action} h-(--layout-control-height) px-2`}
-                onClick={() => {
-                  restore.current = document.activeElement === retry.current ? "retry" : null;
-                  sessions.retry();
-                }}
-              >
-                {t("automation.retry")}
-              </button>
-            )}
-          </div>
-        ) : (
-          <div id={infoId} className="flex min-w-0 flex-1 flex-wrap items-center gap-2 max-[440px]:flex-col max-[440px]:items-start max-[440px]:gap-1 max-[440px]:[&>*]:w-full">
-            <span className="flex shrink-0 items-center gap-1 text-(length:--font-size-small) text-(--color-muted)">
-              <MessagesSquare {...icon} />
-              {t(bound ? "automation.boundTarget" : "automation.onceTarget")}
-            </span>
-            {bound && target ? (
-              <div className="flex min-w-0 flex-1 items-baseline gap-2" title={target.title}>
-                <span className="truncate">{target.chatName}</span>
-                <small className="truncate text-(length:--font-size-small) text-(--color-muted)">{target.project}</small>
-              </div>
-            ) : (
-              <div ref={picker} className="min-w-0 flex-1 max-w-[calc(var(--layout-content-max)/2)] [&_button]:min-w-0">
-                <Select
-                  value={target?.value ?? t("automation.chooseTarget")}
-                  ariaLabel={`${t("automation.onceTarget")} · ${item.name}`}
-                  options={sessions.targets}
-                  onChange={(value) => { setSelected(value); clear(item.id); }}
-                  disabled={disabled}
-                  fullWidth
-                />
-              </div>
-            )}
-          </div>
-        )}
-        <button
-          ref={button}
-          type="button"
-          className={`${action} h-8 px-3 max-[600px]:px-2`}
-          title={t(`automation.${hint}`)}
-          aria-label={`${t("automation.runNow")} · ${item.name}`}
-          aria-busy={active}
-          aria-describedby={infoId}
-          onClick={execute}
-          disabled={disabled || !target || !!issue}
-        >
-          {active ? <Clock3 {...icon} /> : <Play {...icon} />}
-          <span role={active ? "status" : undefined}>{t(active ? "automation.pending" : "automation.runNow")}</span>
-        </button>
-      </div>
-      {!item.enabled && <div className="mt-1 wrap-anywhere text-(length:--font-size-meta) text-(--color-muted)">{t("automation.enableFirst")}</div>}
-      {run && !active && (
-        <div className={`mt-2 ${message}`} role={run.status === "failed" ? "alert" : "status"}>
-          {run.status === "failed" ? <CircleAlert {...icon} className="shrink-0 text-(--color-tool-err)" />
-            : run.status === "cancelled" ? <CircleStop {...icon} />
-            : <Check {...icon} className="shrink-0 text-(--color-tool-ok)" />}
-          <span title={bound ? undefined : run.target.title}>
-            {t(`automation.${run.status}`)}{!bound && ` ${run.target.label}`}
-          </span>
+  useLayoutEffect(() => {
+    if (select && gone) {
+      choose(undefined);
+      setLost(true);
+    }
+  }, [select, gone]);
+
+  useLayoutEffect(() => {
+    if (busy) content.current?.focus({ preventScroll: true });
+    else if (failed || issue) cancel.current?.focus({ preventScroll: true });
+  }, [busy, failed, issue]);
+
+  async function confirm() {
+    if (disabled || submitted.current || !catalog.allowed(item)) return;
+    submitted.current = true;
+    if (trial) {
+      if (target && controls.start(item, target, destination)) close("ran");
+      else {
+        submitted.current = false;
+        setLost(true);
+      }
+      return;
+    }
+    setBusy(true);
+    setFailed(false);
+    const result = await catalog.mutate(item, deleting ? "delete" : "toggle");
+    if (result === "failed") {
+      submitted.current = false;
+      setBusy(false);
+      setFailed(true);
+    } else close(result === "superseded" ? undefined : deleting ? "deleted" : "turnedOff");
+  }
+
+  return <Dialog.Root open onOpenChange={(open) => { if (!open && !submitted.current) close(); }}>
+    <Dialog.Portal>
+      <Dialog.Overlay className="fixed inset-0 z-50 bg-(--color-markdown-table-backdrop)"
+        onMouseDown={(event) => event.preventDefault()} />
+      <Dialog.Content ref={content} aria-modal="true" aria-busy={busy}
+        className={"automation-confirm" + (trial ? " automation-confirm-wide" : "")}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          (picker.current?.querySelector<HTMLButtonElement>("button:enabled") ?? cancel.current)?.focus();
+        }}
+        onCloseAutoFocus={(event) => { event.preventDefault(); restore(); }}
+        onInteractOutside={(event) => event.preventDefault()}
+        onEscapeKeyDown={(event) => {
+          if (busy || event.isComposing || event.keyCode === 229) event.preventDefault();
+        }}
+      >
+        <header>
+          <Icon size={18} aria-hidden />
+          <Dialog.Title>{label(trial ? "runTitle" : deleting ? "removeTitle" : "stopTitle")}</Dialog.Title>
+          <Dialog.Close className="auto-btn auto-icon" disabled={busy} aria-label={label("close")} title={label("close")}>
+            <X size={16} aria-hidden />
+          </Dialog.Close>
+        </header>
+        <div className="automation-confirm-body scrollbar-thin" tabIndex={busy ? -1 : 0}>
+          {trial ? <>
+            <div className="automation-trial-name"><strong>{item.name}</strong><small>{label("onlySaved")}</small></div>
+            {select && <div ref={picker} className="automation-trial-select">
+              <strong>{label("picked")}</strong>
+              <Select fullWidth keyboardNavigation ariaLabel={label("picked") + " · " + item.name}
+                options={sessions.targets} value={target?.value ?? t("automation.chooseTarget")}
+                disabled={sessions.phase !== "ready" || !sessions.targets.length || stale}
+                onChange={(id) => {
+                  choose(sessions.targets.find((row) => row.value === id));
+                  setLost(false);
+                }} />
+            </div>}
+            <dl className="automation-trial-meta">
+              {!select && <>
+                <dt>{t("automation.boundTarget")}</dt>
+                <dd title={target?.value}>{target ? [
+                  !destination && phase === "ready" && !issue && (target.path || t("sidebar.noProject")),
+                  target.shortId, target.chatName,
+                ].filter(Boolean).join(" · ") : label("unavailable")}</dd>
+              </>}
+              {destination && <>
+                <dt>{label("workspace")}</dt>
+                <dd><code>{destination.workspaceRoot}</code></dd>
+                {destination.taskId && <>
+                  <dt>{label("taskRoute")}</dt>
+                  <dd><code>{destination.taskId} / {destination.routeId}</code></dd>
+                </>}
+              </>}
+              <dt>{label("origin")}</dt>
+              <dd>{label("manual")} · {label("initialRun")}</dd>
+              <dt>{label("limit")}</dt>
+              <dd>{runCount(item, t)}{item.maxRuns === undefined && " · " + label("unlimited")}</dd>
+            </dl>
+            {phase === "checking" && <div className="auto-writing" role="status">
+              <LoaderCircle size={15} className="auto-spinner" aria-hidden />{label("checkingDestination")}
+            </div>}
+            {phase === "failed" && <div className="auto-row-note auto-failed" role="alert">
+              <CircleAlert size={15} aria-hidden />{label("destinationFailure")}
+              <button type="button" className="auto-btn auto-secondary" onClick={() => {
+                cancel.current?.focus({ preventScroll: true });
+                retry();
+              }}>{t("automation.retry")}</button>
+            </div>}
+            <Dialog.Description className="automation-trial-warning">
+              <TriangleAlert size={16} aria-hidden />{label("trialWarning")}
+            </Dialog.Description>
+            <small>{label("trialCount")}</small>
+            <details>
+              <summary><ListChecks size={16} aria-hidden />{label("preview")}<ChevronDown size={15} aria-hidden /></summary>
+              <AutomationDetails t={t} candidate={item.candidate} fields={fields} />
+            </details>
+          </> : <>
+            <strong>{item.name}</strong>
+            <Dialog.Description>{label(deleting ? "removeHint" : "stopHint")}</Dialog.Description>
+            {deleting && inFlight && <small>{label("stopHint")}</small>}
+          </>}
         </div>
-      )}
-    </>
-  );
+        {!busy && (issue || failed) && <div className="automation-confirm-error" role="alert">
+          <CircleAlert size={16} aria-hidden />{issue ? t(issue) : label(deleting ? "deleteError" : "toggleError")}
+        </div>}
+        <footer>
+          <Dialog.Close ref={cancel} className="auto-btn auto-secondary" disabled={busy}>{label("cancel")}</Dialog.Close>
+          <button type="button" className={"auto-btn " + (trial ? "auto-primary" : "auto-critical")}
+            aria-busy={busy} disabled={disabled} onClick={() => void confirm()}>
+            {busy ? <><LoaderCircle size={15} aria-hidden className="auto-spinner" />
+              <span role="status">{t(deleting ? "automation.deleting" : "automation.saving")}</span></> :
+              trial ? label("runOnce") : deleting ? t("automation.delete") : label("disable")}
+          </button>
+        </footer>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
 }

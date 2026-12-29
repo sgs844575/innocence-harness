@@ -423,3 +423,55 @@ describe("ChatView", () => {
     expect(screen.queryByRole("button", { name: "展开更改" })).toBeNull();
   });
 });
+
+it("从运行历史定位指定助手消息，只滚动一次，保留输入并支持返回", () => {
+  const back = vi.fn();
+  const origin = {
+    anchor: { id: "check", runId: "run", mode: "chat", location: { kind: "turn", sessionId: "s", messageId: "r1", turn: 1, partial: false, fileCount: 0, changes: "empty" } },
+    focus: true, backRef: { current: null }, back, openTask: vi.fn(),
+    target: { kind: "turn", sessionId: "s", messageId: "r1", turn: 1, partial: false, fileCount: 0, changes: "empty" },
+  } as const;
+  const messages = [
+    message({ id: "r1", role: "assistant", parts: [{ type: "text", text: "Chosen" }] }),
+    message({ id: "r2", role: "assistant", parts: [{ type: "text", text: "Later" }] }),
+  ];
+  const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+  try {
+    const view = renderChat(messages, { sessionId: "s" });
+    const field = screen.getByRole("textbox");
+    fireEvent.change(field, { target: { value: "Draft" } });
+    view.rerender(chatElement(messages, { sessionId: "s", automationOrigin: origin }));
+    expect(document.activeElement).toHaveTextContent("Chosen");
+    expect(document.activeElement).not.toHaveTextContent("Later");
+    expect(scroll).toHaveBeenCalledOnce();
+    expect(field).toHaveValue("Draft");
+    view.rerender(chatElement([...messages], { sessionId: "s", automationOrigin: origin }));
+    expect(scroll).toHaveBeenCalledOnce();
+    field.focus();
+    view.rerender(chatElement(messages, { sessionId: "s", automationOrigin: { ...origin, target: undefined } }));
+    view.rerender(chatElement(messages, { sessionId: "s", automationOrigin: { ...origin, target: { ...origin.target } } }));
+    expect(field).toHaveFocus();
+    expect(scroll).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "返回运行历史" }));
+    expect(back).toHaveBeenCalledOnce();
+    view.rerender(chatElement(messages, { sessionId: "other", automationOrigin: origin }));
+    expect(scroll).toHaveBeenCalledOnce();
+  } finally { scroll.mockRestore(); }
+});
+
+it("从任务路由进入时只提供任务审查，不把累计变更当作一轮", () => {
+  const openTask = vi.fn();
+  const review = vi.fn();
+  const origin = {
+    anchor: { id: "check", runId: "run", mode: "review", location: { kind: "task", sessionId: "a", taskId: "job", routeId: "route" } },
+    focus: false, backRef: { current: null }, back: vi.fn(), openTask,
+    target: { kind: "task", sessionId: "a", taskId: "job", routeId: "route" },
+  } as const;
+  renderChat([message({ id: "r", role: "assistant" })], {
+    sessionId: "a", automationOrigin: origin, onReviewTurn: review,
+  });
+  expect(screen.queryByRole("button", { name: /审查本轮/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "打开任务审查" }));
+  expect(openTask).toHaveBeenCalledOnce();
+  expect(review).not.toHaveBeenCalled();
+});

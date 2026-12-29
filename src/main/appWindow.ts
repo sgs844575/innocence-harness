@@ -11,6 +11,8 @@ import { logger } from "./logger";
 import { appDataRootOrNull } from "./appDataRoot";
 import { getTheme } from "./theme";
 import { handleMainWindowClose } from "./tray";
+import { hostShutdownGate } from "./shutdown";
+import { deferAutomationClose, watchAutomationDraft } from "./automationClose";
 import { IPC } from "../shared/ipc";
 import { BROWSER_PARTITION } from "../shared/browserIpc";
 import { isBrowserEnabled } from "./browserSession";
@@ -197,6 +199,10 @@ export async function createMainWindow(onRendererReady?: () => void): Promise<Br
     if (!isAllowedNavigationUrl(url, devServerUrl)) event.preventDefault();
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("did-start-navigation", (event) => {
+    if (event.isMainFrame && !event.isSameDocument) watchAutomationDraft(win.webContents, false);
+  });
+  win.webContents.on("render-process-gone", () => watchAutomationDraft(win.webContents, false));
 
   // 自绘控制钮需要最大化状态同步（TitleBar 的还原图标切换）。
   win.on("maximize", () => {
@@ -220,7 +226,10 @@ export async function createMainWindow(onRendererReady?: () => void): Promise<Br
     }
     persistGeometry();
     // 关闭到托盘（仅 Windows 且设置开启、非退出流程）：拦截关闭转为隐藏。
-    handleMainWindowClose(event, win);
+    if (handleMainWindowClose(event, win)) return;
+    if (!hostShutdownGate.isShuttingDown() && deferAutomationClose(win, "close", () => win.close())) {
+      event.preventDefault();
+    }
   });
   win.on("closed", () => {
     if (mainWindow === win) mainWindow = undefined;

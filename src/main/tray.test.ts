@@ -54,6 +54,8 @@ import {
   TRAY_LABELS,
 } from "./tray";
 
+import { confirmAutomationClose, watchAutomationDraft } from "./automationClose";
+
 const realPlatform = process.platform;
 
 function stubPlatform(value: string): void {
@@ -146,6 +148,21 @@ describe("tray menu", () => {
     menuTemplates[0]![0]!.click!();
     expect(win.show).toHaveBeenCalledTimes(1);
     expect(win.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("未保存自动化时托盘退出先恢复窗口，确认前仍能关闭到托盘", () => {
+    const send = vi.fn();
+    const win = { ...fakeWindow(), webContents: { mainFrame: {}, send, isDestroyed: () => false, isCrashed: () => false } } as unknown as BrowserWindow;
+    initTray({ getWindow: () => win });
+    applyCloseToTray(true);
+    watchAutomationDraft(win.webContents, true);
+    menuTemplates[0]![2]!.click!();
+    expect(win.show).toHaveBeenCalledOnce();
+    expect(appQuit).not.toHaveBeenCalled();
+    expect(handleMainWindowClose({ preventDefault: vi.fn() }, win)).toBe(true);
+    menuTemplates[0]![2]!.click!();
+    confirmAutomationClose(win.webContents, send.mock.calls[1]![1]);
+    expect(appQuit).toHaveBeenCalledOnce();
   });
 
   it("退出：先置退出标记再 app.quit", () => {

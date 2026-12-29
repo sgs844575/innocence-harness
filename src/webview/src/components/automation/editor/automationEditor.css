@@ -1,0 +1,260 @@
+.automation-editor, .ae-dialog {
+  --ae-sub: color-mix(in srgb, var(--color-foreground) 74%, var(--color-background));
+  --ae-quiet: color-mix(in srgb, var(--color-foreground) 65%, var(--color-background));
+  --ae-danger: color-mix(in srgb, var(--color-tool-err) 65%, var(--color-foreground));
+  --ae-warning: color-mix(in srgb, var(--color-tool-warn) 64%, var(--color-foreground));
+  --ae-line: var(--border-width-hairline) solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  color: var(--color-foreground);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+}
+.automation-editor { height: 100%; container-type: inline-size; outline: none; }
+:is(.automation-editor, .ae-dialog) svg { flex: none; stroke-width: var(--icon-stroke); }
+:is(.automation-editor, .ae-dialog) :is(button, input):focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-accent);
+  outline-offset: var(--focus-ring-offset);
+}
+:is(.automation-editor, .ae-dialog) :is(button, input, textarea):disabled {
+  opacity: var(--state-disabled-opacity);
+  cursor: default;
+}
+.ae-button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--layout-capsule-gap);
+  min-height: var(--space-8);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-control-sm);
+  font-size: var(--font-size-small);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height-small);
+  color: var(--ae-sub);
+  transition: color var(--duration-quick), background-color var(--duration-quick), border-color var(--duration-quick);
+}
+.ae-button:enabled:hover { background: var(--color-hover); color: var(--color-foreground-strong); }
+.ae-button:enabled:active { background: var(--color-selected); }
+.ae-primary { background: var(--color-brand); color: var(--color-inverse); font-weight: var(--font-weight-emphasis); }
+.ae-primary:enabled:hover { background: var(--color-brand-hover); color: var(--color-inverse); }
+.ae-secondary, .ae-critical { border: var(--ae-line); background: var(--color-surface); }
+.ae-secondary { color: var(--color-foreground); }
+.ae-secondary:enabled:hover { border-color: var(--color-border-hover); }
+.ae-critical, .ae-error, .ae-conflict svg, .ae-notice.ae-error svg { color: var(--ae-danger); }
+.ae-critical:enabled:hover, .ae-delete:enabled:hover {
+  color: var(--ae-danger);
+  background: color-mix(in srgb, var(--ae-danger) 10%, transparent);
+}
+.ae-ghost, .ae-flat { padding-inline: var(--space-2); }
+.ae-flat { align-self: flex-start; min-height: var(--layout-control-height); }
+.ae-icon { width: var(--layout-control-height); min-height: var(--layout-control-height); padding: 0; }
+.ae-icon, .ae-flat, .ae-segments .ae-button { padding-block: 0; }
+.ae-header, .ae-bar, .ae-compact, .ae-label, .ae-flex, .ae-static, .ae-retry {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-2);
+}
+.ae-header {
+  flex: none;
+  padding: var(--layout-row-padding-inline) var(--space-6);
+  border-bottom: var(--border-width-hairline) solid var(--color-hairline);
+  gap: var(--space-3);
+}
+.ae-header h1 { font-weight: var(--font-weight-emphasis); color: var(--color-foreground-strong); flex: none; }
+.ae-header > span {
+  color: var(--ae-sub);
+  font-size: var(--font-size-small);
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ae-header > .ae-secondary, .ae-static > button, .ae-bar .ae-ghost, .ae-conflict button { margin-left: auto; }
+.ae-scroll, .ae-dialog-body { overflow: auto; overscroll-behavior: contain; min-height: 0; }
+.ae-scroll { flex: 1; padding: var(--space-5) var(--space-6); }
+.ae-column, .ae-steps, .ae-value, .ae-dialog fieldset {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--space-4);
+}
+.ae-column { width: 100%; max-width: var(--layout-content-max); margin-inline: auto; }
+.ae-steps { padding-top: var(--space-4); border-top: var(--ae-line); }
+.ae-row { display: grid; grid-template-columns: clamp(78px, 11vw, 120px) minmax(0, 1fr); gap: var(--space-3); }
+.ae-label, .ae-flex, .ae-static, .ae-check { flex-wrap: wrap; font-size: var(--font-size-small); }
+.ae-label { align-self: start; min-height: var(--space-8); font-weight: var(--font-weight-medium); }
+.automation-editor small {
+  font-size: var(--font-size-meta);
+  color: var(--ae-sub);
+  font-weight: var(--font-weight-regular);
+  overflow-wrap: anywhere;
+  line-height: var(--line-height-small);
+}
+.ae-row code { font-family: var(--font-mono); font-size: var(--font-size-small); overflow-wrap: anywhere; }
+.automation-editor small.ae-warning, .ae-notice.ae-warning svg { color: var(--ae-warning); }
+.ae-notice.ae-done svg { color: color-mix(in srgb, var(--color-tool-ok) 65%, var(--color-foreground)); }
+.ae-value, .ae-static { gap: var(--layout-capsule-gap); }
+.ae-static { min-height: var(--space-8); overflow-wrap: anywhere; }
+.ae-static:focus-visible { outline: var(--focus-ring-width) solid var(--color-accent); }
+.ae-flex { gap: var(--space-3); }
+.ae-select { min-width: 0; }
+.ae-field, .ae-select > button {
+  min-width: 0;
+  width: 100%;
+  height: var(--space-8);
+  border-radius: var(--radius-control-sm);
+  border: var(--ae-line);
+  padding: var(--space-1) var(--layout-row-padding-inline);
+  background: var(--color-panel);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+}
+.ae-field:hover, .ae-select > button:hover { border-color: var(--color-border-hover); }
+.ae-field:focus, .ae-select > button:focus { border-color: var(--color-accent); box-shadow: var(--shadow-focus); }
+:is(.automation-editor, .ae-dialog) .ae-field:focus { outline: none; }
+.ae-field::placeholder { color: var(--ae-quiet); }
+textarea.ae-field { resize: vertical; height: auto; min-height: var(--space-8); padding-block: var(--layout-capsule-gap); overflow-wrap: anywhere; }
+.ae-field[aria-invalid=true], .ae-select[aria-invalid=true] > button { border-color: var(--ae-danger); }
+.ae-segments {
+  display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  border: var(--ae-line);
+  border-radius: var(--radius-row);
+  background: var(--color-surface);
+  padding: var(--focus-ring-offset);
+  gap: var(--focus-ring-offset);
+}
+.ae-segments .ae-button { min-height: var(--layout-control-height); }
+.ae-segments .ae-button[aria-pressed=true] {
+  background: var(--color-raised);
+  box-shadow: var(--shadow-frame);
+  color: var(--color-foreground-strong);
+  font-weight: var(--font-weight-emphasis);
+}
+.ae-time { gap: var(--space-2); }
+.ae-number { width: 96px; font-variant-numeric: tabular-nums; }
+.ae-check { display: inline-flex; align-items: center; gap: var(--space-2); cursor: pointer; }
+.ae-check input { width: var(--space-4); height: var(--space-4); accent-color: var(--color-accent); cursor: pointer; }
+.ae-target { display: grid; grid-template-columns: minmax(154px, auto) minmax(0, 1fr); gap: var(--space-2); }
+.ae-target > :only-child { grid-column: 1 / -1; }
+.ae-verified { display: flex; flex-direction: column; min-width: 0; }
+.ae-verified code { font-size: var(--font-size-meta); }
+.ae-action, .ae-rule {
+  display: grid;
+  align-items: start;
+  gap: var(--space-2);
+  grid-template-columns: minmax(120px, auto) minmax(0, 1fr) auto;
+}
+.ae-rule { grid-template-columns: minmax(0, 1fr) auto; }
+.ae-compact { gap: 0; }
+.ae-error, .ae-notice, .ae-conflict {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: var(--font-size-meta);
+  overflow-wrap: anywhere;
+  grid-column: 1 / -1;
+  line-height: var(--line-height-small);
+}
+.ae-notice, .ae-conflict {
+  color: var(--color-foreground);
+  font-size: var(--font-size-small);
+  background: var(--color-surface);
+  border-radius: var(--radius-row);
+  padding: var(--space-2) var(--space-3);
+}
+.ae-notice svg, .ae-error svg { margin-top: var(--focus-ring-offset); }
+.ae-conflict { align-items: center; }
+.ae-footer {
+  flex: none;
+  padding: var(--space-3) var(--space-5);
+  border-top: var(--ae-line);
+  background: var(--color-background);
+}
+.ae-footer .ae-column { gap: var(--space-2); }
+.ae-footer [role=switch]:not([aria-checked=true]) { background: color-mix(in srgb, var(--color-foreground) 18%, var(--color-panel)); }
+.ae-footer [role=switch]:hover { box-shadow: var(--shadow-focus); }
+.ae-footer [role=switch] > span { background: var(--color-brand); box-shadow: var(--shadow-frame); }
+.ae-footer [role=switch][aria-checked=true] > span { background: var(--color-on-close); }
+.ae-bar { flex-wrap: wrap; }
+
+@container (max-width: 685px) {
+  .ae-header > span { display: none; }
+  .ae-action { grid-template-columns: minmax(0, 1fr) auto; gap: var(--layout-capsule-gap); }
+  .ae-action .ae-compact { grid-row: 1; grid-column: 2; }
+  .ae-action textarea { grid-column: 1 / -1; }
+  .ae-target { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 575px) {
+  .ae-scroll { padding: var(--space-4); }
+  .ae-header { padding-inline: var(--space-4); gap: var(--space-2); }
+  .ae-header .ae-secondary, .ae-bar .ae-button, .ae-segments .ae-button { padding-inline: var(--space-2); }
+  .ae-footer { padding: var(--space-3); }
+  .ae-row { grid-template-columns: minmax(0, 1fr); gap: var(--layout-capsule-gap); }
+  .ae-label { min-height: 0; }
+  .ae-value { gap: var(--space-2); }
+  .ae-compact { gap: var(--space-1); }
+}
+@container (max-width: 440px) {
+  .ae-bar .ae-ghost svg { display: none; }
+  .ae-bar, .ae-bar .ae-flex { gap: var(--space-1); }
+  .ae-footer .ae-notice, .ae-conflict { max-height: 15dvh; overflow: auto; }
+}
+
+.ae-backdrop { position: fixed; inset: 0; z-index: 50; background: var(--color-markdown-table-backdrop); }
+.ae-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  z-index: 50;
+  width: min(var(--layout-commit-dialog-width), calc(100% - var(--space-8)));
+  height: fit-content;
+  max-height: calc(100% - var(--space-8));
+  background: var(--color-popup);
+  border: var(--ae-line);
+  border-radius: var(--radius-pop);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+  animation: ae-open var(--duration-quick) var(--ease-smooth-out);
+}
+.ae-dialog.ae-wide { width: min(560px, calc(100% - var(--space-8))); }
+.ae-dialog > header, .ae-dialog > footer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-5);
+  flex: none;
+}
+.ae-dialog h2 { font-size: var(--font-size-heading); line-height: var(--line-height-heading); font-weight: var(--font-weight-emphasis); }
+.ae-dialog > header button { margin-left: auto; }
+.ae-dialog > footer { justify-content: flex-end; border-top: var(--ae-line); padding-block: var(--space-3); flex-wrap: wrap; }
+.ae-dialog-body { padding: 0 var(--space-5) var(--space-5); }
+.ae-dialog-body:focus-visible, .ae-dialog:focus-visible { outline: var(--focus-ring-width) solid var(--color-accent); outline-offset: calc(-1 * var(--focus-ring-width)); }
+.ae-dialog fieldset { gap: var(--space-3); overflow-wrap: anywhere; }
+.ae-dialog :is(label, p) { font-size: var(--font-size-small); }
+.ae-dialog label { font-weight: var(--font-weight-emphasis); }
+.ae-dialog-error { padding: 0 var(--space-5) var(--space-3); max-height: 22dvh; overflow: auto; }
+@media (max-width: 575px) {
+  .ae-dialog > header, .ae-dialog > footer { padding: var(--space-3) var(--space-4); }
+  .ae-dialog-body { padding: 0 var(--space-4) var(--space-4); }
+  .ae-dialog-error { padding-inline: var(--space-4); }
+  .ae-dialog > footer button { padding-inline: var(--space-2); }
+}
+@media (max-width: 410px) {
+  .ae-dialog > header, .ae-dialog > footer, .ae-dialog-body { padding-inline: var(--space-3); }
+}
+.ae-spin { animation: ae-spin calc(var(--duration-slow) * 2) linear infinite; }
+.ae-scroll > .ae-column, .ae-action, .ae-rule { animation: ae-arrive var(--duration-quick) var(--ease-smooth-out); }
+@keyframes ae-spin { to { transform: rotate(1turn); } }
+@keyframes ae-arrive { from { opacity: 0.75; transform: translateY(var(--distance-micro)); } }
+@keyframes ae-open { from { opacity: 0; transform: scale(var(--scale-medium)); } }
+@media (prefers-reduced-motion: reduce) {
+  .ae-button { transition: none; }
+  .ae-scroll > .ae-column, .ae-rule, .ae-action, .ae-dialog, .ae-spin { animation: none; }
+}

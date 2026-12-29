@@ -10,6 +10,7 @@ import {
   type MenuItemConstructorOptions,
 } from "electron";
 import { broadcastTheme, getTheme, setTheme } from "./theme";
+import { deferAutomationClose } from "./automationClose";
 import { IPC, type MenuId, type ThemeMode } from "../shared/ipc";
 import zhCN from "./locales/zh-CN.json";
 import enUS from "./locales/en-US.json";
@@ -59,9 +60,16 @@ function editMenu(t: Dict): MenuItemConstructorOptions[] {
 }
 
 function viewMenu(win: BrowserWindow, t: Dict): MenuItemConstructorOptions[] {
+  function reload(force: boolean) {
+    // 应用菜单可以比最初的窗口活得更久，确认只属于此刻的活动窗口。
+    const current = BrowserWindow.getFocusedWindow() ?? win;
+    if (current.isDestroyed()) return;
+    const run = () => force ? current.webContents.reloadIgnoringCache() : current.webContents.reload();
+    if (!deferAutomationClose(current, force ? "forceReload" : "reload", run)) run();
+  }
   return [
-    { role: "reload", label: t["menu.view.reload"] },
-    { role: "forceReload" },
+    { label: t["menu.view.reload"], accelerator: "CmdOrCtrl+R", click: () => reload(false) },
+    { label: t["menu.view.forceReload"], accelerator: "CmdOrCtrl+Shift+R", click: () => reload(true) },
     { role: "toggleDevTools", label: t["menu.view.toggleDevTools"] },
     { type: "separator" },
     { role: "resetZoom", label: t["menu.view.resetZoom"] },
