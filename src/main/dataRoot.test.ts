@@ -1,5 +1,5 @@
 // 数据存储位置：目标守卫、应用数据项复制、指针写入与 setDataRoot 编排。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -26,6 +26,9 @@ import {
 } from "./dataRoot";
 import { initAppDataRoot } from "./appDataRoot";
 import { defaultDataRoot, readDataRootPointer } from "./userDataRoot";
+import { TurnReviewArchive, turnReviewDirectory } from "./turnReviewArchive";
+import { bindSessionTurn } from "./sessionTurnIdentity";
+import type { ChatMessage } from "../shared/ipc";
 
 const tempRoots: string[] = [];
 
@@ -86,6 +89,102 @@ describe("guardDataRootTarget", () => {
 });
 
 describe("copyAppDataEntries", () => {
+  const saved = (id: string, workspaceRoot: string) => ({
+    sessionId: "live", routeId: "main", turnId: id, workspaceRoot, issues: [],
+    files: [{ path: "file", before: null, after: Buffer.from(id), sources: ["write" as const] }],
+  });
+
+  it("来回迁移按源端清单替换，重发删除的轮次不会复活或占用重复序号", async () => {
+    const a = tempRoot(), b = tempRoot();
+    const first = new TurnReviewArchive(a);
+    await first.save(saved("first", a));
+    await first.save(saved("old", a));
+    await copyAppDataEntries(a, b);
+    const second = new TurnReviewArchive(b);
+    const message: ChatMessage = { role: "assistant", id: "old", createdAt: 1, parts: [] };
+    bindSessionTurn(message, message.id);
+    await second.forget("live", [message]);
+    await second.save(saved("edited", a));
+    await copyAppDataEntries(b, a);
+    const current = new TurnReviewArchive(a);
+    expect(await current.read("live", "old", async () => true)).toBeNull();
+    expect(await current.read("live", "edited", async () => true)).toBe(true);
+    await current.save(saved("next", a));
+    expect(await current.read("live", "next", async () => true)).toBe(true);
+  }, 30_000);
+
+  it("不认领没有归属且非空的同名目标目录", async () => {
+    const source = tempRoot(), target = tempRoot();
+    const dir = turnReviewDirectory(target, "live");
+    await new TurnReviewArchive(source).save(saved("first", source));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "unknown"), "keep");
+    await expect(copyAppDataEntries(source, target)).rejects.toThrow();
+    expect(existsSync(path.join(dir, "owner"))).toBe(false);
+    expect(readFileSync(path.join(dir, "unknown"), "utf8")).toBe("keep");
+  }, 30_000);
+
+  it("复制过程中发布新轮时拒绝切换，重试后两个快照均可读", async () => {
+    const source = tempRoot(), target = tempRoot();
+    const store = new TurnReviewArchive(source);
+    await store.save(saved("first", source));
+    const objects = path.join(turnReviewDirectory(source, "live"), "objects");
+    const read = fs.readFile;
+    let raced = false;
+    const intercept = vi.spyOn(fs, "readFile").mockImplementation(async (file, options) => {
+      const bytes = await read(file, options);
+      if (!raced && path.dirname(String(file)) === objects) {
+        raced = true;
+        await store.save(saved("second", source));
+      }
+      return bytes;
+    });
+    try {
+      await expect(copyAppDataEntries(source, target)).rejects.toThrow();
+      expect(raced).toBe(true);
+    } finally {
+      intercept.mockRestore();
+    }
+    await copyAppDataEntries(source, target);
+    const reader = new TurnReviewArchive(target);
+    for (const id of ["first", "second"]) expect(await reader.read("live", id, async () => true)).toBe(true);
+  }, 30_000);
+
+  it("迁移后可在新根重开快照，不复制已提交删除的会话、临时文件和租约", async () => {
+    const source = tempRoot(), target = tempRoot();
+    const store = new TurnReviewArchive(source);
+    const owner = { sessionId: "live", routeId: "main", turnId: "first", workspaceRoot: source };
+    const data = { ...owner, issues: [], files: [{
+      path: "sample.ts", sources: ["write" as const], before: null, after: Buffer.from("内容"),
+    }] };
+    await store.save(data);
+    await store.save({ ...data, sessionId: "deleted" });
+    writeFileSync(path.join(source, ".session-delete.deleted.00000000-0000-0000-0000-000000000000.done"), "");
+    const rel = path.join("temp", "pending");
+    writeFileSync(path.join(turnReviewDirectory(source, owner.sessionId), rel), "skip");
+    await copyAppDataEntries(source, target);
+    const read = async (root: string) => new TurnReviewArchive(root).read("live", "first", async (r, archive) =>
+      Buffer.from(await archive.content(r.files[0]!.afterHash!)).toString("utf8"));
+    expect(await read(target)).toBe("内容");
+    expect(await read(source)).toBe("内容");
+    expect(existsSync(path.join(turnReviewDirectory(target, "live"), rel))).toBe(false);
+    expect(existsSync(turnReviewDirectory(target, "deleted"))).toBe(false);
+    expect(existsSync(turnReviewDirectory(source, "deleted"))).toBe(true);
+    if (process.platform !== "win32") expect(statSync(path.join(target, "turn-review")).mode & 0o077).toBe(0);
+  }, 30_000);
+
+  it("迁移遇到源目录或目标目录链接时拒绝读写外部数据", async () => {
+    const source = tempRoot(), target = tempRoot(), outside = tempRoot();
+    symlinkSync(outside, path.join(target, "turn-review"), "junction");
+    mkdirSync(path.join(source, "turn-review"));
+    await expect(copyAppDataEntries(source, target)).rejects.toThrow();
+    await expect(copyAppDataEntries(target, source)).rejects.toThrow();
+    const linked = tempRoot();
+    mkdirSync(path.join(linked, "turn-review"));
+    symlinkSync(outside, path.join(linked, "turn-review/temp"), "junction");
+    await expect(copyAppDataEntries(source, linked)).rejects.toThrow();
+  });
+
   it("preserves global subagent settings when the data root moves", async () => {
     const source = tempRoot(), target = tempRoot();
     const content = JSON.stringify([{ id: "review", systemPrompt: "Review changes carefully." }]);

@@ -129,6 +129,7 @@ const api: InnocenceCodeApi = {
   setSidebarGroupCollapsed: (id, collapsed) => ipcRenderer.invoke(IPC.sidebarGroupCollapse, id, collapsed),
   onSidebarChanged: (cb) => subscribe(IPC.sidebarChanged, cb as never),
   listMessages: (sessionId) => ipcRenderer.invoke(IPC.messagesList, sessionId),
+  turnReview: (request) => ipcRenderer.invoke(IPC.turnReview, request),
   sendMessage: (sessionId, text, userMessageId, attachments) =>
     ipcRenderer.invoke(IPC.chatSend, sessionId, text, userMessageId, attachments),
   resendMessage: (sessionId, fromMessageId, text, newMessageId) =>

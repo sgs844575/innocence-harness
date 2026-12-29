@@ -266,6 +266,8 @@ export interface DecodedTranscript {
   history: DecodedMessage[];
   /** 折叠后每个非空主路由轮次在 history 中的起点。旧快照无显式轮次标识。 */
   mainTurnStarts: ReadonlySet<number>;
+  /** 显式主路由记录中的消息下标与轮次身份。包括在轮内消费的用户插话。 */
+  mainMessageTurns: ReadonlyMap<number, string>;
   /** Route map: v2 rows map to "main"; v3 rows carry explicit route identity. */
   routes: ReadonlyMap<string, TranscriptRoute>;
   /** Last `session-meta` row of the file (self-describing header), if any. */
@@ -362,6 +364,7 @@ function validContextUsageSnapshot(raw: unknown): ContextUsageSnapshot | null {
 export function decodeTranscript(raw: string, options: { includeUsageOnlyReplies?: boolean } = {}): DecodedTranscript {
   const history: DecodedMessage[] = [];
   const mainTurnStarts = new Set<number>();
+  const mainMessageTurns = new Map<number, string>();
   const routes = new Map<string, RouteEntry>();
   const slots = new Map<string, TurnSlot>();
   const seenRawLines = new Set<string>();
@@ -521,9 +524,15 @@ export function decodeTranscript(raw: string, options: { includeUsageOnlyReplies
         history.push({ role: "assistant", parts: [], completion: slot.completion });
       }
       if (history.length > start) mainTurnStarts.add(start);
+      if (entry.turn.indexOf(SLOT_SEP) === entry.turn.lastIndexOf(SLOT_SEP)) {
+        const turnId = slotKeyTurnId(entry.turn);
+        for (let i = start; i < history.length; i++) {
+          mainMessageTurns.set(i, turnId);
+        }
+      }
     }
   }
-  return { history, mainTurnStarts, routes, ...(meta ? { meta } : {}), ...(contextUsage ? { contextUsage } : {}), lastAt, validRecords };
+  return { history, mainTurnStarts, mainMessageTurns, routes, ...(meta ? { meta } : {}), ...(contextUsage ? { contextUsage } : {}), lastAt, validRecords };
 }
 
 /** Slot key separator: NUL never occurs inside route/turn ids. */

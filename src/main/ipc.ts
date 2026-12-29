@@ -22,6 +22,7 @@ import { TaskIpcChannels } from "../shared/taskIpc";
 import type { AutomationRunOnceRequest, AutomationUpdateRequest } from "../shared/automationIpc";
 import { broadcastTheme, getTheme, setTheme } from "./theme";
 import * as sessions from "./sessions";
+import { queryTurnReview } from "./turnReviewQuery";
 import { estimateSessionCost } from "@innocenceharness/harness-electron";
 import {
   getAgentModes,
@@ -281,6 +282,7 @@ export function registerIpcHandlers(): void {
     broadcastSidebar();
   });
   ipcMain.handle(IPC.messagesList, (_e, sessionId: string) => sessions.listMessages(sessionId));
+  ipcMain.handle(IPC.turnReview, (_e, request) => queryTurnReview(request));
   // 上下文容量指示器：按会话查当前计量快照（未水合先惰性水合；无 → null）。
   ipcMain.handle(IPC.contextUsageQuery, (_e, sessionId: string) => sessions.getContextUsage(sessionId));
   ipcMain.handle(IPC.subagentHistory, (_e, sessionId: string) => sessions.listSubagentHistory(sessionId));

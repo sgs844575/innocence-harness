@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo } from "react";
+import { useEffect, useId, useMemo, useRef } from "react";
 import { Check, FileDiff, ListChecks } from "lucide-react";
 import type { ReviewFileEntry } from "../../../../shared/ipc";
 import { buildCapsules, finishedThisTurn, type CapsuleInput, type CapsuleKind, type CapsuleSpec } from "../../state/capsuleRow";
@@ -74,6 +74,7 @@ export function CapsuleRow({
 }: CapsuleRowProps): React.JSX.Element | null {
   const idBase = useId();
   const pop = useCapsulePop();
+  const changesButton = useRef<HTMLButtonElement | null>(null);
   const capsules = useMemo(() => {
     const finished = finishedThisTurn(runsDetail.finished, turnStartedAt);
     return buildCapsules({
@@ -116,6 +117,7 @@ export function CapsuleRow({
               ref={(element) => {
                 collapse.setCapsuleRef(spec.kind, element);
                 pop.setTriggerRef(spec.kind, element);
+                if (spec.kind === "git") changesButton.current = element;
               }}
               type="button"
               data-capsule={spec.kind}
@@ -166,7 +168,13 @@ export function CapsuleRow({
         todosDetail={todosDetail}
         openKind={pop.openKind}
         position={pop.position}
-        onOpenDockTab={onOpenDockTab}
+        onOpenDockTab={(...args) => {
+          if (args[0] === "review") {
+            pop.close();
+            changesButton.current?.focus({ preventScroll: true });
+          }
+          onOpenDockTab(...args);
+        }}
         onCancelRun={onCancelRun}
         setPopRef={pop.setPopRef}
         popId={popId}

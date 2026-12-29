@@ -99,8 +99,8 @@ function PrimaryTabStrip({
   const [newOpen, setNewOpen] = useState(false);
   const unavailable = t("dock.tile.unavailable");
   return (
-    <div className="flex h-12 shrink-0 items-center gap-1 border-b border-(--color-hairline) px-2">
-      <div role="tablist" aria-label={t("dock.tabs.aria")} className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div className="flex h-12 shrink-0 items-center border-b border-(--color-hairline) px-1.5">
+      <div role="tablist" aria-label={t("dock.tabs.aria")} className="flex min-w-0 max-w-(--layout-dock-width) flex-1 items-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {PRIMARY_DOCK_TABS.map((kind) => {
           const badge = badges[kind] ?? 0;
           return (
@@ -110,13 +110,13 @@ function PrimaryTabStrip({
               role="tab"
               aria-selected={active === kind}
               onClick={() => onActivate(kind)}
-              className={`flex h-7 shrink-0 items-center gap-1 rounded-(--radius-control) px-2 text-[13px] whitespace-nowrap transition-colors ${
+              className={`flex h-7 min-w-max flex-auto items-center justify-center gap-0.5 rounded-(--radius-control) px-0.5 text-(length:--font-size-small) whitespace-nowrap transition-colors focus-visible:-outline-offset-2 ${
                 active === kind ? "bg-(--color-selected) text-(--color-foreground-strong)" : "text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground)"
               }`}
             >
               {primaryLabel(t, kind)}
               {badge > 0 && (
-                <span className="grid min-w-5 place-items-center rounded-full bg-(--color-accent) px-1 font-mono text-[12px] leading-5 text-(--color-background)">
+                <span className="grid min-w-4 place-items-center rounded-full bg-(--color-accent) px-0.5 font-mono text-(length:--font-size-meta) leading-4 text-(--color-background)">
                   {badge}
                 </span>
               )}
@@ -260,7 +260,13 @@ export function RightDock({
     <div role="tabpanel" aria-label={primaryLabel(t, kind)} className="flex min-h-0 flex-1 flex-col">{node}</div>
   );
   return (
-    <aside data-testid="right-dock" className="relative flex h-full w-full flex-col border-l border-(--color-hairline) bg-(--color-panel)">
+    <aside data-testid="right-dock" className="relative flex h-full w-full flex-col border-l border-(--color-hairline) bg-(--color-panel)"
+      onKeyDown={(event) => {
+        if (activePrimary !== "review" || !onCloseDock || event.key !== "Escape" || event.defaultPrevented ||
+            event.nativeEvent.isComposing || !event.currentTarget.contains(event.target as Node)) return;
+        event.preventDefault();
+        onCloseDock();
+      }}>
       {onResizeStart && (
         <div data-testid="right-dock-resize-handle" role="separator" aria-orientation="vertical" onPointerDown={onResizeStart} className="group absolute inset-y-0 left-0 z-10 w-[5px] cursor-col-resize touch-none">
           <div className="mx-auto h-full w-px transition-colors group-hover:bg-(--color-accent)" />

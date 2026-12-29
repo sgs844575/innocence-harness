@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
 import type { AttachmentPart, ChatMessage, ChatContextUsageSnapshot, ChatPermissionEvent, ChatQuestionEvent, ChatQuestionResponse, HarnessSettings, PermissionChoice, PermissionResponseOptions, PermissionResult, SessionCostEstimate, TurnCostEstimate } from "../../../shared/ipc";
 import { MessageItem } from "./MessageItem";
+import type { OpenTurnReview } from "../state/useTurnReview";
 import { Composer } from "./Composer";
 import { PermissionCard } from "./PermissionCard";
 import { QuestionCard } from "./QuestionCard";
@@ -70,6 +71,7 @@ interface Props {
   onOpenSubagent?: (clue: TaskRowClue) => void;
   /** 文件工具行：文件簇点击在右侧 dock 打开文件标签。 */
   onOpenFile?: (row: ToolRowModel) => void;
+  onReviewTurn?: OpenTurnReview;
   /** 底部终端面板（顶栏终端钮开合；挂在输入卡之后，聊天列全宽）。 */
   terminalPanel?: React.ReactNode;
   /** 上下文容量快照（App 从 useChatStream 透传；输入卡常显环 + 明细弹层）。 */
@@ -118,6 +120,7 @@ export function ChatView({
   onManageModels,
   onOpenSubagent,
   onOpenFile,
+  onReviewTurn,
   terminalPanel,
   contextUsage,
   cost,
@@ -216,6 +219,7 @@ export function ChatView({
     [messages, cost, isFork],
   );
   const costCardRef = useRef<HTMLElement>(null);
+  let completedTurns = 0;
   const showEmpty = Boolean(sessionId || isFork) && !historyLoading && !historyRecovery && !streaming && messages.length === 0 && !hasPermission && !question;
 
   return (
@@ -243,6 +247,8 @@ export function ChatView({
                     key={JSON.stringify([sessionId, message.id])}
                     t={t}
                     message={message}
+                    reviewNumber={message.role === "assistant" && !message.streaming ? ++completedTurns : undefined}
+                    onReviewTurn={onReviewTurn}
                     onForkMessage={message.role === "user" ? onForkMessage : undefined}
                     forkRunning={streaming}
                     forkPending={forkPending}

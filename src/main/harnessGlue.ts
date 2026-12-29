@@ -56,6 +56,8 @@ import { accountTokensRoot, createMcpAuthorizationPort } from "./accountAuth";
 import { sessionHasFinishedTurn, summarizeSessionUsage } from "./sessionUsage";
 import * as sessions from "./sessions";
 import { ensureSessionScratchDir } from "./sessionScratch";
+import { createTurnReviewCapture } from "./turnReviewCapture";
+import { saveTurnReview } from "./turnReviewQuery";
 import { appDataRoot } from "./appDataRoot";
 import { getMainWindow } from "./appWindow";
 import { computerActivity } from "./computerActivity";
@@ -481,7 +483,9 @@ export function bootPaths(): { kernelPath: string; builtinRoot: string } {
  *  the Electron-side path/workspace/log ports. The teammate port factory
  *  closes over runtime/getTaskBridge() below — it only ever runs at session
  *  build time, long after both are initialized. */
+const turnReviewCapture = createTurnReviewCapture(saveTurnReview);
 const sessionComposition = createSessionComposition({
+  observeWrite: turnReviewCapture.observeWrite,
   storePreview: (bytes, mediaType) => attachmentStore().put(bytes, mediaType),
   getMemoryUserRoot: appDataRoot,
   getMemoryWorkspaceRoot: (runtimeRoot, identity) => identity
@@ -651,6 +655,7 @@ const desktopNotifier = createDesktopNotifier({
 });
 
 const runtime = new HarnessRuntime({
+  runWithTurn: turnReviewCapture.runWithTurn,
   configurationKey: sessionCatalogKey,
   settings: committedSettings,
   // 附件解析器（模型步前把 ContentRef 解析为 SDK 内容）：文本表示恒送、

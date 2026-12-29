@@ -496,6 +496,7 @@ describe("turn-delta incremental rows", () => {
     const decoded = decodeTranscript(raw);
     expect(decoded.history.map(text)).toEqual(["旧问", "旧答", "问", "答", "补充", "问2", "答2", "重试"]);
     expect(decoded.mainTurnStarts).toEqual(new Set([2, 5, 7]));
+    expect([...decoded.mainMessageTurns]).toEqual([[2, "t1"], [3, "t1"], [4, "t1"], [5, "t2"], [6, "t2"], [7, "t3"]]);
   });
 
   it("folds prompt snapshot + reset snapshot + deltas + closing delta into one turn", () => {

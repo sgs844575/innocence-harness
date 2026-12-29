@@ -8,6 +8,18 @@ import { readTranscriptSummary } from "./sessionMetaRecovery";
 const markerName = /^\.session-delete\.([A-Za-z0-9_-]+)\.([0-9a-f-]{36})\.(pending|done)$/;
 const failure = () => new Error("Could not delete session");
 
+/** 已提交删除的会话可能仍在等待私有目录清理，不能把它带到新根。 */
+export function deletedSessionIds(storeDir: string): string[] {
+  const ids: string[] = [];
+  for (const entry of fs.readdirSync(storeDir, { withFileTypes: true })) {
+    const match = markerName.exec(entry.name);
+    if (!entry.isFile() || !match) continue;
+    if (match[3] === "pending") throw failure();
+    ids.push(match[1]!);
+  }
+  return ids;
+}
+
 function isMember(name: string, id: string): boolean {
   if (name === `${id}.jsonl` || name === `${id}.subagents.jsonl`) return true;
   if (!name.startsWith(`${id}_`) || !name.endsWith(".jsonl")) return false;
@@ -58,7 +70,9 @@ function members(storeDir: string, id: string, suffix = ""): string[] {
   return files.sort((a, b) => Number(path.basename(a) === `${id}.jsonl`) - Number(path.basename(b) === `${id}.jsonl`));
 }
 
-function settle(marker: string, files: string[], suffix: string, committed: boolean) {
+type DropReviews = (sessionId: string) => Promise<void> | undefined;
+
+function settle(marker: string, files: string[], suffix: string, committed: boolean, drop?: () => Promise<void> | undefined) {
   for (const file of files.reverse()) {
     if (committed) {
       fs.rmSync(file + suffix, { force: true });
@@ -67,11 +81,15 @@ function settle(marker: string, files: string[], suffix: string, committed: bool
       fs.renameSync(file + suffix, file);
     }
   }
-  fs.rmSync(marker, { force: true });
+  // 已提交标记覆盖转录和快照两组文件。快照被占用或程序在清理中退出时，启动后继续。
+  const pending = committed && drop?.();
+  const finish = () => fs.rmSync(marker, { force: true });
+  if (pending) void pending.then(finish).catch(() => {});
+  else finish();
 }
 
 /** 启动扫描前恢复中断的删除。未提交的撤回，已提交的仅重试清理，不允许恢复已删除会话。 */
-export function recoverSessionDeletions(storeDir: string, deletingId?: string): void {
+export function recoverSessionDeletions(storeDir: string, deletingId?: string, drop?: DropReviews): void {
   let entries: fs.Dirent[];
   try { entries = fs.readdirSync(storeDir, { withFileTypes: true }); }
   catch (error) {
@@ -86,7 +104,7 @@ export function recoverSessionDeletions(storeDir: string, deletingId?: string): 
     if (deletingId && id !== deletingId) continue;
     const suffix = `.${nonce}.deleting`;
     try {
-      settle(path.join(storeDir, entry.name), members(storeDir, id!, suffix), suffix, phase === "done");
+      settle(path.join(storeDir, entry.name), members(storeDir, id!, suffix), suffix, phase === "done", () => drop?.(id!));
     } catch {
       // 不覆盖后来写入的新文件。保留标记和剩余暂存文件，下次启动再试。
       if (deletingId && phase === "pending") throw failure();
@@ -95,9 +113,11 @@ export function recoverSessionDeletions(storeDir: string, deletingId?: string): 
 }
 
 /** 索引成功替换之前，全部文件均可原位撤回。暂存名不参与转录扫描。 */
-export function deleteSessionFiles(storeDir: string, id: string, file: string | undefined, commitIndex: () => void): void {
+export function deleteSessionFiles(
+  storeDir: string, id: string, file: string | undefined, commitIndex: () => void, drop?: DropReviews,
+): void {
   if (!/^[A-Za-z0-9_-]+$/.test(id)) throw failure();
-  recoverSessionDeletions(storeDir, id);
+  recoverSessionDeletions(storeDir, id, drop);
   const nonce = randomUUID();
   const suffix = `.${nonce}.deleting`;
   const marker = path.join(storeDir, `.session-delete.${id}.${nonce}`);
@@ -106,8 +126,8 @@ export function deleteSessionFiles(storeDir: string, id: string, file: string | 
   const moved: string[] = [];
   try {
     const files = members(storeDir, id);
-    if (!file && !files.length) return commitIndex();
-    if (!file || path.basename(file) !== `${id}.jsonl` || !files.includes(path.normalize(file))) throw failure();
+    if ((file || files.length) &&
+        (!file || path.basename(file) !== `${id}.jsonl` || !files.includes(path.normalize(file)))) throw failure();
     fs.writeFileSync(pending, "", { flag: "wx", mode: 0o600, flush: true });
     try {
       for (const target of files) {
@@ -123,6 +143,6 @@ export function deleteSessionFiles(storeDir: string, id: string, file: string | 
   } catch {
     throw failure();
   }
-  try { settle(done, moved, suffix, true); }
+  try { settle(done, moved, suffix, true, () => drop?.(id)); }
   catch { /* 已提交的文件对扫描不可见，清理失败由下次启动处理。 */ }
 }

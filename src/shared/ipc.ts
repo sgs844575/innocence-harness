@@ -56,6 +56,7 @@ export const IPC = {
   backgroundStart: "background:start",
   sessionsChanged: "sessions:changed",
   messagesList: "messages:list",
+  turnReview: "messages:turn-review",
   chatSend: "chat:send",
   // 附件与多模态：路径/字节导入（CAS 落盘 → canonical part + 预览 DTO）。
   attachmentsImportPath: "attachments:import-path",
@@ -921,6 +922,7 @@ export interface InnocenceCodeApi extends AppUpdateApi, ModelConnectionApi, Perm
   /** Fired after every session-store mutation (create/delete/append/retitle). */
   onSessionsChanged(cb: (list: Session[]) => void): () => void;
   listMessages(sessionId: string): Promise<ChatMessage[]>;
+  turnReview(request: import("./turnReviewIpc").TurnReviewQuery): Promise<import("./turnReviewIpc").TurnReviewView>;
   /** userMessageId：渲染层乐观用户气泡的 id，主进程落账沿用同一 id，
    *  保证后续编辑重发的截断能在存储中找到这条消息。attachments 为已导入
    *  的 canonical 附件 part（主进程发送前权威门控：件数/在位/视觉）。 */

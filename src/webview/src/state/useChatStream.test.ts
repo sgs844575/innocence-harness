@@ -571,6 +571,7 @@ describe("useChatStream 历史恢复", () => {
     await waitFor(() => expect(result.current.messages).toEqual([old]));
     emitPermission(permission("in-flight"));
     await act(async () => result.current.resend(old.id, "changed"));
+    expect(result.current.historyRevision).toBe(0);
     expect(result.current.messages).toEqual([old]);
     expect(result.current.streaming).toBe(false);
     expect(result.current.historyRecovery?.pending).toBe(false);
@@ -951,6 +952,7 @@ describe("useChatStream 发送路径", () => {
     const { result } = mount();
     await waitFor(() => expect(result.current.messages).toEqual([original]));
     await act(async () => { await result.current.resend("u-old", "新问题"); });
+    expect(result.current.historyRevision).toBe(1);
     const replacement = result.current.messages[0]!;
     expect(replacement.id).not.toBe("u-old");
     expect(replacement.parts[0]).toEqual({ type: "text", text: "新问题" });

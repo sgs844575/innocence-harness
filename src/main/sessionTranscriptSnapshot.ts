@@ -7,6 +7,7 @@ import type { ChatMessage } from "../shared/ipc";
 import { forkSeedMessage } from "./sessionFork";
 import { snapshotToolParts } from "../shared/toolPairing";
 import { startsUserTurn } from "./sessionRewind";
+import { belongsToReply, sessionTurnId } from "./sessionTurnIdentity";
 
 export type SessionHeader = Omit<SessionMetaRecord, "type" | "at">;
 type SnapshotKind = "fork" | "rewind";
@@ -38,23 +39,31 @@ export function appendSessionHeader(file: string, meta: SessionHeader): void {
   }
 }
 
-/** 连续回复必须分行，否则一个完成记录会覆盖另一个。分叉仅复制上下文，
- * 不带完成记录，普通历史仍可合并为一条种子行。 */
-function* snapshotRows(messages: readonly ChatMessage[], kind: SnapshotKind): Generator<string> {
+/** 重发保留前缀的原始轮次。分叉使用独立身份且不带原完成记录，避免重复计费。 */
+function* snapshotRows(
+  messages: readonly ChatMessage[], kind: SnapshotKind, inherited: Map<string, string>,
+): Generator<string> {
   let group: Message[] = [];
   let assistant: ChatMessage | undefined;
   let at = "";
+  const lastReply = messages.reduce((last, message, index) => message.role === "assistant" ? index : last, -1);
   function encode() {
-    return encodeTurnV2(`${kind}_${randomUUID()}`, at, group, kind === "rewind" ? assistant?.completion : undefined);
+    const original = assistant && sessionTurnId(assistant);
+    const id = kind === "rewind" && original ? original : `${kind}_${randomUUID()}`;
+    if (kind === "fork" && original) inherited.set(original, id);
+    return encodeTurnV2(id, at, group, kind === "rewind" ? assistant?.completion : undefined);
   }
-  for (const message of messages) {
+  for (const [index, message] of messages.entries()) {
     const newPrompt = startsUserTurn(message);
     const nextReply = message.role === "assistant" && assistant !== undefined;
-    if (group.length && (nextReply || (newPrompt && kind === "rewind"))) {
+    const inTurn = assistant && belongsToReply(message, assistant);
+    const newRound = newPrompt && !inTurn &&
+      (kind === "rewind" || (assistant && (sessionTurnId(assistant) || index < lastReply)));
+    if (group.length && (nextReply || newRound)) {
       yield encode();
       group = [];
+      assistant = undefined;
     }
-    if (newPrompt) assistant = undefined;
     if (message.role === "assistant") assistant = message;
     at = new Date(message.createdAt).toISOString();
     group.push(kind === "fork" ? forkSeedMessage(message) : {
@@ -70,19 +79,21 @@ export function replaceSessionTranscript(
   meta: SessionHeader,
   messages: readonly ChatMessage[],
   kind: SnapshotKind,
-): void {
+): ReadonlyMap<string, string> {
+  const inherited = new Map<string, string>();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
   const fd = fs.openSync(temporary, "wx", 0o600);
   try {
     try {
       fs.writeFileSync(fd, encodeSessionMeta(meta, new Date().toISOString()), "utf8");
-      for (const row of snapshotRows(messages, kind)) fs.writeFileSync(fd, row, "utf8");
+      for (const row of snapshotRows(messages, kind, inherited)) fs.writeFileSync(fd, row, "utf8");
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
     fs.renameSync(temporary, file);
+    return inherited;
   } catch (error) {
     fs.rmSync(temporary, { force: true });
     throw error;

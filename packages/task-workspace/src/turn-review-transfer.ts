@@ -1,0 +1,107 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { checkedFilePath, type SecureStorage } from "@innocenceharness/secure-storage-node";
+import { sha256Bytes } from "./content-store.ts";
+import { LIMITS, requireValid, validHash, validateCheckpoint } from "./turn-review-manifest.ts";
+import { references } from "./turn-review-retention.ts";
+import { sha256Hex } from "./workspace-lock.ts";
+
+async function bytes(root: string, relative: string, limit: number) {
+  const file = await checkedFilePath(root, relative);
+  const info = await fs.lstat(file);
+  requireValid(info.nlink === 1 && info.size <= limit);
+  const data = await fs.readFile(file);
+  requireValid(data.length === info.size);
+  return data;
+}
+
+async function entries(root: string, name: string) {
+  await checkedFilePath(root, name + "/.check");
+  return (await fs.readdir(path.join(root, name))).sort();
+}
+
+/** 先固定完整清单及其所有引用。对象目录中的孤立、临时文件不属于迁移内容。 */
+async function inventory(root: string, key: string) {
+  requireValid((await bytes(root, key + "/owner", 64)).toString() === key);
+  const names = await entries(root, key + "/checkpoints");
+  requireValid(names.length <= LIMITS.maxSnapshots + LIMITS.maxExpired + 1);
+  const snapshots = [];
+  const sequences = new Set<number>();
+  for (const name of names) {
+    requireValid(/^[a-f0-9]{64}\.json$/.test(name));
+    const input = (await bytes(root, key + "/checkpoints/" + name, 1024 * 1024)).toString();
+    const data = JSON.parse(input);
+    requireValid(sha256Hex(data.taskId) === key && JSON.stringify(data, null, 2) === input);
+    const snapshot = validateCheckpoint(data, name.slice(0, -5), data.taskId);
+    requireValid(!sequences.has(snapshot.sequence));
+    sequences.add(snapshot.sequence);
+    snapshots.push(snapshot);
+  }
+  const objects = references(snapshots);
+  requireValid([...objects.values()].reduce((sum, size) => sum + size, 0) <= LIMITS.maxObjectBytes);
+  const version = sha256Hex(JSON.stringify(snapshots.map((s) => [s.checkpointId, s.version])));
+  return { snapshots, version, objects };
+}
+
+/** 已有目标必须是同一归属的静止库。无法确认的内容不能随替换被移除。 */
+async function inspectTarget(root: string, key: string) {
+  let names: string[];
+  try {
+    names = await entries(root, key);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  if (!names.length) return true;
+  requireValid(names.every((n) => ["owner", "temp", "locks", "objects", "checkpoints"].includes(n)));
+  for (const dir of ["temp", "locks"]) {
+    if (names.includes(dir)) requireValid(!(await entries(root, key + "/" + dir)).length);
+  }
+  const { objects } = await inventory(root, key);
+  for (const name of await entries(root, key + "/objects")) {
+    requireValid(validHash(name) && objects.has(name));
+    requireValid(sha256Bytes(await bytes(root, key + "/objects/" + name, objects.get(name)!)) === name);
+  }
+  return true;
+}
+
+/** 按会话替换而不混合新旧序号。安装失败时恢复旧目录，源根始终只读。 */
+export async function copyTurnReviewArchive(source: string, target: SecureStorage, key: string) {
+  requireValid(validHash(key));
+  const snapshot = await inventory(source, key);
+  const recheck = async () => {
+    requireValid((await inventory(source, key)).version === snapshot.version);
+  };
+  const staged = await target.createTempDir("transfer");
+  const relative = path.relative(target.root, staged).split(path.sep).join("/");
+  const current = target.resolve(key);
+  const backup = staged + "-previous";
+  let installed = false;
+  try {
+    await target.ensureDir(relative + "/objects");
+    await target.ensureDir(relative + "/checkpoints");
+    await target.writeFileAtomic(relative + "/owner", key);
+    for (const [hash, size] of snapshot.objects) {
+      const content = await bytes(source, key + "/objects/" + hash, size);
+      requireValid(size === content.length && sha256Bytes(content) === hash);
+      await target.writeFileAtomic(relative + "/objects/" + hash, content);
+    }
+    for (const item of snapshot.snapshots) {
+      await target.writeFileAtomic(relative + "/checkpoints/" + item.checkpointId + ".json", JSON.stringify(item, null, 2));
+    }
+    const existing = await inspectTarget(target.root, key);
+    await recheck();
+    if (existing) await fs.rename(current, backup);
+    try {
+      await fs.rename(staged, current);
+      installed = true;
+    } catch (error) {
+      if (existing) await fs.rename(backup, current);
+      throw error;
+    }
+    if (existing) await fs.rm(backup, { recursive: true, force: true, maxRetries: 3 });
+  } finally {
+    if (!installed) await fs.rm(staged, { recursive: true, force: true, maxRetries: 3 });
+  }
+  return recheck;
+}

@@ -80,6 +80,8 @@ import type { AgentModeInfo, SkillInfo } from "../../shared/ipc";
 export interface SessionCompositionOptions {
   /** 与模型解析器共享的内容存储，供文件工具保存本次读取的预览。 */
   storePreview?: FsPluginConfig["storePreview"];
+  /** 由宿主在工具实际执行时解析所属轮次，避免复用会话时固定到首个请求。 */
+  observeWrite?: FsPluginConfig["observeWrite"];
   getPluginDataRoot?: () => string;
   getMemoryUserRoot?: () => string;
   /** Persistent workspace identity, independent of temporary runtime working directories. */
@@ -941,7 +943,11 @@ export function createSessionComposition(
       // 中途改设置下一会话生效（settingsKey 重建语义）。terminalShell 经
       // terminal-pty 现解析（auto 的 Git Bash 探测随快照现取）。
       const toolFactoryConfigs: BuiltinToolFactoryConfigs = {
-        fs: { ...fsFactoryConfigFor(settings), ...(options.storePreview ? { storePreview: options.storePreview } : {}) },
+        fs: {
+          ...fsFactoryConfigFor(settings),
+          ...(options.storePreview ? { storePreview: options.storePreview } : {}),
+          ...(options.observeWrite ? { observeWrite: options.observeWrite } : {}),
+        },
         shell: shellFactoryConfigFor(settings),
       };
       // reminders 工厂的会话状态 getter（批次 4F）：usage 对任意路由的会话身份

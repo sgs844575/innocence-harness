@@ -9,6 +9,7 @@ import type { Message, MessagePart as CanonicalPart } from "@innocenceharness/ha
 import type { SessionRecord } from "./sessionIndexStore";
 import type { ChatMessage, MessagePart, Session } from "../shared/ipc";
 import { snapshotToolParts } from "../shared/toolPairing";
+import { prefixAtPrompt } from "./sessionTurnIdentity";
 
 export interface SessionForkOptions {
   /** 切口消息 id：必须是用户消息且含切口本身（其后的助手回复被丢弃，
@@ -79,7 +80,7 @@ export function forkMessagePrefix(
   const cut = messages.findIndex((m) => m.id === upToMessageId);
   if (cut < 0) return undefined;
   if (messages[cut]?.role !== "user") return undefined;
-  return messages.slice(0, cut + 1);
+  return prefixAtPrompt(messages, cut, true);
 }
 
 /** 渲染层 part → 转录正典 part（durationMs 不在正典模型中，丢弃）。 */

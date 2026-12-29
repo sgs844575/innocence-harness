@@ -1,4 +1,14 @@
 import type { StorePreview } from "@innocenceharness/attachment-node";
+import type { ExecutionScope } from "@innocenceharness/harness-tools";
+
+export type FileWrite = {
+  target: string;
+  workspaceRoot: string;
+  scope: ExecutionScope;
+  content: string;
+} & ({ source: "write" } | { source: "edit"; previous: string });
+
+export type FinishWrite = (written: boolean) => void | Promise<void>;
 
 /**
  * fs 插件工厂配置：宿主按当次 settings 快照装配（经 PluginFactoryContext
@@ -13,4 +23,6 @@ export interface FsPluginConfig {
   searchEngine?: "auto" | "builtin";
   /** 宿主可将图像或结构化文档预览存入内容库，工具结果只保留引用。 */
   storePreview?: StorePreview;
+  /** 写入前观察本次调用，可返回接收写入结果的回调。观察失败不改变工具行为。 */
+  observeWrite?: (input: FileWrite) => FinishWrite | void | Promise<FinishWrite | void>;
 }

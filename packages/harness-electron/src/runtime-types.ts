@@ -17,7 +17,7 @@ import type { ProjectTraits } from "@innocenceharness/harness-system-prompt";
 import type { ExecutionScope, Tool } from "@innocenceharness/harness-tools";
 import type { SubagentLifecycleEvent } from "@innocenceharness/harness-agent";
 import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
-import type { AgentSession } from "./session";
+import type { AgentSession, RunSummary } from "./session";
 import type { SessionPlugin } from "./registry";
 import type { SessionSpineSuite } from "./session-spine";
 import type { Context } from "@innocenceharness/kernel";
@@ -221,6 +221,11 @@ export interface SessionScope {
 }
 
 export interface RuntimeOptions {
+  /** 普通主路由实际开始执行时建立边界；只提供已获准的副作用调用编号及结果。 */
+  runWithTurn?(
+    scope: { sessionId: string; routeId: string; turnId: string; workspaceRoot: string; signal: AbortSignal },
+    run: (onEffect?: (invocationId: string, succeeded: boolean) => void) => Promise<RunSummary>,
+  ): Promise<RunSummary>;
   /** Host capability configuration revision; applied at the next idle turn. */
   configurationKey?: () => string;
   settings(): HarnessSettings;

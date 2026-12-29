@@ -15,6 +15,7 @@ import { buildToolRows, type ToolRowModel } from "./chat/toolRows";
 import type { StreamDisplayOptions } from "./chat/toolGrouping";
 import { AttachmentStrip } from "./composer/AttachmentChips";
 import type { TaskRowClue } from "../state/subagentRuns";
+import type { OpenTurnReview } from "../state/useTurnReview";
 
 interface Props {
   t: (key: string) => string;
@@ -40,6 +41,8 @@ interface Props {
   onOpenSubagent?: (clue: TaskRowClue) => void;
   /** 文件工具行：文件簇点击在右侧 dock 打开文件标签。 */
   onOpenFile?: (row: ToolRowModel) => void;
+  onReviewTurn?: OpenTurnReview;
+  reviewNumber?: number;
   /** 本轮费用估算；缺省不显示费用，且不由消息内容推断。 */
   cost?: TurnCostEstimate;
   /** 编辑本轮单价；只回传这一轮的原始估算。 */
@@ -48,7 +51,7 @@ interface Props {
   unavailableReason?: "usage" | "config";
 }
 
-export function MessageItem({ t, message, canEdit, onEditSend, onForkMessage, forkPending, forkRunning, continuable, onContinue, code, onOpenSubagent, onOpenFile, stream, cost, onEditCost, unavailableReason }: Props): React.JSX.Element {
+export function MessageItem({ t, message, canEdit, onEditSend, onForkMessage, forkPending, forkRunning, continuable, onContinue, code, onOpenSubagent, onOpenFile, onReviewTurn, reviewNumber, stream, cost, onEditCost, unavailableReason }: Props): React.JSX.Element {
   if (message.role === "user") {
     return (
       <UserBubble
@@ -73,7 +76,8 @@ export function MessageItem({ t, message, canEdit, onEditSend, onForkMessage, fo
   // 段间距 16px（参考行列表 gap-4）：思考行/工具时间线/正文段之间统一节奏。
   return (
     <div className="rise-in group/assistant-row flex flex-col gap-4">
-      <TurnSummary message={message} enabled={stream?.aggregateResponse && !continuable} t={t} code={code} onOpenFile={onOpenFile}>
+      <TurnSummary message={message} enabled={stream?.aggregateResponse && !continuable} t={t} code={code}
+        onOpenFile={onOpenFile} onReviewTurn={onReviewTurn} reviewNumber={reviewNumber}>
       {segments.map((segment, index) => {
         if (segment.kind === "thinking") {
           if (stream !== undefined && !stream.showThinking) {

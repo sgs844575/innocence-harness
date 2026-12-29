@@ -3,6 +3,7 @@
 // patching an existing message in place. Order promotion and index
 // persistence stay in the facade — they belong to the store, not the message.
 import type { SessionRecord } from "./sessionIndexStore";
+import { bindSessionTurn } from "./sessionTurnIdentity";
 import { messageText, type ChatMessage } from "../shared/ipc";
 
 /**
@@ -11,6 +12,7 @@ import { messageText, type ChatMessage } from "../shared/ipc";
  * capped at 24 chars, like most chat clients).
  */
 export function appendSessionMessage(record: SessionRecord, message: ChatMessage): void {
+  if (message.role === "assistant" && message.streaming) bindSessionTurn(message, message.id);
   record.messages.push(message);
   record.messageCount = record.messages.length;
   record.updatedAt = Date.now();

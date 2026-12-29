@@ -19,6 +19,8 @@ import {
 } from "./permissionRequestLifecycle";
 
 export interface ChatStreamController extends ChatStreamState {
+  /** 只有成功重写会话历史才使基于原消息身份的视图失效。 */
+  historyRevision: number;
   historyLoading: boolean;
   historyRecovery?: HistoryRecovery;
   send: (text: string, attachments?: AttachmentPart[]) => Promise<void>;
@@ -58,6 +60,7 @@ export function useChatStream({
   const localLifecycle = usePermissionRequestLifecycle();
   const owner = permissionLifecycle ?? localLifecycle;
   const [stream, dispatch] = useReducer(reduceChatStream, initialChatStreamState);
+  const [historyRevision, markRewritten] = useReducer((revision: number) => revision + 1, 0);
   // 恢复的消息编号可能跨会话重复。目标历史返回前不能用来源消息执行编辑或分叉。
   const { historyLoading, historyRecovery, restoreAfterResend, receiveUsage, receiveReply } = useChatHistory(activeId, dispatch);
   const state = historyLoading ? initialChatStreamState : stream;
@@ -226,6 +229,7 @@ export function useChatStream({
       });
       try {
         await api.resendMessage(sessionId, messageId, content, id);
+        if (activeIdRef.current === sessionId) markRewritten();
       } catch {
         // 截断已被主进程拒绝（运行中/任务绑定/未知消息）：提示并回读存储，
         // 恢复截断前的真态，避免乐观 UI 与存储分叉。
@@ -272,6 +276,7 @@ export function useChatStream({
 
   return {
     ...state,
+    historyRevision,
     historyLoading,
     historyRecovery,
     send,

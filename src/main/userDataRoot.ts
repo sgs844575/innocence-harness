@@ -16,6 +16,7 @@ import path from "node:path";
  *   子代理档案与 <id>_<routeId>.jsonl 路由转写）
  * - logs/：主进程日志（应用菜单「导出日志」的来源）
  * - tasks/：任务运行私有存储（含工作树元数据）
+ * - turn-review/：普通会话文件快照，迁移时按会话核实归属与私有权限
  * - background/：后台作业暂存
  * - automations.json / harness-settings.json：自动化与外观/模型设置
  * - provider-credentials/：供应商凭据
@@ -34,6 +35,7 @@ export const APP_DATA_ENTRIES: readonly string[] = [
   "automations.json",
   "harness-settings.json",
   "provider-credentials",
+  "turn-review",
 ];
 
 /** 统一数据根：<home>/.innocence。 */
@@ -69,6 +71,8 @@ export function migrateAppData(legacyRoot: string, targetRoot: string): string[]
   const outcomes: string[] = [];
   if (legacyRoot === targetRoot) return outcomes;
   for (const entry of APP_DATA_ENTRIES) {
+    // 快照从引入时就只在统一应用数据根内。旧缓存目录不是可信快照来源。
+    if (entry === "turn-review") continue;
     const from = path.join(legacyRoot, entry);
     const to = path.join(targetRoot, entry);
     try {

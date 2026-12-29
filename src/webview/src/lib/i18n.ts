@@ -12,6 +12,7 @@ import { permissionEn, permissionZh } from "./permissionI18n";
 import { modelCostEn, modelCostZh } from "./modelCostI18n";
 import { modelConnectionEn, modelConnectionZh } from "./modelConnectionI18n";
 import { modelEditorEn, modelEditorZh } from "./modelEditorI18n";
+import { turnReviewEnUS, turnReviewZhCN } from "./turnReviewI18n";
 import { forkEn, forkZh } from "./forkI18n";
 import { documentEnUS, documentZhCN } from "./documentI18n";
 
@@ -20,6 +21,7 @@ export const zhCN: Dict = {
   ...permissionZh,
   ...modelConnectionZh,
   ...modelEditorZh,
+  ...turnReviewZhCN,
   ...modelCostZh,
   ...forkZh,
   ...documentZhCN,
@@ -682,6 +684,7 @@ export const enUS: Dict = {
   ...permissionEn,
   ...modelConnectionEn,
   ...modelEditorEn,
+  ...turnReviewEnUS,
   ...modelCostEn,
   ...forkEn,
   ...documentEnUS,

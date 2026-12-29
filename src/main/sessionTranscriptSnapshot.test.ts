@@ -35,6 +35,29 @@ function blockReplacement() {
 }
 
 describe("会话转录替换", () => {
+  it("重发后只保留前缀轮次身份，分叉另存只读身份", async () => {
+    const { id } = createSession();
+    const file = getSessionTranscriptPath(id)!;
+    const row = (turnId: string) => encodeTurnV2(turnId, "t", [
+      { role: "user", parts: [{ type: "text", text: "问" }] },
+      { role: "assistant", parts: [{ type: "text", text: "答" }] },
+    ]);
+    fs.appendFileSync(file, row("persisted-first") + row("discarded"), "utf8");
+    initSessionStore(dir);
+    const fork = (await forkSession(id))!;
+    const ids = (sessionId: string) => decodeTranscript(fs.readFileSync(getSessionTranscriptPath(sessionId)!, "utf8"))
+      .routes.get("main")!.turnIds;
+    const inherited = ids(fork.id);
+    expect(inherited).toHaveLength(2);
+    expect(inherited.every((turnId) => turnId.startsWith("fork_"))).toBe(true);
+    truncateMessagesFrom(fork.id, listMessages(fork.id)[2]!.id);
+    truncateMessagesFrom(id, listMessages(id)[2]!.id);
+    expect(ids(id)).toEqual(["persisted-first"]);
+    expect(ids(fork.id)).toEqual([inherited[0]]);
+    initSessionStore(dir);
+    expect(listMessages(id).map((item) => item.id)).toEqual(["msg_restored_0", "msg_restored_1"]);
+  });
+
   it("侧栏文件无法替换时仍能重发和分叉，显式置顶仍须写入成功", async () => {
     const { id } = createSession();
     appendMessage(id, message("first", "user", "保留"));

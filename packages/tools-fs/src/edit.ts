@@ -8,6 +8,8 @@ import {
   preserveQuoteStyle,
 } from "./edit-matchers";
 import { readContextKey, type ReadFileRegistry } from "./read-state";
+import { writeObserved } from "./observed-write";
+import type { FsPluginConfig } from "./config";
 import type { Tool, ToolContext } from "@innocenceharness/harness-tools";
 
 /** Exact-string replacement with tolerance matching: matching happens on the
@@ -18,7 +20,7 @@ import type { Tool, ToolContext } from "@innocenceharness/harness-tools";
  *  registry (same instance the Read tool records into) lets a not-found
  *  failure say the truth: when the file changed on disk since the model's
  *  last read, the stale read is the diagnosis — not imaginary whitespace. */
-export function createEditTool(registry?: ReadFileRegistry): Tool {
+export function createEditTool(registry?: ReadFileRegistry, config: FsPluginConfig = {}): Tool {
   return {
     name: "Edit",
     description:
@@ -118,7 +120,9 @@ export function createEditTool(registry?: ReadFileRegistry): Tool {
       const normalizedNext = applyEditToContent(content, actualOldString, actualNewString, replaceAll);
       const next = lineEndings === "CRLF" ? normalizedNext.replaceAll("\n", "\r\n") : normalizedNext;
       try {
-        await fs.writeFile(target, next, "utf8");
+        await writeObserved({
+          source: "edit", target, previous: raw, content: next, workspaceRoot: ctx.workspaceRoot, scope: ctx.scope,
+        }, config.observeWrite);
       } catch (err) {
         return failure(`写入文件失败：${errText(err)}`);
       }

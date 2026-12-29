@@ -5,13 +5,13 @@
 // transcript persistence in turn-persistence.ts.
 import { addAbortListener } from "node:events";
 import type { TurnCompletion } from "@innocenceharness/harness-providers";
-import type { ExecutionScopeIdentity } from "@innocenceharness/harness-tools";
 import type { Route } from "@innocenceharness/task-core";
 import type { PermissionOrigin } from "@innocenceharness/harness-permissions";
 import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
 import { RuntimeSendQueue } from "./runtime-send-queue";
 import { AgentSession } from "./session";
 import { createTurnWrites } from "./runtime-turn-writes";
+import { runAtTurnBoundary } from "./runtime-turn-boundary";
 import { forwardHarnessEvent } from "./runtime-events";
 import { RouteSessionCache, routeCacheKey, routeKeyPrefix, sessionDisposedError } from "./route-cache";
 import { buildSession, type RouteBuildContext } from "./runtime-session";
@@ -187,12 +187,9 @@ export class HarnessRuntime {
           current.messageId = request.messageId;
           current.origin = origin;
         }
-        const identity: ExecutionScopeIdentity = request.taskId
-          ? { sessionId: request.sessionId, taskId: request.taskId, routeId }
-          : { sessionId: request.sessionId, routeId };
         request.onTurnStart?.();
         try {
-          summary = await agent.run(request.text, controller.signal, identity, origin);
+          summary = await runAtTurnBoundary(this.options.runWithTurn, agent, request, routeId, controller.signal, origin);
         } catch (error) {
           // 消息处理器可能在模型循环开始前响应取消。已发布的占位也须收到唯一的终态。
           if (!request.onTurnStart || !controller.signal.aborted) throw error;

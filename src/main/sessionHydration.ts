@@ -9,6 +9,7 @@ import fs from "node:fs";
 import { decodeTranscript } from "@innocenceharness/harness-electron";
 import { isContentRef } from "@innocenceharness/harness-session";
 import type { SessionRecord } from "./sessionIndexStore";
+import { bindPromptTurn, bindSessionTurn } from "./sessionTurnIdentity";
 import { validToolId } from "../shared/toolIdentity";
 import { hasLiveToolFields, snapshotToolParts } from "../shared/toolPairing";
 import {
@@ -180,6 +181,7 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
   }
   const messages: ChatMessage[] = [];
   const liveSnapshots = new Set<ChatMessage>();
+  const lastAssistant = new Map<string, ChatMessage>();
   let turnStart = 0;
   let nextId = 0;
   for (const [index, m] of history.entries()) {
@@ -219,14 +221,20 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
       if (m.completion) prev.completion = m.completion;
       continue;
     }
-    messages.push({
+    const message: ChatMessage = {
       id,
       role,
       parts: mapped,
       createdAt: at,
       ...(role === "assistant" && m.completion ? { completion: m.completion } : {}),
-    });
+    };
+    messages.push(message);
+    const turnId = decoded.mainMessageTurns.get(index);
+    if (role === "user") bindPromptTurn(message, turnId);
+    else if (turnId) lastAssistant.set(turnId, message);
   }
+  // 插话可能将一次请求拆成多条回复，只在末条保留本轮审查身份。
+  for (const [turnId, message] of lastAssistant) bindSessionTurn(message, turnId);
   // 旧快照中任意一段结果带有实况字段，整条回复都可能按完成顺序写入。
   for (const message of liveSnapshots) message.parts = snapshotToolParts(message.parts, true);
   let retitled = false;

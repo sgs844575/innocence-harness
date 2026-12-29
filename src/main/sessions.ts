@@ -25,6 +25,8 @@ import { readTranscriptSummary } from "./sessionMetaRecovery";
 import { reconcileTranscript, restoreSessionRecords } from "./sessionStartup";
 import { deleteSessionFiles, recoverSessionDeletions } from "./sessionDeletion";
 import { removeSessionScratchDir } from "./sessionScratch";
+import { TurnReviewArchive } from "./turnReviewArchive";
+import { bindPromptTurn, sessionTurnId } from "./sessionTurnIdentity";
 import { appendSessionMessage, updateSessionMessage } from "./sessionMessages";
 import { planSessionRewind, type SessionRewind } from "./sessionRewind";
 import { appendSessionHeader, metaOf, replaceSessionTranscript, type SessionHeader } from "./sessionTranscriptSnapshot";
@@ -130,13 +132,14 @@ function hydrate(record: SessionRecord): void {
  */
 export function initSessionStore(userDataDir: string, onRepair?: () => void): void {
   storeDir = userDataDir;
+  reviews = new TurnReviewArchive(userDataDir);
   notifyRepair = onRepair;
   sessions.clear();
   order.length = 0;
   fileMap.clear();
   metaOnDisk.clear();
   pendingScan.clear();
-  recoverSessionDeletions(storeDir);
+  recoverSessionDeletions(storeDir, undefined, (id) => reviews?.drop(id));
   const { restored, dirty } = restoreSessionRecords(storeDir);
   for (const [id, { record, file, meta, retry }] of restored) {
     sessions.set(id, record);
@@ -148,6 +151,12 @@ export function initSessionStore(userDataDir: string, onRepair?: () => void): vo
   if (dirty) persistIndex();
   sidebarStore = createSidebarIndexStore(storeDir, currentSidebarSessions());
   syncSidebar();
+}
+
+let reviews: TurnReviewArchive | undefined;
+
+export function turnReviews(): TurnReviewArchive | undefined {
+  return reviews;
 }
 
 export function listSessions(): Session[] {
@@ -193,6 +202,7 @@ export async function deleteAfterDispose(id: string, release: () => Promise<void
   try {
     await release();
     deleteSession(id);
+    await reviews?.settled(id);
   } finally {
     deleting.delete(id);
   }
@@ -204,7 +214,7 @@ export function deleteSession(id: string): void {
     deleteSessionFiles(storeDir, id, fileMap.get(id), () => {
       const entries = order.filter((key) => key !== id).map((key) => sessionIndexEntryOf(sessions.get(key)!));
       persistSessionIndex(sessionIndexFile(storeDir), entries, true);
-    });
+    }, (sessionId) => reviews?.drop(sessionId));
   }
   sessions.delete(id);
   fileMap.delete(id);
@@ -272,7 +282,8 @@ export async function forkSession(
     const file = sessionFileInTree(sessionsRoot(storeDir), id, record.createdAt);
     const meta = metaOf(record);
     try {
-      replaceSessionTranscript(file, meta, prefix, "fork");
+      const inherited = replaceSessionTranscript(file, meta, prefix, "fork");
+      void reviews?.fork(parentId, id, inherited, parent.workspaceRoot).catch(() => {});
     } catch (error) {
       if (worktreeRoot) await discardForkWorktree(parent.workspaceRoot!, worktreeRoot);
       throw error;
@@ -345,6 +356,7 @@ export function placeSteeredInput(id: string): string | undefined {
   if (input?.role !== "user") return;
   const active = messages.findIndex((message) => message.role === "assistant" && message.streaming);
   if (active >= 0) {
+    bindPromptTurn(input, sessionTurnId(messages[active]!));
     const queued = messages.findIndex((message, i) => i > active && message.role === "user" &&
       messages[i + 1]?.role === "assistant" && messages[i + 1]?.streaming);
     if (queued >= 0) {
@@ -359,7 +371,10 @@ export function appendMessage(id: string, message: ChatMessage, promotedInputId?
   const record = requireSessionHistory(id);
   if (promotedInputId && message.role === "assistant") {
     const index = record.messages.findIndex((m) => m.role === "user" && m.id === promotedInputId);
-    if (index >= 0) record.messages.push(...record.messages.splice(index, 1));
+    if (index >= 0) {
+      bindPromptTurn(record.messages[index]!);
+      record.messages.push(...record.messages.splice(index, 1));
+    }
   }
   appendSessionMessage(record, message);
   commitMessageList(record);
@@ -425,7 +440,9 @@ export function truncateMessagesFrom(id: string, fromMessageId: string): Session
     delete record.verified;
     metaOnDisk.set(id, meta);
   }
-  record.messages.length = rewind.keptMessages.length;
+  const retired = record.messages.filter((message, i) => rewind.keptMessages[i] !== message);
+  void reviews?.forget(id, retired).catch(() => {});
+  record.messages = rewind.keptMessages.slice();
   record.messageCount = record.messages.length;
   record.updatedAt = Date.now();
   persistIndex();

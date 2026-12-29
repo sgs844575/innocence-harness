@@ -130,6 +130,23 @@ describe("CapsuleRow", () => {
     expect(screen.getByTestId("capsule-pop-activity").hidden).toBe(true);
   });
 
+  it.each(["file", "all"])("打开审查前收起文件浮层并保留可返回的胶囊按钮（%s）", (entry) => {
+    const onOpenDockTab = vi.fn();
+    renderRow({
+      input: { ...emptyInput, changes: { changedFiles: 1, additions: 1, deletions: 0 } },
+      filesDetail: [{ path: "src/a.ts", additions: 1, deletions: 0 }], onOpenDockTab,
+    });
+    const trigger = screen.getByRole("button", { name: /1 个文件变更/ });
+    fireEvent.click(trigger);
+    const action = entry === "file" ? screen.getByTitle("src/a.ts") : screen.getByText(zhCN["capsule.git.viewAll"]);
+    action.focus();
+    fireEvent.click(action);
+    expect(onOpenDockTab).toHaveBeenCalledExactlyOnceWith("review");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("capsule-pop-git").hidden).toBe(true);
+    expect(trigger).toHaveFocus();
+  });
+
   it("uses an overlay fade instead of masking capsule text", () => {
     renderRow({
       input: {

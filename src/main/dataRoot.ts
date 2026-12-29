@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { appDataRoot } from "./appDataRoot";
 import { APP_DATA_ENTRIES, defaultDataRoot } from "./userDataRoot";
+import { copyTurnReviews } from "./turnReviewMigration";
 
 export interface DataRootInfo {
   path: string;
@@ -71,6 +72,10 @@ export async function copyAppDataEntries(sourceRoot: string, targetRoot: string)
     if (!fs.existsSync(source)) continue;
     const target = path.join(targetRoot, entry);
     await fs.promises.mkdir(path.dirname(target), { recursive: true });
+    if (entry === "turn-review") {
+      await copyTurnReviews(sourceRoot, targetRoot);
+      continue;
+    }
     await fs.promises.cp(source, target, { recursive: true, force: true });
   }
 }

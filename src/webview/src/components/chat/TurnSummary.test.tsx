@@ -6,6 +6,7 @@ import { MessageItem } from "../MessageItem";
 import { GeneralPanel } from "../settings/GeneralPanel";
 import { DEFAULT_SETTINGS, mergeSettings } from "@innocenceharness/harness-electron";
 import { streamDisplayFromSettings } from "./toolGrouping";
+import { createT } from "../../lib/i18n";
 
 afterEach(cleanup);
 const t = (key: string) => key;
@@ -54,6 +55,25 @@ it("开启后显示一行摘要，展开工具行与文件差异，并保留文�
   expect(screen.queryByRole("button", { name: /已编辑 1 个文件/ })).toBeNull();
   expect(screen.queryByRole("region", { name: "chat.summary.changes" })).toBeNull();
   expect(screen.getByText("Progress").closest(".acc-panel")).toBeNull();
+});
+
+it("整轮和单文件定位不改变原摘要的展开行为，关闭摘要和中断时仍可查看", () => {
+  const onReviewTurn = vi.fn();
+  const props = { t: createT("zh-CN"), reviewNumber: 3, onReviewTurn, message };
+  const stream = streamDisplayFromSettings({ ...DEFAULT_SETTINGS, aggregateResponse: true });
+  const { rerender } = render(<MessageItem {...props} stream={stream} />);
+  const open = screen.getByRole("button", { name: "第 3 轮 · 审查本轮" });
+  const file = screen.getByRole("button", { name: "审查本轮 · src/a.ts" });
+  fireEvent.click(open);
+  fireEvent.click(file);
+  expect(onReviewTurn.mock.calls).toEqual([[message.id, open], [message.id, file, "src/a.ts"]]);
+  expect(document.querySelector("details")).not.toHaveAttribute("open");
+  rerender(<MessageItem {...props} />);
+  expect(screen.getAllByText("审查本轮")).toHaveLength(1);
+  rerender(<MessageItem {...props} stream={stream} continuable />);
+  expect(screen.getAllByText("审查本轮")).toHaveLength(1);
+  rerender(<MessageItem {...props} message={{ ...message, streaming: true }} />);
+  expect(screen.queryByText("审查本轮")).toBeNull();
 });
 
 it("工具失败时摘要默认展开，错误过程不会被收起", () => {

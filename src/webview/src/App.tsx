@@ -41,6 +41,8 @@ import { RightDock } from "./components/RightDock";
 import { clampDockWidth, DEFAULT_DOCK_WIDTH, type DockTabInstance, type DockTabKind } from "./state/dockTabs";
 import { AuxChatView } from "./components/AuxChatView";
 import { ReviewView } from "./components/ReviewView";
+import { TurnReviewPanel } from "./components/turnReview/TurnReviewPanel";
+import { loadTurnReview, useTurnReview } from "./state/useTurnReview";
 import { DockTerminalView } from "./components/DockTerminalView";
 import { TerminalPanel } from "./components/TerminalPanel";
 import { BrowserView } from "./components/BrowserView";
@@ -371,9 +373,14 @@ export function App(): React.JSX.Element {
     setSubagentsArchive(true);
   }, [newDockTab]);
 
+  const { openTurn, openWorkspace: openWorkspaceReview, target: reviewTarget } = useTurnReview(
+    sessions.activeId, dockOpen, newDockTab, activeDockTabId === "review",
+  );
+
   /** 胶囊与固定页签共用的命令出口：打开对应停靠页，子代理可带定位选项。 */
   const openPrimaryDockTab = useCallback(
     (tab: PrimaryDockTab, opts?: { archive?: boolean; runId?: string }) => {
+      if (tab === "review") return openWorkspaceReview();
       if (tab === "subagents") {
         if (opts?.runId) openSubagentChild(opts.runId);
         else if (opts?.archive) openCapsuleSubagents();
@@ -391,7 +398,7 @@ export function App(): React.JSX.Element {
       }
       newDockTab(tab);
     },
-    [activateDockTab, lastTerminalTabId, newDockTab, openCapsuleSubagents, openSubagentChild],
+    [activateDockTab, lastTerminalTabId, newDockTab, openCapsuleSubagents, openSubagentChild, openWorkspaceReview],
   );
 
   /** 胶囊存活行「停止」钮：取消该子代理运行（终态经 lifecycle 事件回流面板）。 */
@@ -867,17 +874,21 @@ export function App(): React.JSX.Element {
               onError={showError}
             />
           )}
-          renderReviewTab={() => (
-            <ReviewView
-              t={t}
+          renderReviewTab={() => !dockOpen ? null : (
+            <TurnReviewPanel t={t} sessionId={sessions.activeId ?? ""} historyRevision={chat.historyRevision}
               workspaceRoot={sessionRoot}
-              reloadSignal={`${gitTick}:${streamEndTick}`}
-              loadFiles={(root, scope) => hasBridge() ? api.workspaceGitReviewFiles(root, scope) : Promise.resolve(null)}
-              loadDiff={(root, scope, relPath) => hasBridge() ? api.workspaceGitReviewDiff(root, scope, relPath) : Promise.resolve(null)}
-              branch={branch}
-              onStageAll={hasBridge() && sessionRoot !== "" ? stageAll : undefined}
-              onOpenCommit={openCommit}
-            />
+              messages={chat.messages} target={reviewTarget} load={loadTurnReview}>
+              <ReviewView
+                t={t}
+                workspaceRoot={sessionRoot}
+                reloadSignal={`${gitTick}:${streamEndTick}`}
+                loadFiles={(root, scope) => hasBridge() ? api.workspaceGitReviewFiles(root, scope) : Promise.resolve(null)}
+                loadDiff={(root, scope, relPath) => hasBridge() ? api.workspaceGitReviewDiff(root, scope, relPath) : Promise.resolve(null)}
+                branch={branch}
+                onStageAll={hasBridge() && sessionRoot !== "" ? stageAll : undefined}
+                onOpenCommit={openCommit}
+              />
+            </TurnReviewPanel>
           )}
           renderTerminalTab={(tab) => (
             <DockTerminalView
@@ -913,6 +924,7 @@ export function App(): React.JSX.Element {
         />
       }
       dockOpen={dockOpen}
+      onCloseReviewDrawer={activeDockTabId === "review" ? () => setDockOpen(false) : undefined}
       dockWidth={dockWidth}
       dockResizing={dockResizing}
       titleBar={(nav) => (
@@ -1194,6 +1206,7 @@ export function App(): React.JSX.Element {
             todosDetail={todos}
             turnStartedAt={turnStartedAt}
             onOpenDockTab={openPrimaryDockTab}
+            onReviewTurn={openTurn}
             onCancelRun={cancelSubagent}
             onManageModels={openModelSettings}
             onOpenSubagent={openSubagentRun}

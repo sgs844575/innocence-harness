@@ -1,10 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveWithin, requireString, workspaceScope } from "./paths";
+import { writeObserved } from "./observed-write";
+import type { FsPluginConfig } from "./config";
 import type { Tool, ToolContext } from "@innocenceharness/harness-tools";
 
 /** Create or overwrite a file (mkdir -p for parent directories). */
-export function createWriteTool(): Tool {
+export function createWriteTool(config: FsPluginConfig = {}): Tool {
   return {
     name: "Write",
     description:
@@ -35,7 +37,9 @@ export function createWriteTool(): Tool {
       const content = requireString(args, "content");
       try {
         await fs.mkdir(path.dirname(target), { recursive: true });
-        await fs.writeFile(target, content, "utf8");
+        await writeObserved({
+          source: "write", target, content, workspaceRoot: ctx.workspaceRoot, scope: ctx.scope,
+        }, config.observeWrite);
       } catch (err) {
         // 同 Edit：失败原因走 isError 结果返回，避免被 loop 兜底成通用文案。
         return {
