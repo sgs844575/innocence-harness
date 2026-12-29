@@ -14,6 +14,7 @@ interface Props {
   settings: HarnessSettings | null;
   input: RefObject<HTMLTextAreaElement | null>;
   historyBlocked?: string;
+  onRecoveryApplied?: () => void;
 }
 
 /** 打开、重试或处理末项都可能清空列表。仅拦截从恢复控件延续到原输入框的同键重复事件。 */
@@ -52,7 +53,7 @@ function useHeldActivation(input: Props["input"]) {
 }
 
 /** 入口和弹窗按原会话挂载，普通输入、继续和实时审批仍由各自的控件处理。 */
-export function PendingRecovery({ sessionId, streaming, settings, t, input, historyBlocked }: Props) {
+export function PendingRecovery({ sessionId, streaming, settings, t, input, historyBlocked, onRecoveryApplied }: Props) {
   const recovery = usePendingRecovery(sessionId, streaming, attachmentModelKey(settings));
   const holdActivation = useHeldActivation(input);
   const guardClick = useRecoveryPointer();
@@ -70,7 +71,7 @@ export function PendingRecovery({ sessionId, streaming, settings, t, input, hist
   const retrying = useRef(false);
   const failed = recovery.unavailable && !open;
   const Icon = failed ? TriangleAlert : History;
-  const FeedbackIcon = notice === "changed" || notice === "updated" ? Info : CircleCheck;
+  const FeedbackIcon = notice === "changed" || notice === "updated" || notice?.startsWith("approvalIssue.") ? Info : CircleCheck;
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -132,6 +133,7 @@ export function PendingRecovery({ sessionId, streaming, settings, t, input, hist
       t={t} recovery={{ ...recovery, items }} historyBlocked={historyBlocked} returnFocus={restoreFocus}
       onActivation={holdActivation}
       onSurfaceClick={guardClick}
+      onRecoveryApplied={onRecoveryApplied}
       onClose={(outcome) => { setOpen(false); setNotice(outcome); }}
     />}
     {notice && !items.length && !failed && <div role="status" data-testid="pending-recovery-feedback"

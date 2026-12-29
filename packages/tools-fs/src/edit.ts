@@ -1,12 +1,6 @@
 import fs from "node:fs/promises";
 import { resolveWithin, requireString, workspaceScope } from "./paths";
-import {
-  detectLineEndings,
-  findEditMatch,
-  normalizeLineEndings,
-  normalizeReplacementForMatch,
-  preserveQuoteStyle,
-} from "./edit-matchers";
+import { editInput, planEdit } from "./edit-plan";
 import { readContextKey, type ReadFileRegistry } from "./read-state";
 import { writeObserved } from "./observed-write";
 import type { FsPluginConfig } from "./config";
@@ -53,9 +47,7 @@ export function createEditTool(registry?: ReadFileRegistry, config: FsPluginConf
     },
     async execute(args, ctx: ToolContext) {
       const target = resolveWithin(ctx.workspaceRoot, requireString(args, "path"));
-      const oldString = normalizeLineEndings(requireString(args, "old_string"));
-      const requestedNewString = normalizeLineEndings(requireString(args, "new_string"));
-      const replaceAll = args.replace_all === true;
+      const input = editInput(args);
       // 失败走 isError 结果而非抛出：loop 的 catch 兜底只保留通用文案，
       // 具体原因必须随结果文本进历史与聊天工具行。内容失配类失败必须
       // 引导模型先读原文再重试（带定位），而不是凭记忆盲改。
@@ -69,11 +61,7 @@ export function createEditTool(registry?: ReadFileRegistry, config: FsPluginConf
       } catch (err) {
         return failure(`读取文件失败：${errText(err)}；请先 Read 确认路径与文件状态`);
       }
-      // 匹配域：LF 归一（行数不变，行号与原文件一致）；写回按原文行尾风格还原。
-      const lineEndings = detectLineEndings(raw);
-      const content = normalizeLineEndings(raw);
-
-      const match = findEditMatch({ content, search: oldString, replaceAll });
+      const match = planEdit(raw, input);
       if (match.status === "not_found") {
         // 过期读取优先诊断：文件在本会话上次读取后已被外部改动（并行会话/
         // 外部编辑器）时，模型手里的原文大概率整体过期——先告知重读基于
@@ -85,7 +73,7 @@ export function createEditTool(registry?: ReadFileRegistry, config: FsPluginConf
               `请重新 Read ${displayPath} 定位目标区段，基于当前内容重新给出 old_string 与 new_string。`,
           );
         }
-        const near = nearestOccurrenceLine(content, oldString);
+        const near = nearestOccurrenceLine(match.content, input.oldString);
         if (near !== null) {
           const offset = Math.max(1, near - 5);
           return failure(
@@ -104,21 +92,15 @@ export function createEditTool(registry?: ReadFileRegistry, config: FsPluginConf
             `请先 Read ${displayPath} 核对原文，补充更多上下文使其唯一后重试。`,
         );
       }
-      const actualOldString = match.actualString;
-
-      const count = content.split(actualOldString).length - 1;
-      if (count > 1 && !replaceAll) {
-        const lines = occurrenceLines(content, actualOldString).join(", ");
+      if (match.status === "multiple") {
+        const lines = occurrenceLines(match.content, match.actualOldString).join(", ");
         return failure(
-          `old_string 出现 ${count} 次（第 ${lines} 行）。请先 Read 对应区段，补充上下文使其唯一后重试；` +
+          `old_string 出现 ${match.count} 次（第 ${lines} 行）。请先 Read 对应区段，补充上下文使其唯一后重试；` +
             `确认要整体替换时才传 replace_all: true。`,
         );
       }
 
-      const normalizedNewString = normalizeReplacementForMatch(match.strategy, requestedNewString);
-      const actualNewString = preserveQuoteStyle(oldString, actualOldString, normalizedNewString);
-      const normalizedNext = applyEditToContent(content, actualOldString, actualNewString, replaceAll);
-      const next = lineEndings === "CRLF" ? normalizedNext.replaceAll("\n", "\r\n") : normalizedNext;
+      const { next, count, lineEndings } = match;
       try {
         await writeObserved({
           source: "edit", target, previous: raw, content: next, workspaceRoot: ctx.workspaceRoot, scope: ctx.scope,
@@ -127,39 +109,10 @@ export function createEditTool(registry?: ReadFileRegistry, config: FsPluginConf
         return failure(`写入文件失败：${errText(err)}`);
       }
       return {
-        content: `已替换 ${replaceAll ? count : 1} 处：${displayPath}${lineEndings === "CRLF" ? "（保持 CRLF 行尾）" : ""}`,
+        content: `已替换 ${input.replaceAll ? count : 1} 处：${displayPath}${lineEndings === "CRLF" ? "（保持 CRLF 行尾）" : ""}`,
       };
     },
   };
-}
-
-/** 归一域替换：空 new_string 删除时对结尾换行宽容；字面替换防 $ 特殊 token。 */
-function applyEditToContent(
-  content: string,
-  oldString: string,
-  newString: string,
-  replaceAll: boolean,
-): string {
-  if (newString !== "") {
-    return replaceLiteral(content, oldString, newString, replaceAll);
-  }
-
-  const search =
-    !oldString.endsWith("\n") && content.includes(`${oldString}\n`) ? `${oldString}\n` : oldString;
-
-  return replaceLiteral(content, search, newString, replaceAll);
-}
-
-/** 字符串 replacement 会把 $$/$& 当特殊 token，用函数形式绕开。 */
-function replaceLiteral(
-  content: string,
-  search: string,
-  replacement: string,
-  replaceAll: boolean,
-): string {
-  return replaceAll
-    ? content.replaceAll(search, () => replacement)
-    : content.replace(search, () => replacement);
 }
 
 /** 1-based 行号数组：needle 在 haystack 中的每次出现所在行。 */

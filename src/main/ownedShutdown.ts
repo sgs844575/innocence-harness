@@ -1,7 +1,7 @@
 export interface OwnedShutdownOptions {
   blockStartup(): void;
   waitForStartup(): Promise<void>;
-  rejectPendingPermissionAsks(): void;
+  rejectPendingPermissionAsks(): void | Promise<void>;
   /** Skips every unanswered question card (ask_user) at shutdown. */
   rejectAllPendingQuestions(): void;
   disposeAutomationLifecycle(): Promise<void>;
@@ -18,9 +18,9 @@ export interface OwnedShutdownOptions {
 export function createOwnedShutdown(options: OwnedShutdownOptions): () => Promise<void> {
   return async () => {
     options.blockStartup();
-    options.rejectPendingPermissionAsks();
+    const approvals = options.rejectPendingPermissionAsks();
     options.rejectAllPendingQuestions();
-    await options.waitForStartup();
+    await Promise.all([approvals, options.waitForStartup()]);
     await options.disposeAutomationLifecycle();
     await options.disposeAllRuntime();
     await options.disposeLspRuntime?.();

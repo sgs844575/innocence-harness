@@ -51,6 +51,7 @@ import {
   respondQuestion,
   acceptResend,
   pendingInputHost,
+  pendingApprovalHost,
   setHarnessSettings,
   getSkillCatalog,
   hasRunningAgentTasks,
@@ -208,6 +209,7 @@ export function registerIpcHandlers(): void {
     const review = getTurnRestoreHost();
     if (hasRunningAgentTasks()) return { ok: false, error: "Session busy" };
     return pendingInputHost.migrate(() => review.transition(undefined, async () => {
+      pendingApprovalHost.invalidate();
       const result = await setDataRoot(parentDir);
       if (result.ok) await review.dispose();
       return result;
@@ -227,6 +229,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.sidebarGet, () => sessions.getSidebarState());
   ipcMain.handle(IPC.sidebarArchive, (_e, id: string, archived: boolean) => {
     sessions.archiveSession(id, archived);
+    pendingApprovalHost.invalidate(id);
     broadcastSidebar();
   });
   ipcMain.handle(IPC.sidebarPin, (_e, id: string, pinned: boolean) => {
@@ -292,7 +295,7 @@ export function registerIpcHandlers(): void {
     broadcastSidebar();
   });
   ipcMain.handle(IPC.messagesList, (_e, sessionId: string) => sessions.listMessages(sessionId));
-  registerPendingRecoveryIpc(() => getMainWindow()?.webContents, () => pendingInputHost);
+  registerPendingRecoveryIpc(() => getMainWindow()?.webContents, () => pendingInputHost, () => pendingApprovalHost);
   registerTurnReviewIpc(() => getMainWindow()?.webContents, () => getTurnRestoreHost());
   // 上下文容量指示器：按会话查当前计量快照（未水合先惰性水合；无 → null）。
   ipcMain.handle(IPC.contextUsageQuery, (_e, sessionId: string) => sessions.getContextUsage(sessionId));

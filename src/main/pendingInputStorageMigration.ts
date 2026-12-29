@@ -1,5 +1,7 @@
 import path from "node:path";
 import { deletedSessionIds } from "./sessionDeletion";
+import { makeApproval } from "./pendingApprovalFormat";
+import { LiveApprovals } from "./pendingApprovalStorage";
 import { dataDirectory, enqueue, withStorage, type PrivateStore, type Snapshot } from "./pendingInputStorage";
 import { check, deliverable, digest, encode, makeRecord, manifestName, type Manifest } from "./pendingInputStorageFormat";
 
@@ -22,10 +24,18 @@ function checkAdvance(previous: Manifest, next: Manifest) {
   for (const item of next.records) {
     if (item.order > previous.lastOrder) continue;
     const old = previous.records.find((entry) => entry.order === item.order);
-    check(old && old.id === item.id);
+    check(old && old.id === item.id && old.kind === item.kind);
     if (old.version === item.version) continue;
-    check(old.state === "waiting" && item.state !== "waiting");
-    check(makeRecord({ ...old, state: item.state, targetTurnId: item.targetTurnId }).version === item.version);
+    check(old.state === "waiting");
+    if (old.kind === "approval") {
+      check(item.kind === "approval");
+      check(item.state !== "waiting" || (!old.suspended && item.suspended));
+      check(item.state !== "claimed" || !old.suspended || old.proof);
+      check(makeApproval({ ...old, state: item.state, suspended: item.suspended }).version === item.version);
+    } else {
+      check(item.kind !== "approval" && item.state !== "waiting");
+      check(makeRecord({ ...old, state: item.state, targetTurnId: item.targetTurnId }).version === item.version);
+    }
   }
 }
 
@@ -49,6 +59,7 @@ function destination(previous: Manifest | null, next: Manifest): Manifest {
 
 interface Plan {
   name: string;
+  sessionId: string;
   original: string | null;
   sealed: string | null;
   before?: number;
@@ -63,13 +74,17 @@ async function plan(source: PrivateStore, target: PrivateStore, name: string, re
   const previous = await target.load(name);
   if (removed) {
     if (!previous.value?.records.length) return null;
-    return { name, original: null, sealed: null, previous: signature(previous), expected: hash(clear(previous.value)) };
+    return {
+      name, sessionId: previous.value.sessionId, original: null, sealed: null,
+      previous: signature(previous), expected: hash(clear(previous.value)),
+    };
   }
   const current = await source.load(name);
   check(current.value);
   const next = destination(previous.value, current.value);
   return {
-    name, original: signature(current), sealed: hash(retire(current.value)), before: current.value.retiredThrough,
+    name, sessionId: current.value.sessionId, original: signature(current),
+    sealed: hash(retire(current.value)), before: current.value.retiredThrough,
     previous: signature(previous), expected: hash(next), after: next.retiredThrough,
   };
 }
@@ -149,6 +164,9 @@ async function transfer(
     for (const item of started.reverse()) await restore(source, target, item).catch(() => {});
     throw error;
   }
+  LiveApprovals.revoke(from);
+  // 迁回旧根也不能重新使用该根上次运行时留下的实时审批。独有会话保持原样。
+  for (const item of plans) if (item.previous !== item.expected) LiveApprovals.revoke(to, item.sessionId);
 }
 
 /** 持有两边租约直到同步提交指针。回调只在确定未切换时抛错；省略时直接移交。 */

@@ -51,3 +51,30 @@ it.each(["did-start-navigation", "render-process-gone"])("投递检查期间 %s 
   expect(sender.listenerCount("did-start-navigation")).toBe(0);
   expect(sender.listenerCount("render-process-gone")).toBe(0);
 });
+
+
+it("不能从附属窗口请求文件核对，原文档导航会撤销票据和在途操作", async () => {
+  const sender = source();
+  const host = { list: vi.fn(), command: vi.fn() };
+  const approval = { list: vi.fn(), command: vi.fn(), discard: vi.fn() };
+  registerPendingRecoveryIpc(() => sender, () => host, () => approval);
+  const invoke = channels.get(IPC.pendingApprovalCommand)!;
+  const other = source();
+  expect(() => invoke({ sender: other, senderFrame: other.mainFrame }, {})).toThrow();
+  expect(() => invoke({ sender, senderFrame: {} }, {})).toThrow();
+  expect(approval.command).not.toHaveBeenCalled();
+  const event = { sender, senderFrame: sender.mainFrame };
+  invoke(event, { action: "review" });
+  const stillOpen = approval.command.mock.calls[0]![2];
+  expect(stillOpen()).toBe(true);
+  (sender as EventEmitter).emit("did-start-navigation");
+  expect(approval.discard).toHaveBeenCalledOnce();
+  expect(stillOpen()).toBe(false);
+  invoke(event, { action: "remove" });
+  expect(approval.command.mock.calls[1]![2]()).toBe(true);
+  (sender as EventEmitter).emit("render-process-gone");
+  expect(approval.command.mock.calls[1]![2]()).toBe(false);
+  (sender as EventEmitter).emit("destroyed");
+  expect(sender.listenerCount("render-process-gone")).toBe(0);
+  expect(sender.listenerCount("did-start-navigation")).toBe(0);
+});

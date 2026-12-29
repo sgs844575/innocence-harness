@@ -66,6 +66,7 @@ import {
   type PluginBoot,
 } from "./compose";
 import { scanUserPlugins, nativeProbe, bundleProbe, type UserPluginScanResult } from "./userPluginScan";
+import { canRecoverFileChanges } from "./approvalPlanner";
 import { createEcosystemAdapterPlugin } from "./ecosystemAdapter";
 import { parseHookDefinitions } from "@innocenceharness/plugin-hooks";
 import type { HostHmrWatcher } from "./hmrWatcher";
@@ -981,15 +982,20 @@ export function createSessionComposition(
       // 依赖闭包——可经 settings 开关或 ~/.innocence/cordis.yml 关闭，关闭即
       // 产出 disabled 条目、不装载；同 id 时清单描述符胜出（用户目录对模块
       // 本体的影子覆盖由 resolver 根序保证）。
+      let invalidConfiguration = false;
       const resolved = await boot.resolveBuiltinSet({
         workspaceRoot,
         userToggles,
         knownGroupNames: options.getAllowedGroupNames?.(),
         extraDescriptors: scanned.descriptors,
         // yml 损坏/未知键告警必须进 userData/logs，而非 console 兜底。
-        logger: (level, msg, data) =>
-          options.log(level === "error" ? "error" : "warn", msg, data),
+        logger: (level, msg, data) => {
+          if (level !== "info") invalidConfiguration = true;
+          options.log(level === "error" ? "error" : "warn", msg, data);
+        },
       });
+      toolFactoryConfigs.fs.allowFileChangeRecovery = !invalidConfiguration &&
+        await canRecoverFileChanges(boot.userRoot, scanned, resolved);
       for (const { id, reason, via } of resolved.skipped) {
         options.log("info", "plugin skipped", { id, reason, via });
       }

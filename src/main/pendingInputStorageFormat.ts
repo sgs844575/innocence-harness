@@ -1,18 +1,16 @@
-import { createHash } from "node:crypto";
-import path from "node:path";
 import { MAX_ATTACHMENTS_PER_MESSAGE, MAX_PDF_PAGES } from "@innocenceharness/attachment-runtime";
 import { attachmentValidationError } from "@innocenceharness/plugin-attachments";
 import type { AttachmentPart, ContentRef } from "../shared/ipc";
+import { makeApproval, suspensionReserve, type ApprovalRecord } from "./pendingApprovalFormat";
+import {
+  check, count, digest, field, fields, HASH, ID, MAX_RECORD_BYTES, ownerFields, UUID,
+  type PendingInputRef, type PendingOwner,
+} from "./pendingInputStorageFields";
 
-export interface PendingInputDraft {
-  sessionId: string;
-  sessionCreatedAt: number;
-  workspaceRoot: string;
-  workspaceId: string;
-  routeId: string;
-  taskId: string;
+export { check, digest, unavailable, UUID, type PendingInputRef } from "./pendingInputStorageFields";
+
+export interface PendingInputDraft extends PendingOwner {
   background?: true;
-  turnId: string;
   kind: "queue" | "steer";
   text: string;
   attachments: AttachmentPart[];
@@ -27,7 +25,7 @@ export interface PendingInputRecord extends PendingInputDraft {
   targetTurnId?: string;
 }
 
-export interface PendingInputRef { sessionId: string; id: string; version: string }
+export type PendingEntry = PendingInputRecord | ApprovalRecord;
 
 export interface Manifest {
   sessionId: string;
@@ -36,37 +34,19 @@ export interface Manifest {
   lastOrder: number;
   /** 已迁出的接收序号上限。只限制本根内尚未认领的记录，不改变业务版本。 */
   retiredThrough?: number;
-  records: PendingInputRecord[];
+  records: PendingEntry[];
 }
 
 export const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
-const MAX_RECORD_BYTES = 512 * 1024;
 const MAX_TEXT_BYTES = 256 * 1024;
 const MAX_RECORDS = 100;
 // 满载后也必须能发布所有认领。waiting、claimed、expired 长度相同。
 const CLAIM_RESERVE = ',"targetTurnId":""'.length + 128;
-const HASH = /^[a-f0-9]{64}$/;
-export const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-const ROUTE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const ID = /^[A-Za-z0-9_-]{1,128}$/;
-export const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-const count = (value: number) => Number.isSafeInteger(value) && value >= 0;
-const field = (value: string, pattern: RegExp) => typeof value === "string" && pattern.test(value);
-
-export const unavailable = () => new Error("Pending input unavailable");
-
-export function check(condition: unknown): asserts condition {
-  if (!condition) throw unavailable();
-}
+const RETIRE_RESERVE = ',"retiredThrough":'.length + String(Number.MAX_SAFE_INTEGER).length;
 
 export function manifestName(sessionId: string): string {
   check(field(sessionId, ID));
   return digest(sessionId) + ".json";
-}
-
-function fields<T extends object>(input: object, result: T): T {
-  check(!Array.isArray(input) && Object.keys(input).every((key) => Object.hasOwn(result, key)));
-  return result;
 }
 
 function copyContent(ref: ContentRef): ContentRef {
@@ -91,13 +71,9 @@ function copyAttachment(part: AttachmentPart): AttachmentPart {
 }
 
 function draftFields(input: PendingInputDraft): PendingInputDraft {
-  const { sessionId, sessionCreatedAt, workspaceRoot, workspaceId, routeId, taskId, turnId, kind, text, attachments } = input;
-  check(field(sessionId, ID) && count(sessionCreatedAt) && field(turnId, ID));
-  check(field(routeId, ROUTE) && (taskId === "" || field(taskId, ROUTE)));
+  const { sessionId, sessionCreatedAt, workspaceRoot, workspaceId, routeId, taskId, turnId } = ownerFields(input);
+  const { kind, text, attachments } = input;
   check(input.background === undefined || (input.background === true && !taskId && routeId === "main"));
-  check(workspaceId === "" || field(workspaceId, HASH));
-  check(typeof workspaceRoot === "string" && workspaceRoot.length <= 32768 && !/[\x00-\x1f]/.test(workspaceRoot));
-  check(workspaceRoot ? path.isAbsolute(workspaceRoot) && path.normalize(workspaceRoot) === workspaceRoot : !workspaceId);
   check(kind === "queue" || kind === "steer");
   check(typeof text === "string" && Buffer.byteLength(text) <= MAX_TEXT_BYTES);
   check(Array.isArray(attachments) && attachments.length <= MAX_ATTACHMENTS_PER_MESSAGE && (text.trim() || attachments.length));
@@ -130,14 +106,24 @@ export function makeRecord(input: Omit<PendingInputRecord, "version">): PendingI
   return result;
 }
 
-const reserve = (item: PendingInputRecord) => item.state === "waiting" ? CLAIM_RESERVE : 0;
+function reserve(item: PendingEntry) {
+  if (item.state !== "waiting") return 0;
+  // 审批挂起后仍须能封存迁出序号。
+  return item.kind === "approval" ? RETIRE_RESERVE + suspensionReserve(item) : CLAIM_RESERVE;
+}
 
-export function deliverable(value: Manifest, item: PendingInputRecord) {
+export function deliverable(value: Manifest, item: PendingEntry) {
   return item.state === "waiting" && item.order > (value.retiredThrough ?? 0);
 }
 
-export function visible(value: Manifest, item: PendingInputRecord): PendingInputRecord {
-  return item.state === "waiting" && !deliverable(value, item) ? makeRecord({ ...item, state: "expired" }) : item;
+export function expired(item: PendingEntry): PendingEntry {
+  return item.kind === "approval"
+    ? makeApproval({ ...item, state: "expired", suspended: undefined })
+    : makeRecord({ ...item, state: "expired" });
+}
+
+export function visible(value: Manifest, item: PendingEntry): PendingEntry {
+  return item.state === "waiting" && !deliverable(value, item) ? expired(item) : item;
 }
 
 export function encode({ sessionId, sessionCreatedAt, revision, lastOrder, retiredThrough, records }: Manifest): string {
@@ -149,9 +135,10 @@ export function encode({ sessionId, sessionCreatedAt, revision, lastOrder, retir
   let order = 0;
   for (const item of records) {
     check(item.sessionId === sessionId && item.sessionCreatedAt === sessionCreatedAt);
-    check(item.order > order && item.order <= lastOrder && !ids.has(item.id) && !turns.has(item.turnId));
+    const key = item.kind === "approval" ? [item.turnId, item.invocationId, item.callDigest].join(":") : item.turnId;
+    check(item.order > order && item.order <= lastOrder && !ids.has(item.id) && !turns.has(key));
     ids.add(item.id);
-    turns.add(item.turnId);
+    turns.add(key);
     order = item.order;
   }
   const payload = { schema: 1, sessionId, sessionCreatedAt, revision, lastOrder, retiredThrough, records };
@@ -167,7 +154,8 @@ export function decode(name: string, raw: string): Manifest {
   const { sessionId, sessionCreatedAt, revision, lastOrder, retiredThrough, records } = JSON.parse(raw) as Manifest;
   check(manifestName(sessionId) === name);
   check(Array.isArray(records) && records.length <= MAX_RECORDS);
-  const result = { sessionId, sessionCreatedAt, revision, lastOrder, retiredThrough, records: records.map(makeRecord) };
+  const entries = records.map((record) => record.kind === "approval" ? makeApproval(record) : makeRecord(record));
+  const result = { sessionId, sessionCreatedAt, revision, lastOrder, retiredThrough, records: entries };
   check(encode(result) === raw);
   return result;
 }

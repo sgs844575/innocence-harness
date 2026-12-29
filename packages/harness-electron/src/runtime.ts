@@ -315,6 +315,17 @@ export class HarnessRuntime {
     return this.cache.isRunning(routeCacheKey(sessionId, routeId || DEFAULT_ROUTE_ID));
   }
 
+  /** 只向宿主核对正在询问的主回合。工具调用边界已写入转录才可用于崩溃恢复。 */
+  async recordedTool(
+    sessionId: string, turnId: string, name: string, matches: (tool: unknown) => boolean,
+  ): Promise<boolean> {
+    const key = routeCacheKey(sessionId, DEFAULT_ROUTE_ID);
+    const writer = this.turnWrites.get(key);
+    if (!writer || !await writer.recorded(turnId) || this.turnWrites.get(key) !== writer) return false;
+    const tool = this.cache.peek(key)?.session.registry.tools.get(name);
+    return !!tool && matches(tool);
+  }
+
   /** 仅获取已加载的同路由策略，不为宿主文件操作新建会话或泄露临时授权。 */
   routePolicyRules(sessionId: string, routeId = DEFAULT_ROUTE_ID): readonly PolicyRule[] {
     return this.cache.peek(routeCacheKey(sessionId, routeId))?.session.registry.policyRules.slice() ?? [];

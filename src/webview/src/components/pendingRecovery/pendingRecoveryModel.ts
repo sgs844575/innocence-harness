@@ -1,10 +1,12 @@
 import type { HarnessSettings } from "../../../../shared/ipc";
 import type { PendingInputView } from "../../../../shared/pendingRecoveryIpc";
+import type { ApprovalBlock, ApprovalCommand } from "../../../../shared/pendingApprovalIpc";
 
 export type Translate = (key: string) => string;
-export type Outcome = "sent" | "discarded" | "removed" | "changed" | "updated";
+export type ApprovalIssue = `approvalIssue.${ApprovalBlock | "preview" | "writeFailed" | "subagent"}`;
+export type Outcome = "sent" | "discarded" | "removed" | "changed" | "updated" | "applied" | "rejected" | ApprovalIssue;
 export type Feedback = Outcome | "copied" | "copyFailed";
-export type Action = "send" | "discard";
+export type Action = "send" | "discard" | ApprovalCommand["action"];
 
 export function attachmentModelKey(settings: HarnessSettings | null) {
   const service = settings?.profiles.find((profile) => profile.id === settings.activeProfileId);

@@ -73,6 +73,8 @@ interface Props {
   /** 文件工具行：文件簇点击在右侧 dock 打开文件标签。 */
   onOpenFile?: (row: ToolRowModel) => void;
   onReviewTurn?: OpenTurnReview;
+  /** 上次待审批的文件修改经单次核对并实际写入后刷新工作区。 */
+  onRecoveryApplied?: () => void;
   /** 底部终端面板（顶栏终端钮开合；挂在输入卡之后，聊天列全宽）。 */
   terminalPanel?: React.ReactNode;
   /** 上下文容量快照（App 从 useChatStream 透传；输入卡常显环 + 明细弹层）。 */
@@ -122,6 +124,7 @@ export function ChatView({
   onOpenSubagent,
   onOpenFile,
   onReviewTurn,
+  onRecoveryApplied,
   terminalPanel,
   contextUsage,
   cost,
@@ -348,6 +351,7 @@ export function ChatView({
           {sessionId && <PendingRecovery
             key={`recovery:${sessionId}`} t={t} sessionId={sessionId} streaming={streaming} settings={settings}
             input={history.composer.inputRef} historyBlocked={history.composer.sendUnavailable?.title}
+            onRecoveryApplied={onRecoveryApplied}
           />}
           <Composer
             key={sessionId}

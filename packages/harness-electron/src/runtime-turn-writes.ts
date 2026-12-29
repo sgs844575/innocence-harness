@@ -104,6 +104,11 @@ export function createTurnWrites(
   return {
     done,
     capture,
+    async recorded(turnId: string) {
+      if (turn.turnId !== turnId) return false;
+      await flushChain;
+      return snapshotWritten && active?.current() === true && !active.signal.aborted;
+    },
     compacted(removedMessages: number) {
       // 被移除的前缀由一条摘要替代。摘要只供模型使用，不能作为用户输入重复保存。
       observed = Math.max(1, observed - removedMessages + 1);

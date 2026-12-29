@@ -1,20 +1,40 @@
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import type { ApprovalCommand, ApprovalResult, PendingApprovalView } from "../../../shared/pendingApprovalIpc";
 import type {
-  PendingInputView, PendingRecoveryCommand, PendingRecoveryResult,
+  PendingInputView, PendingRecoveryCommand, PendingRecoveryList, PendingRecoveryResult,
 } from "../../../shared/pendingRecoveryIpc";
 import { api, hasBridge } from "../lib/ipc";
+import { createApprovalTickets, sameApprovalTarget } from "./pendingApproval";
+
+export type PendingRecoveryItem = PendingInputView | PendingApprovalView;
 
 export interface PendingRecoveryState {
-  items: PendingInputView[];
+  items: PendingRecoveryItem[];
   unavailable: boolean;
   loading: boolean;
   busyId: string | null;
   refresh(): void;
-  run(item: PendingInputView, action: "send" | "discard"): Promise<PendingRecoveryResult | undefined>;
+  run(item: PendingRecoveryItem, action: "send" | "discard"): Promise<PendingRecoveryResult | undefined>;
+  approval?(item: PendingApprovalView, action: ApprovalCommand["action"], ticket?: string): Promise<ApprovalResult | undefined>;
 }
 
 type Mark = { version: string; state: "removed" | "uncertain" | "expired" };
-type Issued = { version: string; canSend: boolean };
+
+function orderedItems({ items, approvals = [] }: Extract<PendingRecoveryList, { ok: true }>, sessionId: string) {
+  if (items.some((item) => item.kind !== "queue" && item.kind !== "steer") ||
+      approvals.some((item) => item.kind !== "approval")) throw new Error("Invalid recovery list");
+  const rows = [...items, ...approvals].filter((item) => item.sessionId === sessionId);
+  const ordered = rows.filter((row) => row.order !== undefined).sort((a, b) => a.order! - b.order!);
+  // 老消息没有接收序号，按时间穿插，同时保持两批各自的相对顺序。
+  const legacy = rows.filter((row) => row.order === undefined);
+  const result: PendingRecoveryItem[] = [];
+  let i = 0;
+  for (const row of ordered) {
+    while (i < legacy.length && legacy[i].createdAt <= row.createdAt) result.push(legacy[i++]);
+    result.push(row);
+  }
+  return result.concat(legacy.slice(i));
+}
 
 async function submit(input: PendingRecoveryCommand): Promise<PendingRecoveryResult> {
   try {
@@ -32,9 +52,10 @@ async function submit(input: PendingRecoveryCommand): Promise<PendingRecoveryRes
 /** 每次进入会话创建独立状态。旧面板的回调即使在同一会话重新打开后也已失效。 */
 function recoverySession(sessionId?: string) {
   const listeners = new Set<() => void>();
+  const tickets = createApprovalTickets();
   let marks = new Map<string, Mark>();
-  let issued = new Map<string, Issued>();
-  let state: PendingRecoveryState = { items: [], unavailable: false, loading: false, busyId: null, refresh, run };
+  let issued = new Map<string, PendingRecoveryItem>();
+  let state: PendingRecoveryState = { items: [], unavailable: false, loading: false, busyId: null, refresh, run, approval };
   let connected = false;
   let streaming = false;
   let sequence = 0;
@@ -45,35 +66,41 @@ function recoverySession(sessionId?: string) {
     for (const listener of listeners) listener();
   }
 
-  function readItems(items: PendingInputView[]) {
-    const next = new Map<string, Issued>();
+  function readItems(items: PendingRecoveryItem[]) {
+    const next = new Map<string, PendingRecoveryItem>();
     const retained = new Map<string, Mark>();
-    const visible: PendingInputView[] = [];
+    const visible: PendingRecoveryItem[] = [];
     const seen = new Set<string>();
     for (const item of items) {
-      if (item.sessionId !== sessionId) continue;
       const { id, version } = item;
       if (typeof id !== "string" || !id || typeof version !== "string" || !version || seen.has(id)) {
         throw new Error("Invalid pending input");
       }
       seen.add(id);
       const mark = marks.get(id);
-      let reason = item.reason;
+      let row = item;
       if (mark?.version === version) {
         if (mark.state === "removed") {
           retained.set(id, mark);
           continue;
         }
-        reason = mark.state;
+        row = { ...item, reason: mark.state };
       }
-      if (reason === "uncertain" || reason === "expired") retained.set(id, { version, state: reason });
-      if (!reason && streaming && item.source === "main") reason = "active";
-      next.set(id, { version, canSend: item.source === "main" && !reason });
-      visible.push({ ...item, ...(reason && { reason }) });
+      if (row.reason === "uncertain" || row.reason === "expired") retained.set(id, { version, state: row.reason });
+      if (!row.reason && streaming && row.source === "main") row = { ...row, reason: "active" };
+      next.set(id, { ...row });
+      visible.push({ ...row });
     }
-    // 同版本的已处理或待核查项不能因旧列表重现而再次发送。只保留这次清单涉及的标记。
+    // 查询暂时缺项不能证明之前的决定没有生效。待核查项只在换版本或显式移除时解锁。
+    for (const [id, mark] of marks) {
+      if (mark.state === "uncertain" && !seen.has(id)) retained.set(id, mark);
+    }
     marks = retained;
     issued = next;
+    tickets.reconcile((id) => {
+      const row = issued.get(id);
+      return row?.kind === "approval" ? row : undefined;
+    });
     return visible;
   }
 
@@ -82,13 +109,16 @@ function recoverySession(sessionId?: string) {
       const result = await api.pendingRecoveryList(id);
       if (!connected || sequence !== ticket) return;
       if (result.ok) {
-        update({ items: readItems(result.items), unavailable: false, loading: false });
+        update({ items: readItems(orderedItems(result, id)), unavailable: false, loading: false });
         return;
       }
     } catch {
       // 读取失败保留上次可核查的内容，重新取得清单前不能提交。
     }
-    if (connected && sequence === ticket) update({ unavailable: true, loading: false });
+    if (connected && sequence === ticket) {
+      tickets.close();
+      update({ unavailable: true, loading: false });
+    }
   }
 
   function refresh() {
@@ -102,36 +132,70 @@ function recoverySession(sessionId?: string) {
     void load(sessionId, ticket);
   }
 
-  async function run(item: PendingInputView, action: "send" | "discard"): Promise<PendingRecoveryResult | undefined> {
+  function select(item: PendingRecoveryItem, cancelling = false) {
     if (!connected || !sessionId || item?.sessionId !== sessionId || state.busyId !== null ||
-        state.loading || state.unavailable || (action !== "send" && action !== "discard")) return;
-    const { id, version } = item;
-    const current = issued.get(id);
-    if (!current || current.version !== version || (action === "send" && (streaming || !current.canSend))) return;
+        (!cancelling && (state.loading || state.unavailable))) return;
+    const current = issued.get(item.id);
+    if (current && current.version === item.version && current.kind === item.kind) return current;
+  }
 
+  function begin(id: string) {
     // 先同步锁住整份清单，双击以及跨条目提交都不会再次进入主机。
     const ticket = ++sequence;
+    refreshLater ||= state.loading;
     update({ busyId: id });
-    const result = await submit({ sessionId, id, version, action });
-    if (!connected || sequence !== ticket) return;
+    return () => connected && sequence === ticket;
+  }
 
+  function finish({ id, version }: PendingRecoveryItem, failed: boolean, change?: PendingRecoveryItem | "remove") {
     let items = state.items;
-    if (result.ok) {
+    if (change === "remove") {
       issued.delete(id);
       marks.set(id, { version, state: "removed" });
       items = items.filter((row) => row.id !== id);
-    } else if (action === "send") {
-      // 丢弃失败只影响本次移除，不能把原记录的待核查、过期等状态改成普通失败。
-      const { reason } = result;
+    } else if (change) {
+      const { reason } = change;
       if (reason === "uncertain" || reason === "expired") marks.set(id, { version, state: reason });
-      if (reason !== "failed" && reason !== "stale") {
-        items = items.map((row) => row.id === id ? { ...row, reason } : row);
-      }
+      issued.set(id, { ...change });
+      items = items.map((row) => row.id === id ? change : row);
     }
-    const reload = refreshLater || !result.ok;
+    const reload = refreshLater || failed;
     refreshLater = false;
     update({ items, busyId: null, loading: reload });
     if (reload) refresh();
+  }
+
+  async function run(item: PendingRecoveryItem, action: "send" | "discard"): Promise<PendingRecoveryResult | undefined> {
+    const current = select(item);
+    if (!current || current.kind === "approval" || tickets.busy() || (action !== "send" && action !== "discard")) return;
+    if (action === "send" && (streaming || current.source !== "main" || current.reason)) return;
+    const { sessionId, id, version } = current;
+    const live = begin(id);
+    const result = await submit({ sessionId, id, version, action });
+    if (!live()) return;
+    // 移除失败不能把待核查、过期的原记录改成普通失败。
+    if (result.ok) finish(current, false, "remove");
+    else if (action === "send" && result.reason !== "failed" && result.reason !== "stale") {
+      finish(current, true, { ...current, reason: result.reason });
+    } else finish(current, true);
+    return result;
+  }
+
+  async function approval(
+    item: PendingApprovalView, action: ApprovalCommand["action"], ticket?: string,
+  ): Promise<ApprovalResult | undefined> {
+    const current = select(item, action === "cancel");
+    if (current?.kind !== "approval" || !sameApprovalTarget(item, current) || item.reason !== current.reason) return;
+    const command = tickets.prepare(current, action, ticket);
+    if (!command) return;
+    const live = begin(current.id);
+    const result = await command();
+    if (!live()) return;
+    if (result.ok) {
+      finish(current, false, result.action === "review" || result.action === "cancelled" ? undefined : "remove");
+    } else if (action !== "remove" && action !== "cancel" && result.reason !== "failed" && result.reason !== "stale") {
+      finish(current, true, { ...current, reason: result.reason });
+    } else finish(current, true);
     return result;
   }
 
@@ -153,15 +217,21 @@ function recoverySession(sessionId?: string) {
       } catch {
         // 通知不可用时仍可直接读取和手动重试。
       }
-      return () => {
+      const disconnect = () => {
+        if (!subscribed) return;
         subscribed = false;
         connected = false;
         sequence++;
+        tickets.close();
+        window.removeEventListener("pagehide", disconnect);
         try { unsubscribe?.(); } catch { /* 桥已随窗口断开。 */ }
       };
+      window.addEventListener("pagehide", disconnect);
+      return disconnect;
     },
     configure(running: boolean) {
       streaming = running;
+      if (running) tickets.close();
       refresh();
     },
   };

@@ -17,11 +17,14 @@ interface Preview {
   token: string;
 }
 
+export type SavePermissionRule = (current: () => boolean) => Promise<PermissionResult>;
+
 export interface PendingPermission {
   sessionId: string;
   event: ChatPermissionEvent;
   workspaceRoot?: string;
   finish(choice: PermissionChoice, note?: string, receipt?: PermissionSource): void;
+  decide?(choice: PermissionChoice, note: string | undefined, receipt: PermissionSource, save?: SavePermissionRule): Promise<PermissionResult>;
   preview?: Preview;
   previewId?: string;
   saving?: boolean;
@@ -130,33 +133,47 @@ export function createPermissionActions(
     const ask = pending.get(requestId);
     if (!ask) return unavailable("expired");
     if (ask.saving) return unavailable("stale");
+    if (choice !== "allow" && choice !== "allowSession" && choice !== "deny") return unavailable("invalid");
     if (!isPermissionResponseOptions(choice, options)) return unavailable("invalid");
     const { resource, args } = ask.event;
     if (resource.kind === "plan") {
       if (choice === "allowSession" || options?.save) return unavailable("planKind");
       if (choice === "allow" && (typeof args.plan !== "string" || !args.plan.trim())) return unavailable("invalid");
     }
+    let save: SavePermissionRule | undefined;
     if (options?.save) {
       const saved = ask.preview;
       const scope = target(ask);
       if (!saved || !scope.ok || saved.token !== options.save.token || saved.kind !== choice
         || saved.root !== scope.root || saved.spec !== scope.spec) return unavailable("stale");
+      save = async (current) => {
+        try {
+          if (!await singleFile(scope.root, scope.path, ask.event.toolName)) return unavailable("stale");
+          const snapshot = await updateProjectRule(saved.root, saved.version,
+            { op: "add", kind: saved.kind, spec: saved.spec },
+            () => current() && rootFor(ask.sessionId) === saved.root);
+          publish(saved.root, snapshot);
+          return { ok: true };
+        } catch (error) {
+          return failure(error, "writeFailed");
+        }
+      };
+    }
+    const note = options?.note?.trim() ? options.note : undefined;
+    const receipt = decisionReceipt(choice, resource.kind === "plan", !!save, note);
+    if (ask.decide) return ask.decide(choice, note, receipt, save);
+
+    if (save) {
       ask.saving = true;
       try {
-        if (!await singleFile(scope.root, scope.path, ask.event.toolName)) return unavailable("stale");
-        const snapshot = await updateProjectRule(saved.root, saved.version,
-          { op: "add", kind: saved.kind, spec: saved.spec },
-          () => pending.get(requestId) === ask && rootFor(ask.sessionId) === saved.root);
-        publish(saved.root, snapshot);
-      } catch (error) {
-        return failure(error, "writeFailed");
+        const result = await save(() => pending.get(requestId) === ask);
+        if (!result.ok) return result;
       } finally {
         ask.saving = false;
       }
     }
     if (pending.get(requestId) !== ask) return unavailable("expired");
-    const note = options?.note?.trim() ? options.note : undefined;
-    ask.finish(choice, note, decisionReceipt(choice, resource.kind === "plan", !!options?.save, note));
+    ask.finish(choice, note, receipt);
     return { ok: true };
   }
 

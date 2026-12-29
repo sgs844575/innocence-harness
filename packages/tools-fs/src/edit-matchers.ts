@@ -1,7 +1,7 @@
 // Edit 匹配器：行尾归一 + 策略链宽容匹配（策略与语义移植自同作者的参考
 // 项目，重写适配本仓）。匹配全部发生在 LF 归一域；每个策略产出候选，唯
 // 一候选才命中，多候选判歧义；replace_all 跳过宽匹配器（防误替换）。
-// 写回侧由 edit.ts 按原文件行尾风格还原。
+// 写回侧由 edit-plan.ts 按原文件行尾风格还原。
 
 export type EditMatchStrategy =
   | "exact"
@@ -42,7 +42,14 @@ const RIGHT_DOUBLE_CURLY_QUOTE = "”";
 
 interface Candidate {
   value: string;
-  index: number;
+}
+
+/** 预演在审批路径上同步完成。约束逐行滑窗与编辑距离的最坏比较量，常规执行不受影响。 */
+function withinPreviewBudget(strategy: EditMatchStrategy, content: string, search: string): boolean {
+  const work = strategy === "block_anchor"
+    ? content.length * search.length
+    : content.length * search.split("\n").length + search.length * content.split("\n").length;
+  return work <= 8 * 1024 * 1024;
 }
 
 /** 逐级尝试：精确 → 七级宽容策略；先命中先停，唯一候选才 matched。 */
@@ -50,6 +57,7 @@ export function findEditMatch(input: {
   content: string;
   search: string;
   replaceAll: boolean;
+  preview?: boolean;
 }): EditMatchResult {
   const exact = collectSubstringCandidates(input.content, input.search);
   if (exact.length > 0) {
@@ -67,7 +75,10 @@ export function findEditMatch(input: {
   ];
 
   for (const strategy of strategies) {
-    if (input.replaceAll && BROAD_MATCHERS.has(strategy)) continue;
+    if (BROAD_MATCHERS.has(strategy)) {
+      if (input.replaceAll) continue;
+      if (input.preview && !withinPreviewBudget(strategy, input.content, input.search)) return { status: "not_found" };
+    }
     const candidates = collectCandidates(strategy, input.content, input.search);
     if (candidates.length === 0) continue;
     return toMatchResult(strategy, candidates);
@@ -228,7 +239,7 @@ function collectSubstringCandidates(content: string, search: string): Candidate[
   while (position <= content.length) {
     const index = content.indexOf(search, position);
     if (index === -1) break;
-    candidates.push({ value: search, index });
+    candidates.push({ value: search });
     position = index + Math.max(search.length, 1);
   }
   return candidates;
@@ -246,7 +257,7 @@ function collectNormalizedCandidates(
   while (position <= normalizedContent.length) {
     const index = normalizedContent.indexOf(normalizedSearch, position);
     if (index === -1) break;
-    candidates.push({ value: content.slice(index, index + search.length), index });
+    candidates.push({ value: content.slice(index, index + search.length) });
     position = index + Math.max(normalizedSearch.length, 1);
   }
   return candidates;
@@ -295,19 +306,7 @@ function unescapeUnicodeCharacters(search: string): string {
 }
 
 function blockCandidate(lines: string[], startLine: number, lineCount: number): Candidate {
-  const index = offsetForLine(lines, startLine);
-  return {
-    value: lines.slice(startLine, startLine + lineCount).join("\n"),
-    index,
-  };
-}
-
-function offsetForLine(lines: string[], lineIndex: number): number {
-  let offset = 0;
-  for (let index = 0; index < lineIndex; index += 1) {
-    offset += lines[index]!.length + 1;
-  }
-  return offset;
+  return { value: lines.slice(startLine, startLine + lineCount).join("\n") };
 }
 
 function trimTrailingEmptyLine(lines: string[]): string[] {

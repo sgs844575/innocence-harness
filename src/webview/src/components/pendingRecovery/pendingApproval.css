@@ -1,0 +1,41 @@
+@layer components {
+  .pending-entry[data-kind="approval"][aria-expanded="false"] .pending-kind-icon svg { color: var(--pending-warning); }
+  .pending-target {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--font-size-small);
+  }
+  .pending-target strong { font-weight: var(--font-weight-emphasis); }
+  .pending-diff {
+    max-width: 100%;
+    max-height: min(240px, 32dvh);
+    border: var(--pending-border);
+    border-radius: var(--radius-control);
+    background: var(--color-background);
+    overflow: auto;
+    overscroll-behavior: contain;
+    font-family: var(--font-mono);
+    font-size: var(--font-size-small);
+    line-height: 1.65;
+  }
+  .pending-hunk + .pending-hunk { padding-top: var(--space-2); }
+  .pending-line {
+    display: flex;
+    align-items: center;
+    gap: var(--layout-capsule-gap);
+    min-height: var(--space-7);
+    padding: 0 var(--space-2);
+    white-space: pre;
+    unicode-bidi: isolate;
+  }
+  .pending-line > span:first-child {
+    min-width: var(--space-5);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .pending-line > span:nth-child(2) { font-weight: var(--font-weight-medium); }
+  .pending-line > span:nth-child(3) { unicode-bidi: isolate; }
+  .pending-line > span:last-child { margin-left: auto; padding-left: var(--space-2); }
+}

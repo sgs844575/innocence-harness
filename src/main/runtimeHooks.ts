@@ -15,19 +15,19 @@ import {
   type ChatContextUsageSnapshot,
   type ChatPermissionEvent,
   type ChatToolEvent,
-  type PermissionChoice,
   type PermissionPrecheck,
-  type PermissionSource,
 } from "../shared/ipc";
 import * as sessions from "./sessions";
 import { appendObservedReplyDelta, markObservedReplyCompleted, markObservedReplyError } from "./automationReplyObserver";
 import { getMainWindow } from "./appWindow";
 import { logger } from "./logger";
 import { ruleTarget, type PendingPermissionRegistry } from "./permissionActions";
+import { awaitApproval, type ApprovalLifecycle } from "./approvalLifecycle";
 import { appendSubagentHistoryEvent } from "./subagentHistoryStore";
 import { createSubagentPrechecks } from "./subagentPrecheck";
 import { createToolPermissionReceipts } from "./toolPermissionReceipts";
 export type { PendingPermission, PendingPermissionRegistry } from "./permissionActions";
+export { cancelPendingAsks, shutdownPendingAsks } from "./approvalLifecycle";
 import type { DesktopNotifyKind } from "./desktopNotify";
 
 /** 回合事件桌面通知口（harnessGlue 注入；完成/失败/权限请求三类）。 */
@@ -45,12 +45,6 @@ function send(channel: string, payload: unknown): void {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
-export function cancelPendingAsks(pendingAsks: PendingPermissionRegistry, sessionId: string): void {
-  for (const pending of pendingAsks.values()) {
-    if (pending.sessionId === sessionId) pending.finish("deny");
-  }
-}
-
 /**
  * Builds the runtime hook bundle. `pendingAsks` is the shared ask registry
  * the host's respondPermission port resolves through (see harnessGlue).
@@ -64,6 +58,7 @@ export function createRuntimeHooks(
   questionAutoContinue?: () => boolean,
   permissionRoot?: (sessionId: string) => string | undefined,
   provisional?: (sessionId: string, messageId: string) => boolean,
+  lifecycle?: ApprovalLifecycle,
 ): RuntimeHooks {
   const receipts = createToolPermissionReceipts();
   const children = createSubagentPrechecks();
@@ -127,6 +122,10 @@ export function createRuntimeHooks(
       sessions.updateMessage(sessionId, messageId, (m) => {
         m.parts.push(normalized);
       });
+      if (normalized.type === "toolResult" && normalized.invocationId) {
+        try { lifecycle?.finished?.(sessionId, messageId, normalized.invocationId); }
+        catch { /* 清理失败保留待核查记录，不能中断真实结果的投递。 */ }
+      }
       // 预审理由只发给本次调用的界面，不能改动上面已交给会话存储的对象。
       const livePart = precheck ? { ...normalized, precheck } : normalized;
       send(IPC.chatTool, { sessionId, messageId, part: livePart });
@@ -206,37 +205,25 @@ export function createRuntimeHooks(
       };
       const target = ruleTarget(event, permissionRoot?.(sessionId), ask.workspaceRoot);
       if (!target.ok) event.ruleUnavailable = target.reasonCode;
-      return new Promise<PermissionChoice | { response: "deny"; note: string }>((resolve) => {
-        let settled = false;
-        const cancel = () => finish("deny");
-        const finish = (choice: PermissionChoice, note?: string, receipt?: PermissionSource) => {
-          if (settled) return;
-          settled = true;
+      return awaitApproval(pendingAsks, event, ask, {
+        lifecycle,
+        timeoutMs: questionAutoContinue?.() === true ? QUESTION_AUTO_CONTINUE_TIMEOUT_MS : undefined,
+        publish() {
+          send(IPC.chatPermission, event);
+          notifyTurnEvent?.("permission", sessionId);
+        },
+        dismiss() { send(IPC.chatPermissionSettled, { sessionId, requestId: ask.requestId }); },
+        receipt(receipt, note) {
           // 只有显式决定带回执，超时和停止不能冒充用户拒绝。
-          if (receipt && origin?.kind === "subagent") {
+          if (origin?.kind === "subagent") {
             if (ask.call.precheck) children.answered(sessionId, origin.childId, ask.call.invocationId, ask.call.toolName, receipt);
-          } else if (receipt && ask.call.toolCallId !== undefined) {
+          } else if (ask.call.toolCallId !== undefined) {
             const withNote = receipt === "deniedNote" || receipt === "savedDenyNote";
             receipts.record(sessionId, messageId, ask.call.toolCallId, ask.call.invocationId, {
               source: receipt, note: withNote ? note : undefined,
             });
           }
-          signal?.removeEventListener("abort", cancel);
-          pendingAsks.delete(ask.requestId);
-          if (timer !== undefined) clearTimeout(timer);
-          resolve(choice === "deny" && note?.trim() ? { response: "deny", note } : choice);
-          send(IPC.chatPermissionSettled, { sessionId, requestId: ask.requestId });
-        };
-        // questionAutoContinue 开启：5 分钟未答自动按拒绝落定——循环带着
-        // 拒绝结果继续前进（"deny" 失败关闭）。关闭：不设任何定时器，
-        // 提问一直等待用户回答。取值以提问发起时的设置快照为准。
-        const timer = questionAutoContinue?.() === true
-          ? setTimeout(cancel, QUESTION_AUTO_CONTINUE_TIMEOUT_MS)
-          : undefined;
-        pendingAsks.set(ask.requestId, { sessionId, event, workspaceRoot: ask.workspaceRoot, finish });
-        signal?.addEventListener("abort", cancel, { once: true });
-        send(IPC.chatPermission, event);
-        notifyTurnEvent?.("permission", sessionId);
+        },
       });
     },
     log: (level, msg, data) => {

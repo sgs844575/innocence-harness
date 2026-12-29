@@ -74,7 +74,7 @@ export async function safeDecisionPath(root: string, file: Entry): Promise<boole
 }
 
 /** 更名替换仅要求目录可写，不能据此覆盖只读原件。不存在的目标须检查最近的上级目录。 */
-async function writableIdentity(root: string, file: Entry): Promise<string | undefined> {
+export async function writableIdentity(root: string, file: Pick<Entry, "path" | "afterHash">): Promise<string | undefined> {
   const target = resolveWorkspaceFile(root, file.path);
   const identity: bigint[] = [];
   if (file.afterHash !== null) {

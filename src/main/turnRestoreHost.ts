@@ -17,7 +17,7 @@ interface Options extends TurnRestorePolicyPorts, TurnReviewRoots {
 }
 
 /** 单独的会话写锁命名空间。不会创建任务或使用工作区里的锁文件。 */
-function workspaceLease(dataRoot: () => string, signal: AbortSignal): TurnRestorePorts["withWorkspace"] {
+export function workspaceLease(dataRoot: () => string, signal: AbortSignal): TurnRestorePorts["withWorkspace"] {
   return async (workspace, run) => {
     const base = dataRoot();
     const root = path.join(base, "turn-review");

@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS, type RuntimeOptions } from "@innocenceharness/harness-electron";
 import { IPC } from "../shared/ipc";
-import { autoDownloadEnabled, getHarnessSettings, initHarness } from "./harnessGlue";
+import { autoDownloadEnabled, getHarnessSettings, initHarness, pendingApprovalHost } from "./harnessGlue";
 import { registerIpcHandlers } from "./ipc";
 import { toSettingsMirror } from "./settingsMirror";
 
@@ -100,6 +100,21 @@ beforeEach(() => {
 });
 
 describe("宿主设置恢复", () => {
+  it("已提交的预检与插件设置变更会撤回旧核对，保存失败和纯显示修改不影响许可", async () => {
+    host.read.mockResolvedValue(JSON.stringify({ ...saved, permissionClassifier: false }));
+    await initHarness();
+    const revoke = vi.spyOn(pendingApprovalHost, "invalidate");
+    try {
+      host.write.mockRejectedValueOnce(new Error("fixture"));
+      await expect(invoke(IPC.settingsSet, { permissionClassifier: true })).rejects.toThrow();
+      await patch();
+      expect(revoke).not.toHaveBeenCalled();
+      await invoke(IPC.settingsSet, { permissionClassifier: true });
+      await invoke(IPC.settingsSet, { permissionClassifier: false });
+      await invoke(IPC.settingsSet, { pluginToggleChanges: { notes: true } });
+      expect(revoke).toHaveBeenCalledTimes(3);
+    } finally { revoke.mockRestore(); }
+  });
   it("配置与凭据只有落盘成功才同步到活动路由，解析器始终读取已提交的选择", async () => {
     host.read.mockResolvedValue(JSON.stringify({ ...saved, permissionMode: "ask" }));
     await initHarness();

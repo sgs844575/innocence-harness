@@ -25,4 +25,6 @@ export interface FsPluginConfig {
   storePreview?: StorePreview;
   /** 写入前观察本次调用，可返回接收写入结果的回调。观察失败不改变工具行为。 */
   observeWrite?: (input: FileWrite) => FinishWrite | void | Promise<FinishWrite | void>;
+  /** 仅调用方确认本次装配的写入策略可复核时，才允许用原工具实例核验预演来源。 */
+  allowFileChangeRecovery?: boolean;
 }

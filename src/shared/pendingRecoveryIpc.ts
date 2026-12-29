@@ -12,6 +12,7 @@ export type PendingInputReason =
 export interface PendingInputView extends PendingRecoveryRef {
   kind: "queue" | "steer";
   createdAt: number;
+  order?: number;
   workspaceRoot: string;
   source: "main" | "task" | "background";
   text: string;
@@ -21,7 +22,7 @@ export interface PendingInputView extends PendingRecoveryRef {
 }
 
 export type PendingRecoveryList =
-  | { ok: true; items: PendingInputView[] }
+  | { ok: true; items: PendingInputView[]; approvals?: import("./pendingApprovalIpc").PendingApprovalView[] }
   | { ok: false; reason: "unavailable" };
 
 export type PendingRecoveryCommand = PendingRecoveryRef & { action: "send" | "discard" };

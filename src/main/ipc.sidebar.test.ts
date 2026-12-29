@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   handles: new Map<string, (...args: unknown[]) => unknown>(),
   archiveSession: vi.fn(),
+  invalidate: vi.fn(),
   pinSession: vi.fn(),
   reorderSessions: vi.fn(),
   moveSession: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock("./sessions", () => ({
   upsertSidebarGroup: vi.fn(), deleteSidebarGroup: vi.fn(), setSidebarGroupCollapsed: vi.fn(),
 }));
 vi.mock("./harnessGlue", () => ({
+  pendingApprovalHost: { invalidate: mocks.invalidate },
   testProviderConnection: vi.fn(),
   setAutomationEnabled: mocks.setAutomationEnabled,
   runAutomationOnce: mocks.runAutomationOnce,
@@ -79,6 +81,13 @@ describe("sidebar mutation IPC durability", () => {
     expect(listMessages).toHaveBeenCalledWith("chat");
     expect(costs).toMatchObject({ pricedTurns: 2, totalTurns: 2 });
     expect(costs.amount).toBeCloseTo(0.003475, 12);
+  });
+
+  it("归档和取消归档均撤销该会话之前核对的许可", () => {
+    const handler = mocks.handles.get(IPC.sidebarArchive);
+    handler?.({}, "s1", true);
+    handler?.({}, "s1", false);
+    expect(mocks.invalidate.mock.calls).toEqual([["s1"], ["s1"]]);
   });
 
   it("propagates a failed sidebar mutation without publishing sidebar state", () => {

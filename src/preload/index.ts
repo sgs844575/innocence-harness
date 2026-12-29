@@ -133,6 +133,7 @@ const api: InnocenceCodeApi = {
   turnReviewCommand: (command) => ipcRenderer.invoke(IPC.turnReviewCommand, command),
   pendingRecoveryList: (sessionId) => ipcRenderer.invoke(IPC.pendingRecoveryList, sessionId),
   pendingRecoveryCommand: (command) => ipcRenderer.invoke(IPC.pendingRecoveryCommand, command),
+  pendingApprovalCommand: (command) => ipcRenderer.invoke(IPC.pendingApprovalCommand, command),
   onPendingRecoveryChanged: (cb) => subscribe(IPC.pendingRecoveryChanged, cb as never),
   sendMessage: (sessionId, text, userMessageId, attachments) =>
     ipcRenderer.invoke(IPC.chatSend, sessionId, text, userMessageId, attachments),

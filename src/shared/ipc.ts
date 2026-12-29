@@ -60,6 +60,7 @@ export const IPC = {
   turnReviewCommand: "messages:turn-review-command",
   pendingRecoveryList: "messages:pending-recovery-list",
   pendingRecoveryCommand: "messages:pending-recovery-command",
+  pendingApprovalCommand: "messages:pending-approval-command",
   pendingRecoveryChanged: "messages:pending-recovery-changed",
   chatSend: "chat:send",
   // 附件与多模态：路径/字节导入（CAS 落盘 → canonical part + 预览 DTO）。
@@ -939,6 +940,7 @@ export interface InnocenceCodeApi extends AppUpdateApi, ModelConnectionApi, Perm
   turnReviewCommand: import("./turnReviewIpc").TurnReviewCommandPort;
   pendingRecoveryList(sessionId: string): Promise<import("./pendingRecoveryIpc").PendingRecoveryList>;
   pendingRecoveryCommand(command: import("./pendingRecoveryIpc").PendingRecoveryCommand): Promise<import("./pendingRecoveryIpc").PendingRecoveryResult>;
+  pendingApprovalCommand(command: import("./pendingApprovalIpc").ApprovalCommand): Promise<import("./pendingApprovalIpc").ApprovalResult>;
   onPendingRecoveryChanged(cb: (sessionId: string) => void): () => void;
   /** userMessageId：渲染层乐观用户气泡的 id，主进程落账沿用同一 id，
    *  保证后续编辑重发的截断能在存储中找到这条消息。attachments 为已导入

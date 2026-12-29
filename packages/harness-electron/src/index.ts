@@ -22,6 +22,7 @@ export {
 } from "./settings";
 export { MOCK_GREETING, MOCK_GREETING_EN, selectMockGreeting } from "./mockGreeting";
 export { BUILTIN_FALLBACK_PROMPT } from "./agents";
+export { permissionSettingsChanged } from "./runtime-settings";
 export {
   HarnessRuntime,
   IN_FLIGHT_BUILD_DISPOSE_TIMEOUT_MS,

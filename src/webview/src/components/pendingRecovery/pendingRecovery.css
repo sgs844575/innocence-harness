@@ -198,16 +198,19 @@
     font-size: var(--font-size-small);
     padding-inline: var(--space-3);
   }
-  .pending-dialog .pending-actions button:not(.pending-send) { padding-inline: var(--space-2); color: var(--pending-muted); }
-  .pending-dialog .pending-send {
+  .pending-dialog .pending-actions button:not(.pending-send, .pending-primary, .pending-destructive) {
+    padding-inline: var(--space-2);
+    color: var(--pending-muted);
+  }
+  .pending-dialog :is(.pending-send, .pending-primary) {
     color: var(--color-inverse);
     background: var(--color-brand);
     font-weight: var(--font-weight-medium);
   }
-  .pending-dialog .pending-send:enabled:hover { background: var(--color-brand-hover); color: var(--color-inverse); }
+  .pending-dialog :is(.pending-send, .pending-primary):enabled:hover { background: var(--color-brand-hover); color: var(--color-inverse); }
   .pending-dialog .pending-cancel { background: var(--color-surface); border: var(--pending-border); }
-  .pending-dialog .pending-confirm { color: var(--pending-danger); border: var(--pending-border); }
-  .pending-dialog .pending-confirm:enabled:hover {
+  .pending-dialog :is(.pending-confirm, .pending-destructive) { color: var(--pending-danger); border: var(--pending-border); }
+  .pending-dialog :is(.pending-confirm, .pending-destructive):enabled:hover {
     color: var(--pending-danger);
     background: color-mix(in srgb, var(--color-tool-err) 9%, transparent);
   }

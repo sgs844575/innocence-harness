@@ -25,6 +25,20 @@ function shutdownDeps(overrides: Partial<Parameters<typeof createOwnedShutdown>[
 }
 
 describe("owned shutdown", () => {
+  it("关机立即关闭问题卡，等待审批持久化后才释放运行时和其他资源", async () => {
+    let settle!: () => void;
+    const closing = new Promise<void>((resolve) => { settle = resolve; });
+    const deps = shutdownDeps({ rejectPendingPermissionAsks: () => closing });
+    const task = createOwnedShutdown(deps)();
+    expect(deps.rejectAllPendingQuestions).toHaveBeenCalledOnce();
+    await flush();
+    expect(deps.disposeAutomationLifecycle).not.toHaveBeenCalled();
+    expect(deps.disposeAllRuntime).not.toHaveBeenCalled();
+    settle();
+    await task;
+    expect(deps.disposeAllRuntime).toHaveBeenCalledOnce();
+  });
+
   it("waits for deferred startup before disposing automation and task resources", async () => {
     const events: string[] = [];
     const resources = { timers: 0, listeners: 0, runtimes: 0 };
@@ -53,7 +67,7 @@ describe("owned shutdown", () => {
         startup.block();
       }),
       waitForStartup: () => startup.completion,
-      rejectPendingPermissionAsks: vi.fn(() => events.push("reject-permissions")),
+      rejectPendingPermissionAsks: vi.fn(() => { events.push("reject-permissions"); }),
       rejectAllPendingQuestions: vi.fn(() => events.push("reject-questions")),
       disposeAutomationLifecycle: vi.fn(async () => {
         events.push("dispose-automation");

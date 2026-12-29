@@ -83,6 +83,8 @@ export interface PluginBoot {
   syncClientWatches(scanned: readonly Pick<PluginDescriptor, "id" | "client">[]): Promise<void>;
   /** The dual-root resolver shared by route-scope loaders. */
   readonly moduleResolver: { version: string; import(specifier: string): Promise<unknown> };
+  /** 只加载内置根的具名导出，供宿主核实已注册实例的实现来源。 */
+  builtinModule?(id: string): Promise<unknown>;
   /**
    * Import one builtin plugin module through the dual-root resolver: the
    * module's default export when it has one (plugin object, or the factory
@@ -298,6 +300,7 @@ export async function createPluginBoot(options: PluginBootOptions): Promise<Plug
   const loaderFiber = await root.plugin(loaderModule.Loader);
   const loader = loaderFiber.ctx.loader;
   const moduleResolver = loaderModule.createFileModuleResolver({ roots: [userRoot, options.builtinRoot] });
+  const builtinResolver = loaderModule.createFileModuleResolver({ roots: [options.builtinRoot] });
   loader.internal = moduleResolver;
   const groupBuiltin = {
     name: "group",
@@ -381,6 +384,7 @@ export async function createPluginBoot(options: PluginBootOptions): Promise<Plug
     builtinRoot: options.builtinRoot,
     userRoot,
     moduleResolver,
+    builtinModule: (id) => builtinResolver.import(id),
     resolveBuiltinSet,
     async pluginInventory({ workspaceRoot, userToggles, extraDescriptors }) {
       // 现算投影：每次调用重跑解析（toggles 变更即时反映）；描述符是 boot

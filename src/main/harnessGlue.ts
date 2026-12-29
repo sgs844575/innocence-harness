@@ -24,11 +24,14 @@ import {
   HarnessRuntime,
   DEFAULT_SETTINGS,
   listModels,
+  permissionSettingsChanged,
   type HarnessSettings as PkgSettings,
   type ModelInfo,
 } from "@innocenceharness/harness-electron";
 import { IPC, attachmentPartsOf, type AgentModeInfo, type ChatAutomationStartedEvent, type ChatQuestionEvent, type ChatQuestionResponse, type ModelConnectionResult, type PluginInventory, type SkillInfo } from "../shared/ipc";
 import { createPendingInputHost } from "./pendingInputHost";
+import { createPendingApprovalService, type PendingApprovalService } from "./pendingApprovalService";
+import { createApprovalPlanner } from "./pluginBoot/approvalPlanner";
 import { attachmentStore, createAttachmentResolver } from "./attachments";
 import type { PluginBoot } from "./pluginBoot";
 import { createSessionComposition } from "./pluginBoot";
@@ -40,7 +43,7 @@ import { buildProviderFromSettings } from "./pluginBoot/sessionComposition";
 import { sessionPrecheck } from "./sessionPrecheck";
 import { detectProjectTraits, type ProjectFacts } from "./pluginBoot/projectTraits";
 import { createHostTelemetry } from "./telemetry";
-import { createRuntimeHooks, cancelPendingAsks, type PendingPermissionRegistry } from "./runtimeHooks";
+import { createRuntimeHooks, cancelPendingAsks, shutdownPendingAsks, type PendingPermissionRegistry } from "./runtimeHooks";
 import { createPermissionActions } from "./permissionActions";
 import { publishProjectRules } from "./pluginBoot/projectRules";
 import {
@@ -182,7 +185,11 @@ const settingsRecovery = createSettingsRecovery({
 const pendingAsks: PendingPermissionRegistry = new Map();
 // 只接受会话实际绑定的项目，不能把全局工作区或临时目录当作授权目标。
 const permissionRoot = (sessionId: string) => sessions.getSession(sessionId)?.workspaceRoot || undefined;
-export const permissionActions = createPermissionActions(pendingAsks, permissionRoot, publishProjectRules);
+export const permissionActions = createPermissionActions(pendingAsks, permissionRoot, (root, snapshot) => {
+  // 文件已提交，订阅者发布失败也不能使旧票据继续有效。
+  pendingApprovalHost.invalidate();
+  publishProjectRules(root, snapshot);
+});
 const pendingQuestions: PendingQuestionRegistry = new Map();
 // 会话内询问串行化尾链：同一会话一次只浮出一张卡（渲染层单卡 UI）。
 const askQueues: AskUserQueueRegistry = new Map();
@@ -778,6 +785,11 @@ const runtime = new HarnessRuntime({
       () => settings.questionAutoContinue === true,
       permissionRoot,
       (id, messageId) => pendingInputHost.provisional(id, messageId),
+      {
+        closing: () => hostShutdownGate.isShuttingDown(),
+        open: (...args) => pendingApprovalHost.lifecycle.open(...args),
+        finished: (...args) => pendingApprovalHost.lifecycle.finished?.(...args),
+      },
     ),
   },
 });
@@ -862,6 +874,9 @@ export async function setHarnessSettings(next: HarnessSettingsPatch) {
     } catch {
       throw new Error("Could not save settings");
     }
+    if (permissionSettingsChanged(previous, settings) || next.pluginToggleChanges !== undefined) {
+      pendingApprovalHost.invalidate();
+    }
     runtime.refreshSettings(previous);
     const prevTheme = previous.themeMode ?? "system";
     const nextTheme = settings.themeMode ?? "system";
@@ -907,6 +922,7 @@ export async function updateProviderApiKey(profileId: string, apiKey: string) {
     } catch {
       throw new Error("Could not save provider key");
     }
+    if (permissionSettingsChanged(previous, settings)) pendingApprovalHost.invalidate();
     runtime.refreshSettings(previous);
     return toSettingsMirror(settings);
   });
@@ -1032,6 +1048,7 @@ export function assertRestoreIdle(sessionId?: string): void {
 
 /** Host-side binding port the task command service calls on task activation. */
 export function bindSessionTaskRoute(sessionId: string, taskId: string, routeId: string): void {
+  pendingApprovalHost.invalidate(sessionId);
   sessionTaskRoutes.set(sessionId, { taskId, routeId });
 }
 
@@ -1041,7 +1058,12 @@ export function getTaskHandle(taskId: string): { sessionId: string } | undefined
   return handle ? { sessionId: handle.sessionId } : undefined;
 }
 
-export const pendingInputHost = createPendingInputHost({
+function pendingChanged(id: string) {
+  const win = getMainWindow();
+  if (win && !win.isDestroyed()) win.webContents.send(IPC.pendingRecoveryChanged, id);
+}
+
+export const pendingInputHost: ReturnType<typeof createPendingInputHost> = createPendingInputHost({
   nextId: messageId,
   vision: activeModelVision,
   mode: () => committedSettings().interactionMode ?? "queue",
@@ -1062,7 +1084,10 @@ export const pendingInputHost = createPendingInputHost({
       recoverable: taskScanReady && !binding && !persistedTaskSessions.has(id),
     };
   },
-  submit: (request) => runtime.send(request),
+  submit: (request) => {
+    pendingApprovalHost.invalidate(request.sessionId);
+    return pendingApprovalHost.run(request, () => runtime.send(request));
+  },
   steered: (id) => manualAutomation.steered(id),
   withdrawn: manualAutomation.withdrawn,
   returned(event) {
@@ -1070,10 +1095,24 @@ export const pendingInputHost = createPendingInputHost({
     if (win && !win.isDestroyed()) win.webContents.send(IPC.chatInputReturned, event);
   },
   publish: publishChatMessages,
-  changed(id) {
-    const win = getMainWindow();
-    if (win && !win.isDestroyed()) win.webContents.send(IPC.pendingRecoveryChanged, id);
-  },
+  changed: pendingChanged,
+});
+
+export const pendingApprovalHost: PendingApprovalService = createPendingApprovalService({
+  ...reviewRoots,
+  closing: () => hostShutdownGate.isShuttingDown(),
+  resolve: pendingInputHost.resolve,
+  ordered: pendingInputHost.ordered,
+  available: pendingInputHost.available,
+  running: (id) => runtime.isRouteRunning(id) || pendingInputHost.active(id),
+  changed: pendingChanged,
+  mode: () => committedSettings().permissionMode,
+  permissions: async () => (await ensureBoot()).spine.permissions,
+  rules: (id) => runtime.routePolicyRules(id),
+  planner: createApprovalPlanner({
+    boot: ensureBoot, toggles: () => committedSettings().pluginToggles,
+    recorded: (...args) => runtime.recordedTool(...args),
+  }),
 });
 
 export function stopChatTurn(sessionId: string): void {
@@ -1140,6 +1179,7 @@ export function resendChatTurn(sessionId: string, fromMessageId: string, text: s
 export async function deleteChatSession(sessionId: string): Promise<void> {
   assertRestoreIdle(sessionId);
   if (pendingInputHost.busy(sessionId)) throw new Error("Message submission in progress");
+  pendingApprovalHost.invalidate(sessionId);
   await sessions.deleteAfterDispose(sessionId, async () => {
     stopChatTurn(sessionId);
     await runtime.dispose(sessionId);
@@ -1151,9 +1191,9 @@ export async function deleteChatSession(sessionId: string): Promise<void> {
 
 /** Rejects every unanswered permission ask (app shutdown): pending turns
  *  must not block on dialogs that will never be answered. */
-export function rejectPendingPermissionAsks(): void {
-  for (const pending of pendingAsks.values()) pending.finish("deny");
-  pendingAsks.clear();
+export async function rejectPendingPermissionAsks(): Promise<void> {
+  pendingApprovalHost.dispose();
+  await shutdownPendingAsks(pendingAsks, (id) => runtime.stop(id));
 }
 
 /** Skips every unanswered question card (app shutdown; same rule as asks). */
@@ -1164,6 +1204,7 @@ export function rejectAllPendingQuestions(): void {
 /** Releases every agent session's resources (app shutdown): aborts active
  *  runs, disposes all plugins (MCP child trees included). Never rejects. */
 export async function disposeAllRuntime(): Promise<void> {
+  pendingApprovalHost.dispose();
   await restoreHost?.dispose();
   await runtime.disposeAll();
   await pendingInputHost.settled();

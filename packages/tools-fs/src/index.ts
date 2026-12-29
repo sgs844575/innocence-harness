@@ -7,6 +7,7 @@ import { createWriteTool } from "./write";
 import type { FsPluginConfig } from "./config";
 
 export { createEditTool, editTool } from "./edit";
+export { planFileChange } from "./file-change";
 export { createReadTool } from "./read";
 export {
   createReadFileRegistry,
@@ -21,6 +22,14 @@ export { createWriteTool, writeTool } from "./write";
 export { resolveWithin, walkFiles, IGNORED_DIRS } from "./paths";
 export type { FsPluginConfig } from "./config";
 
+const registered = new WeakMap<object, "Edit" | "Write">();
+
+/** 只认本模块通过内置工厂注册的原实例。工具名、方法拷贝或相同参数都不能替代身份。 */
+export function isFileChangeTool(toolName: "Edit" | "Write", tool: unknown): boolean {
+  return (toolName === "Edit" || toolName === "Write") &&
+    typeof tool === "object" && tool !== null && registered.get(tool) === toolName;
+}
+
 /**
  * Filesystem tools plugin factory — registers Read/Write/Edit/Glob/Grep.
  * The staged default export is THIS factory: hosts assemble the config from
@@ -28,6 +37,7 @@ export type { FsPluginConfig } from "./config";
  * zero-config defaults match the settings defaults.
  */
 export function createFsPlugin(config: FsPluginConfig = {}) {
+  const recoverable = config.allowFileChangeRecovery === true;
   return {
     name: "fs",
     apply(ctx: Context) {
@@ -36,12 +46,22 @@ export function createFsPlugin(config: FsPluginConfig = {}) {
       // 父会话串读。
       const readFileRegistry = createReadFileRegistry();
       ctx.tools.register(createReadTool(readFileRegistry, config));
-      ctx.tools.register(createWriteTool(config));
+      const write = Object.freeze(createWriteTool(config));
+      ctx.tools.register(write);
       // Edit 共享同一已读注册表：not_found 时可诊断“读取后磁盘被外部改动”
       // 的过期读取（并行会话/外部编辑器），给出准确重读指引。
-      ctx.tools.register(createEditTool(readFileRegistry, config));
+      const edit = Object.freeze(createEditTool(readFileRegistry, config));
+      ctx.tools.register(edit);
       ctx.tools.register(createGlobTool(config));
       ctx.tools.register(createGrepTool(config));
+      if (recoverable) {
+        registered.set(write, "Write");
+        registered.set(edit, "Edit");
+      }
+      return () => {
+        registered.delete(write);
+        registered.delete(edit);
+      };
     },
   };
 }

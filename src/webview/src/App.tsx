@@ -1182,6 +1182,7 @@ export function App(): React.JSX.Element {
         }
         return (
           <ChatView
+            onRecoveryApplied={() => setGitTick((tick) => tick + 1)}
             t={t}
             messages={chat.messages}
             historyLoading={chat.historyLoading}

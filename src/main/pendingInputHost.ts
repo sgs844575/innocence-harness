@@ -183,7 +183,7 @@ export function createPendingInputHost(ports: Ports) {
         if (live.has(id) || record.sessionCreatedAt !== session.createdAt) continue;
         const reason = unavailableReason(context, record, true, true) ?? await attachmentReason(context, record);
         items.push({
-          id, version, sessionId, kind, createdAt, text, workspaceRoot,
+          id, version, sessionId, kind, createdAt, order: record.order, text, workspaceRoot,
           source: taskId ? "task" : record.background ? "background" : "main",
           attachments: record.attachments.map(({ name, source }) => ({ name, byteLength: source.byteLength })),
           ...(reason && { reason }),
@@ -256,7 +256,7 @@ export function createPendingInputHost(ports: Ports) {
   }
 
   return {
-    send, command, list, busy, settled,
+    send, command, list, busy, settled, ordered, available, resolve: ports.resolve,
     active: live.active, provisional: live.provisional,
     resend: (id: string, text: string, attachments: readonly AttachmentPart[]) =>
       dispatch(id, text, attachments, ports.nextId(), "queue", ports.resolve(id)),
