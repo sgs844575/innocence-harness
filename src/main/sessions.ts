@@ -26,8 +26,9 @@ import { reconcileTranscript, restoreSessionRecords } from "./sessionStartup";
 import { deleteSessionFiles, recoverSessionDeletions } from "./sessionDeletion";
 import { removeSessionScratchDir } from "./sessionScratch";
 import { TurnReviewArchive } from "./turnReviewArchive";
+import { createPendingInputStore, type PendingInputStore } from "./pendingInputStore";
 import { bindPromptTurn, sessionTurnId } from "./sessionTurnIdentity";
-import { appendSessionMessage, updateSessionMessage } from "./sessionMessages";
+import { appendSessionMessage, applyPromptTitle, updateSessionMessage } from "./sessionMessages";
 import { planSessionRewind, type SessionRewind } from "./sessionRewind";
 import { appendSessionHeader, metaOf, replaceSessionTranscript, type SessionHeader } from "./sessionTranscriptSnapshot";
 import {
@@ -133,13 +134,14 @@ function hydrate(record: SessionRecord): void {
 export function initSessionStore(userDataDir: string, onRepair?: () => void): void {
   storeDir = userDataDir;
   reviews = new TurnReviewArchive(userDataDir);
+  waiting = createPendingInputStore(userDataDir);
   notifyRepair = onRepair;
   sessions.clear();
   order.length = 0;
   fileMap.clear();
   metaOnDisk.clear();
   pendingScan.clear();
-  recoverSessionDeletions(storeDir, undefined, (id) => reviews?.drop(id));
+  recoverSessionDeletions(storeDir, undefined, dropSessionData);
   const { restored, dirty } = restoreSessionRecords(storeDir);
   for (const [id, { record, file, meta, retry }] of restored) {
     sessions.set(id, record);
@@ -154,6 +156,18 @@ export function initSessionStore(userDataDir: string, onRepair?: () => void): vo
 }
 
 let reviews: TurnReviewArchive | undefined;
+let waiting: PendingInputStore | undefined;
+
+export function pendingInputs(): PendingInputStore | undefined {
+  return waiting;
+}
+
+function dropSessionData(id: string) {
+  const reviewsDone = reviews?.drop(id);
+  const inputsDone = waiting?.drop(id);
+  if (reviewsDone && inputsDone) return Promise.all([reviewsDone, inputsDone]).then(() => {});
+  return reviewsDone ?? inputsDone;
+}
 
 export function turnReviews(): TurnReviewArchive | undefined {
   return reviews;
@@ -202,7 +216,7 @@ export async function deleteAfterDispose(id: string, release: () => Promise<void
   try {
     await release();
     deleteSession(id);
-    await reviews?.settled(id);
+    await Promise.all([reviews?.settled(id), waiting?.settled(id)]);
   } finally {
     deleting.delete(id);
   }
@@ -214,7 +228,7 @@ export function deleteSession(id: string): void {
     deleteSessionFiles(storeDir, id, fileMap.get(id), () => {
       const entries = order.filter((key) => key !== id).map((key) => sessionIndexEntryOf(sessions.get(key)!));
       persistSessionIndex(sessionIndexFile(storeDir), entries, true);
-    }, (sessionId) => reviews?.drop(sessionId));
+    }, dropSessionData);
   }
   sessions.delete(id);
   fileMap.delete(id);
@@ -378,6 +392,35 @@ export function appendMessage(id: string, message: ChatMessage, promotedInputId?
   }
   appendSessionMessage(record, message);
   commitMessageList(record);
+}
+
+/** 未确认输入只在当前时间线占位。标题会随元数据写入转录，须等真实入账。 */
+export function appendWaitingPrompt(id: string, prompt: ChatMessage): void {
+  const record = requireSessionHistory(id);
+  appendSessionMessage(record, prompt, true);
+  commitMessageList(record);
+}
+
+export function confirmWaitingPrompt(id: string, prompt: ChatMessage): boolean {
+  const record = sessions.get(id);
+  if (!record?.messages.includes(prompt)) return false;
+  const previous = record.title;
+  applyPromptTitle(record, prompt);
+  if (previous === record.title) return false;
+  commitMessageList(record);
+  return true;
+}
+
+/** 仅撤回本次提交的临时对象。未入账的输入不能在分叉或重写历史时变成正式消息。 */
+export function withdrawUnsent(id: string, prompt: ChatMessage, placeholder?: ChatMessage): number[] {
+  const record = sessions.get(id);
+  if (!record?.messages.includes(prompt)) return [];
+  const indices = [record.messages.indexOf(prompt)];
+  if (placeholder && record.messages.includes(placeholder)) indices.push(record.messages.indexOf(placeholder));
+  record.messages = record.messages.filter((m) => m !== prompt && m !== placeholder);
+  record.messageCount = record.messages.length;
+  commitMessageList(record);
+  return indices;
 }
 
 /** 手动运行真正开始后才发布两条消息。不能排到后来已入队的人工输入之后。 */

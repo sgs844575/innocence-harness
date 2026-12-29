@@ -74,6 +74,10 @@ export interface TurnPersistenceOptions {
    * resolves main and route files alike. Returning null skips persistence.
    */
   fileFor?: (sessionId: string, routeId: string) => string | null;
+  /** 等候接收确认的输入必须独立成行并完成刷盘，发起追加前最后核对一次归属。 */
+  confirmInput?: () => boolean;
+  /** 上次确认写入失败。下一条普通边界也要与可能残留的半行隔开。 */
+  checkTail?: boolean;
   /** Failure reporting (persistence is best-effort, never breaks a turn). */
   log: (level: "warn", msg: string, data?: unknown) => void;
 }
@@ -108,13 +112,37 @@ function enqueueAppend(file: string, write: () => Promise<void>): Promise<void> 
   return next;
 }
 
-async function appendLine(file: string, line: string, promptSignal?: AbortSignal): Promise<void> {
+/** 崩溃可能留下残行或完整但缺换行的末行。保留全部原始字节，只在新行前补分隔。 */
+async function linePrefix(file: string): Promise<string> {
+  const stat = await fs.lstat(file).catch((error) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (!stat) return "";
+  if (!stat.isFile() || stat.nlink !== 1) throw new Error("Invalid transcript");
+  if (!stat.size) return "";
+  const handle = await fs.open(file, "r");
+  try {
+    const tail = Buffer.alloc(1);
+    const { bytesRead } = await handle.read(tail, 0, 1, stat.size - 1);
+    if (bytesRead !== 1) throw new Error("Transcript changed");
+    return tail[0] === 10 ? "" : "\n";
+  } finally {
+    await handle.close();
+  }
+}
+
+async function appendLine(
+  file: string, line: string, promptSignal?: AbortSignal, options?: TurnPersistenceOptions,
+): Promise<void> {
   return enqueueAppend(file, async () => {
     // 只有尚未开始执行的提示可撤销。工具记录和终稿必须原样落盘。
     promptSignal?.throwIfAborted();
     await fs.mkdir(path.dirname(file), { recursive: true });
+    const prefix = options?.confirmInput || options?.checkTail ? await linePrefix(file) : "";
     promptSignal?.throwIfAborted();
-    await fs.appendFile(file, line, "utf8");
+    if (options?.confirmInput && !options.confirmInput()) throw new Error("Inactive transcript");
+    await fs.appendFile(file, prefix + line, options?.confirmInput ? { encoding: "utf8", flush: true } : "utf8");
   });
 }
 
@@ -166,11 +194,11 @@ export async function persistTurn(
             messages,
             completion: input.completion,
           });
-    await appendLine(file, line, promptSignal);
+    await appendLine(file, line, promptSignal, options);
     return true;
   } catch (err) {
     if (promptSignal?.aborted) return false;
-    options.log("warn", "persist failed", String(err));
+    options.log("warn", "persist failed", options.confirmInput ? undefined : String(err));
     return false;
   }
 }
@@ -218,6 +246,7 @@ export async function persistTurnDelta(
     /** Present on the turn's closing row; interim deltas omit it. */
     completion?: TurnCompletion;
   },
+  promptSignal?: AbortSignal,
 ): Promise<boolean> {
   const routeId = input.routeId || DEFAULT_ROUTE_ID;
   if (input.appended.length === 0 && input.completion === undefined) return false;
@@ -236,10 +265,11 @@ export async function persistTurnDelta(
       appended: input.appended,
       ...(input.completion !== undefined ? { completion: input.completion } : {}),
     });
-    await appendLine(file, line);
+    await appendLine(file, line, promptSignal, options);
     return true;
   } catch (err) {
-    options.log("warn", "persist delta failed", String(err));
+    if (promptSignal?.aborted) return false;
+    options.log("warn", "persist delta failed", options.confirmInput ? undefined : String(err));
     return false;
   }
 }

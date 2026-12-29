@@ -16,6 +16,8 @@ export class RuntimeSendQueue {
   private readonly mailboxes = new Map<string, PendingInputMailbox>();
   private readonly steering = new Map<string, ParkedSend[]>();
 
+  constructor(private readonly admit: (key: string, request: RuntimeSendRequest, message: Message) => Promise<boolean>) {}
+
   mailboxFor(key: string): PendingInputMailbox {
     let mailbox = this.mailboxes.get(key);
     if (!mailbox) {
@@ -32,7 +34,9 @@ export class RuntimeSendQueue {
         const message: Message = typeof request.text === "string"
           ? { role: "user", parts: [{ type: "text", text: request.text }] }
           : { role: request.text.role, parts: [...request.text.parts] };
-        this.mailboxFor(key).push(message, parked);
+        this.mailboxFor(key).push(message, parked, request.pendingInput
+          ? (candidate) => this.admit(key, request, candidate)
+          : undefined);
         const steering = this.steering.get(key) ?? [];
         steering.push(parked);
         this.steering.set(key, steering);
@@ -100,11 +104,17 @@ export class RuntimeSendQueue {
     for (const [key, mailbox] of this.mailboxes) {
       if (!matches(key)) continue;
       const pending = new Set(mailbox.drain().map((input) => input.data));
+      const settling: ParkedSend[] = [];
       for (const parked of this.steering.get(key) ?? []) {
-        if (pending.has(parked)) dropped.push(parked);
+        if (parked.request.pendingInput) {
+          // 未晋升的插话没有独立助手占位。尚未触碰的静默保留，已开始认领的等所属回合结清。
+          if (pending.has(parked)) parked.settle();
+          else settling.push(parked);
+        } else if (pending.has(parked)) dropped.push(parked);
         else parked.settle();
       }
-      this.steering.delete(key);
+      if (settling.length) this.steering.set(key, settling);
+      else this.steering.delete(key);
       this.mailboxes.delete(key);
     }
     for (const parked of dropped) {

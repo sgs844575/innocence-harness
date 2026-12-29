@@ -20,7 +20,7 @@ import type { Message, MessagePart, ToolCallPart, ToolResultPart } from "@innoce
 import type { Tool, ToolContext, ToolResult, ToolsService } from "@innocenceharness/harness-tools";
 import { bindSubagentSpawner, type SubagentSpawner } from "@innocenceharness/harness-agent";
 import { formatUnknownError, type AttachmentResolver, type TraceAdapter } from "@innocenceharness/harness-ai-runtime";
-import type { PendingInputMailbox } from "./pending-inputs";
+import { appendPendingInputs, type PendingInputMailbox } from "./pending-inputs";
 import { TurnUsage, type StepUsage } from "./turn-usage";
 import { createStepRunner } from "./provider-step";
 
@@ -131,17 +131,17 @@ export async function runLoop(
     for (let turn = 1; ; turn++) {
       if (signal?.aborted) break;
       turns = turn;
+      lastPrimary = undefined;
 
       // Steer 注入：运行中泊入的用户消息在下一轮模型步之前入账（在飞工具
       // 已于上一轮末尾落定）——每条各自成一个 user 轮，不经消息处理器。
-      const steered = opts.pendingInputs?.drain() ?? [];
-      for (const input of steered) {
-        history.push({ role: "user", parts: [...input.message.parts] });
+      if (opts.pendingInputs?.size()) {
+        await appendPendingInputs(history, opts.pendingInputs, signal);
+        if (signal?.aborted) break;
       }
       // 持久化监听器须在压缩替换历史前捕获所有已入账的引导消息。
       onEvent({ type: "turnStart", turn });
 
-      lastPrimary = undefined;
       const response = await requestStep(history);
       if (!response) {
         aborted = true;

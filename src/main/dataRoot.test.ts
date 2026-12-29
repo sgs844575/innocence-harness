@@ -1,4 +1,6 @@
 // 数据存储位置：目标守卫、应用数据项复制、指针写入与 setDataRoot 编排。
+import sync from "node:fs";
+import { createPendingInputStore } from "./pendingInputStore";
 import { existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -290,4 +292,96 @@ describe("writeDataRootPointer", () => {
     writeDataRootPointer(pointer, "D:\\data\\.innocence");
     expect(JSON.parse(readFileSync(pointer, "utf8"))).toEqual({ root: "D:\\data\\.innocence" });
   });
+});
+
+
+describe("重启投递的数据根归属", () => {
+  it("新根已经处理输入，指针随后损坏时默认根不能重放", async () => {
+    const base = tempRoot();
+    const a = path.join(base, ".innocence");
+    const b = path.join(tempRoot(), ".innocence");
+    initAppDataRoot(a);
+    const source = createPendingInputStore(a);
+    const draft = {
+      sessionId: "s_offline", sessionCreatedAt: 42, workspaceRoot: base, workspaceId: "a".repeat(64),
+      routeId: "main", taskId: "", kind: "queue" as const, text: "keep", attachments: [],
+    };
+    const first = await source.put({ ...draft, turnId: "msg_a" });
+    const second = await source.put({ ...draft, turnId: "msg_b" });
+    const file = path.join("sessions", "2026", "12", "29", "s_offline.jsonl");
+    const original = '{"type":"session-meta","id":"s_offline"}\n';
+    const latest = original + '{"type":"turn","turnId":"msg_new","messages":[{"role":"user","parts":[{"type":"text","text":"keep"}]}]}\n';
+    mkdirSync(path.dirname(path.join(a, file)), { recursive: true });
+    writeFileSync(path.join(a, file), original, "utf8");
+    const pointerFile = path.join(a, "data-root.json");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      expect(await setDataRoot(path.dirname(b), { pointerFile })).toEqual({ ok: true });
+      expect(readDataRootPointer(pointerFile)).toBe(b);
+      const target = createPendingInputStore(b);
+      const claimed = await target.claim(first, "msg_new");
+      expect(claimed).toMatchObject({ state: "claimed" });
+      writeFileSync(path.join(b, file), latest, "utf8");
+      expect(await target.remove(claimed!)).toBe(true);
+      expect(await target.remove(second)).toBe(true);
+      writeFileSync(pointerFile, "{", "utf8");
+      const fallback = createPendingInputStore(readDataRootPointer(pointerFile) ?? defaultDataRoot(base));
+      expect(await fallback.claim(first, "duplicate")).toBeNull();
+      expect(await fallback.claim(second, "discarded")).toBeNull();
+      expect(await fallback.list(first.sessionId)).toMatchObject([{ state: "expired" }, { state: "expired" }]);
+      expect((await setDataRoot(path.dirname(b), { pointerFile })).ok).toBe(false);
+      expect(readFileSync(path.join(b, file))).toEqual(Buffer.from(latest));
+      expect(readFileSync(path.join(a, file))).toEqual(Buffer.from(original));
+      expect(await fallback.claim(first, "again")).toBeNull();
+      expect(readFileSync(pointerFile, "utf8")).toBe("{");
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 30_000);
+
+  it("指针的原子替换未提交，原先的指针与输入不受影响", async () => {
+    const dir = tempRoot();
+    const source = path.join(dir, ".innocence");
+    const pointerFile = path.join(dir, "data-root.json");
+    initAppDataRoot(source);
+    writeDataRootPointer(pointerFile, source);
+    const store = createPendingInputStore(source);
+    const waiting = await store.put({
+      sessionId: "s_write", sessionCreatedAt: 42, workspaceRoot: dir, workspaceId: "b".repeat(64),
+      routeId: "main", taskId: "", kind: "steer", turnId: "msg_a", text: "preserve", attachments: [],
+    });
+    const rename = sync.renameSync;
+    const spy = vi.spyOn(sync, "renameSync").mockImplementation((a, b) => {
+      if (b === pointerFile) throw new Error("read-only");
+      rename(a, b);
+    });
+    try {
+      const parent = tempRoot();
+      expect((await setDataRoot(parent, { pointerFile })).ok).toBe(false);
+      expect(readDataRootPointer(pointerFile)).toBe(source);
+      expect(await store.claim(waiting, "local")).toMatchObject({ state: "claimed" });
+      const dest = createPendingInputStore(path.join(parent, ".innocence"));
+      expect(await dest.claim(waiting, "other")).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  }, 30_000);
+});
+
+
+it("指针已原子发布而回执失败，回读一致时确认成功", () => {
+  const root = tempRoot();
+  const pointer = path.join(root, "data-root.json");
+  const original = sync.renameSync;
+  const spy = vi.spyOn(sync, "renameSync").mockImplementation((a, b) => {
+    original(a, b);
+    if (b === pointer) throw new Error("No receipt");
+  });
+  try {
+    expect(writeDataRootPointer(pointer, root)).toBe(true);
+    expect(readDataRootPointer(pointer)).toBe(root);
+    expect(sync.readdirSync(root)).toEqual(["data-root.json"]);
+  } finally {
+    spy.mockRestore();
+  }
 });

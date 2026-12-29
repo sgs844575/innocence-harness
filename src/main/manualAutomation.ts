@@ -107,5 +107,10 @@ export function createManualAutomation(ports: ManualPorts) {
       for (const slot of pending) if (slot.sessionId === sessionId) slot.index -= 1;
     };
   }
-  return { run, prepare, steered };
+  function withdrawn(sessionId: string, indices: readonly number[]) {
+    for (const slot of pending) {
+      if (slot.sessionId === sessionId) slot.index -= indices.filter((index) => index < slot.index).length;
+    }
+  }
+  return { run, prepare, steered, withdrawn };
 }

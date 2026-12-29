@@ -11,11 +11,15 @@ import { messageText, type ChatMessage } from "../shared/ipc";
  * retitles an untitled session from the first user message (first line,
  * capped at 24 chars, like most chat clients).
  */
-export function appendSessionMessage(record: SessionRecord, message: ChatMessage): void {
+export function appendSessionMessage(record: SessionRecord, message: ChatMessage, provisional = false): void {
   if (message.role === "assistant" && message.streaming) bindSessionTurn(message, message.id);
   record.messages.push(message);
   record.messageCount = record.messages.length;
   record.updatedAt = Date.now();
+  if (!provisional) applyPromptTitle(record, message);
+}
+
+export function applyPromptTitle(record: SessionRecord, message: ChatMessage): void {
   if (record.title === "新会话" && message.role === "user") {
     record.title = messageText(message.parts).split("\n")[0].slice(0, 24) || "新会话";
   }

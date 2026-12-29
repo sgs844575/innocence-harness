@@ -75,7 +75,7 @@ export function forkMessagePrefix(
     if (last?.role === "assistant" && last.streaming === true) {
       return messages.slice(0, -1);
     }
-    return messages;
+    return messages.slice();
   }
   const cut = messages.findIndex((m) => m.id === upToMessageId);
   if (cut < 0) return undefined;

@@ -41,8 +41,8 @@ export function createTurnRestoreHost(options: Options) {
   const writes = new Map<string, Promise<TurnReviewResult>>();
   const transitions = new Set<{ sessionId?: string }>();
   const busy = (sessionId?: string) => sessionId === undefined ? writes.size > 0 : writes.has(sessionId);
-  const inactive = (id: string) => closing.signal.aborted || options.unavailable(id) ||
-    [...transitions].some(({ sessionId }) => sessionId === undefined || sessionId === id);
+  const transitioning = (id: string) => [...transitions].some(({ sessionId }) => sessionId === undefined || sessionId === id);
+  const inactive = (id: string) => closing.signal.aborted || options.unavailable(id) || transitioning(id);
   const ports: TurnRestorePorts = {
     async current(query, record) {
       try {
@@ -83,7 +83,7 @@ export function createTurnRestoreHost(options: Options) {
       query, (scope, record, view, store) => service.decorate(scope, record, view, store),
       (record) => filterTurnReview(options, record),
     ),
-    busy,
+    busy, transitioning,
     /** 任务查找与数据根迁移均为异步操作，从进入到完成期间都不能启动新的还原。 */
     async transition<T>(sessionId: string | undefined, operation: () => Promise<T>): Promise<T> {
       if (busy(sessionId)) throw new Error("File restoration in progress");

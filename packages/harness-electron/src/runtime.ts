@@ -44,10 +44,11 @@ export class HarnessRuntime {
   private readonly buildContexts = new Map<string, RouteBuildContext>();
   private readonly attribution = new PermissionAttribution();
   /** 只追踪已启动落盘的回合，构建中的会话仍由缓存的有界释放机制管理。 */
-  private readonly turnWrites = new Map<string, Promise<void>>();
+  private readonly turnWrites = new Map<string, ReturnType<typeof createTurnWrites>>();
   private readonly closing = new Set<{ sessionId?: string; routeId?: string }>();
   private readonly retiring = new Set<AgentSession>();
-  private readonly sends = new RuntimeSendQueue();
+  private readonly sends = new RuntimeSendQueue((key, request, message) =>
+    this.turnWrites.get(key)?.steer(request, message) ?? Promise.resolve(false));
   private readonly cancellable = new Set<string>();
   /** 会话级上下文计量缓存累计（事件内 cache 是步级值，这里折叠成会话级）。 */
   private readonly contextUsageCache = new Map<string, { inputTokens: number; cachedInputTokens: number }>();
@@ -110,6 +111,17 @@ export class HarnessRuntime {
   async send(request: RuntimeSendRequest): Promise<void> {
     const { signal } = request;
     if (signal?.aborted) return;
+    // 在首次等待或排队前固定接收内容。调用者之后改写原对象不能移除本次认领条件。
+    if (request.pendingInput) {
+      const pending = request.pendingInput;
+      request = {
+        ...request, text: structuredClone(request.text),
+        pendingInput: {
+          claim: pending.claim.bind(pending), stored: pending.stored.bind(pending),
+          ...(pending.current && { current: pending.current.bind(pending) }),
+        },
+      };
+    }
     const routeId = request.routeId || DEFAULT_ROUTE_ID;
     const key = routeCacheKey(request.sessionId, routeId);
     // 清空队列后到达的请求也不能排队，释放期间整场会话或单条路由按原范围拒绝。
@@ -162,9 +174,12 @@ export class HarnessRuntime {
       // 解析来源期间会话可能已释放，迟到的请求不能重新创建转录。
       signal?.throwIfAborted();
       if (this.cache.peek(key)?.session !== agent) throw sessionDisposedError(key);
-      const writes = createTurnWrites(this.options, request, routeId, agent.history);
+      const writes = createTurnWrites(this.options, request, routeId, agent.history, {
+        workspaceRoot: agent.workspaceRoot, signal: controller.signal,
+        current: () => !this.isClosing(key) && this.cache.peek(key)?.session === agent,
+      });
       writer = writes;
-      this.turnWrites.set(key, writes.done);
+      this.turnWrites.set(key, writes);
       routeTrace = this.options.telemetry?.startSessionRoute({
         sessionId: request.sessionId,
         ...(request.taskId ? { taskId: request.taskId } : {}),
@@ -177,11 +192,14 @@ export class HarnessRuntime {
       request.beforePrompt?.(agent.workspaceRoot);
       signal?.throwIfAborted();
       const promptWritten = await writes.prompt();
-      signal?.throwIfAborted();
-      if (request.onTurnStart && !promptWritten && (this.options.persistDir || this.options.transcriptFileFor)) {
+      // 已确认写入的人工输入须结清本轮。清理接收记录期间的停止不能撤回已存的提示。
+      const accepted = !!request.pendingInput && promptWritten;
+      if (!accepted) signal?.throwIfAborted();
+      const requirePrompt = request.pendingInput || (request.onTurnStart && (this.options.persistDir || this.options.transcriptFileFor));
+      if (!promptWritten && requirePrompt) {
         throw new Error("Session prompt could not be saved");
       }
-      if (this.cache.peek(key)?.session !== agent) throw sessionDisposedError(key);
+      if (this.cache.peek(key)?.session !== agent || (accepted && this.isClosing(key))) throw sessionDisposedError(key);
       const meter = this.buildContexts.get(key)?.meter;
       const unsubscribe = agent.on((event) => {
         if (event.type === "turnStart") writes.capture();
@@ -211,11 +229,12 @@ export class HarnessRuntime {
       try {
         request.onTurnStart?.();
         try {
+          if (accepted) controller.signal.throwIfAborted();
           summary = await this.attribution.run(agent, request.messageId, origin, () =>
             runAtTurnBoundary(this.options.runWithTurn, agent, request, routeId, controller.signal, origin));
         } catch (error) {
           // 消息处理器可能在模型循环开始前响应取消。已发布的占位也须收到唯一的终态。
-          if (!request.onTurnStart || !controller.signal.aborted) throw error;
+          if ((!accepted && !request.onTurnStart) || !controller.signal.aborted) throw error;
           summary = { completion: { aborted: true, finishReason: "aborted" as const } };
         }
       } finally {
@@ -225,6 +244,7 @@ export class HarnessRuntime {
       const completion = fatalError
         ? { ...completionBase, finishReason: "error" as const, aborted: false }
         : completionBase;
+      if (accepted && completion.aborted) writes.retainAbortedPrompt();
       await writes.enqueue(completion);
       // 终稿写入时仍可能收到取消。保留已执行的历史，宿主按取消处理，避免误报成功。
       const outcome = signal?.aborted ? { ...completion, finishReason: "aborted" as const, aborted: true } : completion;
@@ -382,12 +402,12 @@ export class HarnessRuntime {
         const prefix = routeKeyPrefix(sessionId);
         this.sends.drop(prefix, this.options.hooks);
         await this.cache.disposeSession(sessionId);
-        await Promise.all([...this.turnWrites].filter(([key]) => key.startsWith(prefix)).map(([, done]) => done));
+        await Promise.all([...this.turnWrites].filter(([key]) => key.startsWith(prefix)).map(([, writes]) => writes.done));
       } else {
         const key = routeCacheKey(sessionId, scope.routeId);
         this.sends.drop(key, this.options.hooks, true);
         await this.cache.dispose(key);
-        await this.turnWrites.get(key);
+        await this.turnWrites.get(key)?.done;
       }
     } finally {
       this.closing.delete(scope);
@@ -401,7 +421,7 @@ export class HarnessRuntime {
     try {
       this.sends.drop("", this.options.hooks);
       await this.cache.disposeAll();
-      await Promise.all(this.turnWrites.values());
+      await Promise.all([...this.turnWrites.values()].map((writes) => writes.done));
     } finally {
       this.attribution.dispose();
       this.closing.delete(scope);

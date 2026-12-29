@@ -24,12 +24,13 @@ import type {
 } from "../shared/ipc";
 import { appDataRoot } from "./appDataRoot";
 
-let store: FsContentStore | undefined;
+let content: { root: string; store: FsContentStore } | undefined;
 
 /** CAS 单例：<dataRoot>/content（懒建，随首次导入/查询创建）。 */
 export function attachmentStore(): FsContentStore {
-  store ??= new FsContentStore(path.join(appDataRoot(), "content"));
-  return store;
+  const root = path.join(appDataRoot(), "content");
+  if (content?.root !== root) content = { root, store: new FsContentStore(root) };
+  return content.store;
 }
 
 /** 导入产物 → 渲染层 DTO（part 为 canonical 安全引用，不含字节）。 */
@@ -164,14 +165,15 @@ async function collectReachableKeys(jsonlRoots: readonly string[]): Promise<Set<
     let entries: import("node:fs").Dirent[];
     try {
       entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
     }
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) await walk(full);
       else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-        const text = await fs.readFile(full, "utf8").catch(() => "");
+        const text = await fs.readFile(full, "utf8");
         for (const match of text.matchAll(KEY_RE)) keys.add(match[0]);
       }
     }
@@ -184,6 +186,7 @@ async function collectReachableKeys(jsonlRoots: readonly string[]): Promise<Set<
 export async function sweepAttachments(
   jsonlRoots: readonly string[],
   log: (level: "info" | "warn", msg: string, data?: unknown) => void,
+  pendingKeys?: () => Promise<Set<string>> | undefined,
 ): Promise<void> {
   try {
     const store = attachmentStore();
@@ -198,7 +201,10 @@ export async function sweepAttachments(
     } catch {
       // 无表/坏表 = 空起点。
     }
+    // 投递先写转录后移除排队记录。按相反顺序取可达集，避免交接时两头漏读。
+    const waiting = await pendingKeys?.();
     const reachable = await collectReachableKeys(jsonlRoots);
+    for (const key of waiting ?? []) reachable.add(key);
     const plan = planAttachmentGc([...entries.keys()], reachable, previous, Date.now());
     for (const key of plan.delete) {
       await store.delete(key).catch(() => undefined);
@@ -208,7 +214,7 @@ export async function sweepAttachments(
     if (plan.delete.length > 0 || plan.mark.length > 0) {
       log("info", "attachments gc", { marked: plan.mark.length, deleted: plan.delete.length, resurrected: plan.resurrect.length });
     }
-  } catch (error) {
-    log("warn", "attachments gc failed", { error: String(error) });
+  } catch {
+    log("warn", "attachments gc failed");
   }
 }

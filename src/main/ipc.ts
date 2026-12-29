@@ -15,20 +15,20 @@ import { registerSubagentSettingsIpc } from "./subagentSettingsIpc";
 import { registerPluginCatalogIpc } from "./pluginCatalogIpc";
 import { registerEditorIpc } from "./editorIpc";
 import { discoverExternalSkills, importSkill, type DiscoveredSkill } from "./skillDiscovery";
-import { importAttachmentFromBytes, importAttachmentFromPath, validateAttachmentsForSend } from "./attachments";
+import { importAttachmentFromBytes, importAttachmentFromPath } from "./attachments";
 import { discoverMcpFile, importMcpServers, parseMcpImport } from "./mcpImport";
 import { authorizeWorkspaceRoot } from "./mcpAuthorization";
 import { TaskIpcChannels } from "../shared/taskIpc";
 import type { AutomationRunOnceRequest, AutomationUpdateRequest } from "../shared/automationIpc";
 import { broadcastTheme, getTheme, setTheme } from "./theme";
 import * as sessions from "./sessions";
+import { registerPendingRecoveryIpc } from "./pendingRecoveryHostIpc";
 import { registerTurnReviewIpc } from "./turnRestoreHostIpc";
 import { estimateSessionCost } from "@innocenceharness/harness-electron";
 import {
   getAgentModes,
   getCommittedHarnessSettings,
   assertSettingsReady,
-  assertRestoreIdle,
   getTurnRestoreHost,
   getHarnessSettings,
   getPluginInventory,
@@ -49,11 +49,11 @@ import {
   permissionActions,
   respondPermission,
   respondQuestion,
-  resendChatTurn,
-  sendChatTurn,
+  acceptResend,
+  pendingInputHost,
   setHarnessSettings,
   getSkillCatalog,
-  activeModelVision,
+  hasRunningAgentTasks,
   stopChatTurn,
   isSessionRunning,
   cancelSubagentRun,
@@ -206,11 +206,12 @@ export function registerIpcHandlers(): void {
   });
   ipcMain.handle(IPC.appSetDataRoot, (_e, parentDir: string) => {
     const review = getTurnRestoreHost();
-    return review.transition(undefined, async () => {
+    if (hasRunningAgentTasks()) return { ok: false, error: "Session busy" };
+    return pendingInputHost.migrate(() => review.transition(undefined, async () => {
       const result = await setDataRoot(parentDir);
       if (result.ok) await review.dispose();
       return result;
-    });
+    }));
   });
 
   // 常规设置「终端字体」：生效字体解析（覆盖/系统终端探测；无 → null）。
@@ -291,6 +292,7 @@ export function registerIpcHandlers(): void {
     broadcastSidebar();
   });
   ipcMain.handle(IPC.messagesList, (_e, sessionId: string) => sessions.listMessages(sessionId));
+  registerPendingRecoveryIpc(() => getMainWindow()?.webContents, () => pendingInputHost);
   registerTurnReviewIpc(() => getMainWindow()?.webContents, () => getTurnRestoreHost());
   // 上下文容量指示器：按会话查当前计量快照（未水合先惰性水合；无 → null）。
   ipcMain.handle(IPC.contextUsageQuery, (_e, sessionId: string) => sessions.getContextUsage(sessionId));
@@ -301,33 +303,11 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.chatSend, (_e, sessionId: string, text: string, userMessageId?: string, attachments?: AttachmentPart[]) => {
     needWindow();
     assertSettingsReady();
-    const trimmed = text.trim();
     const parts = Array.isArray(attachments) ? attachments : [];
-    if (!trimmed && parts.length === 0) throw new Error("empty message");
-    // 附件发送权威门控（件数/形状/CAS 在位/视觉能力/扫描 PDF）——不过即抛
-    // 错，渲染层提示并保留附件（规格 §7：不静默降级、不丢用户选择）。
-    return validateAttachmentsForSend(parts, activeModelVision())
-      .then(() => {
-        assertRestoreIdle(sessionId);
-        // 落账沿用渲染层乐观气泡的 id（见 adoptMessageId），保证后续编辑重发
-        // 的截断能在存储中找到这条用户消息。附件-only 轮也是真实用户轮。
-        sessions.appendMessage(sessionId, {
-          id: sessions.adoptMessageId(sessionId, userMessageId),
-          role: "user",
-          parts: [
-            ...(trimmed ? [{ type: "text" as const, text: trimmed }] : []),
-            ...parts,
-          ],
-          createdAt: Date.now(),
-        });
-        // First user message retitles + reorders the session — push immediately so
-        // the sidebar shows it before the stream completes.
-        broadcastSessions();
-        broadcastSidebar();
-        const messageId = sendChatTurn(sessionId, trimmed, parts);
-        logger.info("chat:send", { sessionId, messageId, attachments: parts.length });
-        return { messageId };
-      });
+    return pendingInputHost.send(sessionId, text, userMessageId, parts).then(({ messageId }) => {
+      logger.info("chat:send", { sessionId, messageId, attachments: parts.length });
+      return { messageId };
+    });
   });
 
   // 附件导入：路径（资源管理器拖放/选择器）与字节（渲染层 File：粘贴/Web 拖
@@ -348,9 +328,10 @@ export function registerIpcHandlers(): void {
   // 编辑重发（替换语义）：主进程截断存储/转录并回退运行时历史后重开一轮；
   // 运行中/任务绑定/未知消息 id 抛错，由渲染层提示并回读存储恢复。
   // newMessageId 为渲染层乐观新气泡的 id，落账沿用同一 id（见 adoptMessageId）。
-  ipcMain.handle(IPC.chatResend, (_e, sessionId: string, fromMessageId: string, text: string, newMessageId?: string) => {
+  ipcMain.handle(IPC.chatResend, async (_e, sessionId: string, fromMessageId: string, text: string, newMessageId?: string) => {
     needWindow();
-    const messageId = resendChatTurn(sessionId, fromMessageId, text, newMessageId);
+    assertSettingsReady();
+    const messageId = await acceptResend(sessionId, fromMessageId, text, newMessageId);
     broadcastSessions();
     broadcastSidebar();
     logger.info("chat:resend", { sessionId, messageId, fromMessageId });
@@ -578,6 +559,7 @@ export function registerIpcHandlers(): void {
   // session, resolves task/route ownership, and delegates mutations to the
   // TaskCommandPort.  The handlers are wired after bridge composition.
   ipcMain.handle(TaskIpcChannels.taskStart, (_e, req) => {
+    if (pendingInputHost.busy(req?.sessionId)) throw new Error("Message submission in progress");
     return getTurnRestoreHost().transition(req?.sessionId, () => requireTaskHandlers().start(req));
   });
   ipcMain.handle(TaskIpcChannels.taskGet, (_e, req) => requireTaskHandlers().getTask(req));

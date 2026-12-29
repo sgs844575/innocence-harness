@@ -165,6 +165,13 @@ export interface RuntimeSendRequest {
    * steer is queued so cancellation never affects another request.
    */
   interactionMode?: InteractionMode;
+  /** 有接收记录的输入须先获本次投递权，真实提示或插话落盘后才通知清理。 */
+  pendingInput?: {
+    claim(target: { kind: "queue" | "steer"; turnId: string; workspaceRoot: string }): Promise<boolean>;
+    /** 认领后、真正追加这一条输入前同步复核投递目标与宿主仍然有效。 */
+    current?(): boolean;
+    stored(): Promise<void>;
+  };
   /** Actual initiator; omitted means a normal main-route turn. */
   origin?: PermissionOrigin;
   /**

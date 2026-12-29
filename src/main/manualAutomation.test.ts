@@ -156,3 +156,19 @@ describe("手动运行旧自动化", () => {
     second.dispose();
   });
 });
+
+
+it("撤回尚未投递的消息不会改变其前方手动任务的位置，后方等待项跟随前移", () => {
+  const { manual, messages } = setup();
+  const first = manual.prepare(target);
+  messages.push({ id: "kept", createdAt: 1, role: "user", parts: [] });
+  messages.push({ id: "queued", createdAt: 2, role: "user", parts: [] });
+  messages.push({ id: "pending", createdAt: 3, role: "assistant", parts: [] });
+  const later = manual.prepare({ ...target, messageId: "later" });
+  messages.splice(1, 2);
+  manual.withdrawn("other", [0]);
+  manual.withdrawn("chat", [1, 2]);
+  first.start();
+  later.start();
+  expect(messages.map((m) => m.id)).toEqual(["reply_prompt", "reply", "kept", "later_prompt", "later"]);
+});

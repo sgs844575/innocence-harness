@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createPendingInputMailbox, createRunLoop } from "../src";
 import { PermissionEngine } from "@innocenceharness/harness-permissions";
 import { Context } from "@innocenceharness/kernel";
@@ -90,10 +90,59 @@ async function setup(turns: Turn[], observeEvent?: (event: HarnessEvent) => void
     pendingInputs,
     compactor,
   });
-  return { requests, history, pendingInputs, run: (text: string) => loop(textMessage("user", text)) };
+  return { requests, history, pendingInputs, run: (text: string, signal?: AbortSignal) => loop(textMessage("user", text), { signal }) };
 }
 
 describe("runLoop steer mailbox", () => {
+  it("只在实际追加前等待准入，拒绝和异常不污染前后相邻消息", async () => {
+    const { history, requests, pendingInputs, run } = await setup([{ text: "answer" }]);
+    const snapshots: string[][] = [];
+    const admit = async () => {
+      await Promise.resolve();
+      snapshots.push(history.map(messageText));
+      return true;
+    };
+    pendingInputs.push(textMessage("user", "one"), undefined, admit);
+    pendingInputs.push(textMessage("user", "not accepted"), undefined, async () => false);
+    pendingInputs.push(textMessage("user", "private"), undefined, async () => { throw new Error("private"); });
+    pendingInputs.push(textMessage("user", "two"), undefined, admit);
+    await run("start");
+    expect(snapshots).toEqual([["start"], ["start", "one"]]);
+    expect(requests).toEqual([["start", "one", "two"]]);
+    expect(history.map(messageText)).toEqual(["start", "one", "two", "answer"]);
+    expect(pendingInputs.size()).toBe(0);
+  });
+
+  it("停止后尚未认领的插话留在信箱，直接取回也不认领", async () => {
+    const { history, requests, pendingInputs, run } = await setup([{ text: "unused" }]);
+    const stop = new AbortController();
+    const later = vi.fn(async () => true);
+    pendingInputs.push(textMessage("user", "stopped"), undefined, async () => {
+      stop.abort();
+      return false;
+    });
+    pendingInputs.push(textMessage("user", "later"), "queued", later);
+    const result = await run("start", stop.signal);
+    expect(result.aborted).toBe(true);
+    expect(history.map(messageText)).toEqual(["start"]);
+    expect(requests).toEqual([]);
+    expect(pendingInputs.drain().map((input) => input.data)).toEqual(["queued"]);
+    expect(later).not.toHaveBeenCalled();
+  });
+
+  it("等待准入期间新到的输入不抢入已开始处理的批次", async () => {
+    const { requests, pendingInputs, run } = await setup([{ text: "answer" }]);
+    const late = vi.fn(async () => true);
+    pendingInputs.push(textMessage("user", "one"), undefined, async () => {
+      pendingInputs.push(textMessage("user", "later"), undefined, late);
+      return true;
+    });
+    await run("start");
+    expect(requests).toEqual([["start", "one"]]);
+    expect(pendingInputs.size()).toBe(1);
+    expect(late).not.toHaveBeenCalled();
+  });
+
   it("轮次开始监听器在压缩前即可读取本次注入的全部九条引导", async () => {
     const steers = Array.from({ length: 9 }, (_, index) => "steer-" + index);
     const snapshots: string[][] = [];

@@ -27,8 +27,8 @@ import {
   type HarnessSettings as PkgSettings,
   type ModelInfo,
 } from "@innocenceharness/harness-electron";
-import { IPC, attachmentPartsOf, type AgentModeInfo, type AttachmentPart, type ChatQuestionEvent, type ChatQuestionResponse, type ModelConnectionResult, type PluginInventory, type SkillInfo } from "../shared/ipc";
-import type { Message } from "@innocenceharness/harness-session";
+import { IPC, attachmentPartsOf, type AgentModeInfo, type ChatAutomationStartedEvent, type ChatQuestionEvent, type ChatQuestionResponse, type ModelConnectionResult, type PluginInventory, type SkillInfo } from "../shared/ipc";
+import { createPendingInputHost } from "./pendingInputHost";
 import { attachmentStore, createAttachmentResolver } from "./attachments";
 import type { PluginBoot } from "./pluginBoot";
 import { createSessionComposition } from "./pluginBoot";
@@ -55,7 +55,7 @@ import { createSendToTeammate } from "./teammatePort";
 import { accountTokensRoot, createMcpAuthorizationPort } from "./accountAuth";
 import { sessionHasFinishedTurn, summarizeSessionUsage } from "./sessionUsage";
 import * as sessions from "./sessions";
-import { ensureSessionScratchDir } from "./sessionScratch";
+import { ensureSessionScratchDir, sessionScratchDir } from "./sessionScratch";
 import { createTurnReviewCapture } from "./turnReviewCapture";
 import { saveTurnReview } from "./turnReviewQuery";
 import { createTurnRestoreHost, type TurnRestoreHost } from "./turnRestoreHost";
@@ -233,17 +233,22 @@ const manualAutomation = createManualAutomation({
   binding: (id) => sessionTaskRoutes.get(id),
   fallbackRoot: () => committedSettings().workspaceRoot,
   getRoute: (taskId, routeId) => getTaskBridge().getRoute(taskId, routeId),
-  publish(event) {
+  publish: publishChatMessages,
+});
+
+function publishChatMessages(event?: ChatAutomationStartedEvent) {
+  // 真实启动后才插入一对消息，保留当前输入框与聊天流顺序。
+  if (event) {
     sessions.insertAutomationTurn(event.sessionId, event.index, event.prompt, event.assistant);
     const win = getMainWindow();
     if (win && !win.isDestroyed()) {
       const messageOrder = sessions.listMessages(event.sessionId).map((message) => message.id);
       win.webContents.send(IPC.chatAutomationStarted, { ...event, messageOrder });
     }
-    broadcastSessions();
-    broadcastSidebar();
-  },
-});
+  }
+  broadcastSessions();
+  broadcastSidebar();
+}
 
 export const runAutomationOnce = manualAutomation.run;
 
@@ -331,7 +336,7 @@ export function getBackgroundJobs(): BackgroundJobsFacade {
       broadcastSidebar();
       return session;
     },
-    // 与 chat:send / sendChatTurn 同形的落账（含广播），令钩子更新与侧边
+    // 与 chat:send 同形的落账（含广播），令钩子更新与侧边
     // 排序对后台回合同样生效。
     appendUserMessage: (sessionId, text) => {
       sessions.appendMessage(sessionId, {
@@ -880,12 +885,12 @@ export function applyHostSettingsSideEffects(): void {
 
 /** 重启前使用运行时全量状态，不依赖当前活动会话或任务绑定。 */
 export function hasRunningAgentTasks(): boolean {
-  return runtime.hasRunningRoutes() || restoreHost?.busy() === true;
+  return runtime.hasRunningRoutes() || pendingInputHost.busy() || restoreHost?.busy() === true;
 }
 
 /** 会话是否有存活回合（主路由 + 任务绑定路由；自动归档的排除条件）。 */
 export function isSessionRunning(sessionId: string): boolean {
-  if (restoreHost?.busy(sessionId)) return true;
+  if (restoreHost?.busy(sessionId) || pendingInputHost.busy(sessionId) || pendingInputHost.active(sessionId)) return true;
   if (runtime.isRouteRunning(sessionId)) return true;
   const binding = sessionTaskRoutes.get(sessionId);
   return binding !== undefined && runtime.isRouteRunning(sessionId, binding.routeId);
@@ -1012,7 +1017,7 @@ export function getTurnRestoreHost(): TurnRestoreHost {
   return restoreHost ??= createTurnRestoreHost({
     ...reviewRoots,
     fallbackRoot: () => committedSettings().workspaceRoot,
-    unavailable: (id) => !taskScanReady || hostShutdownGate.isShuttingDown() || !settingsRecovery.ready ||
+    unavailable: (id) => pendingInputHost.busy(id) || !taskScanReady || hostShutdownGate.isShuttingDown() || !settingsRecovery.ready ||
       sessionTaskRoutes.has(id) || persistedTaskSessions.has(id) || runtime.isRouteRunning(id),
     mode: () => committedSettings().permissionMode,
     permissions: async () => (await ensureBoot()).spine.permissions,
@@ -1035,67 +1040,36 @@ export function getTaskHandle(taskId: string): { sessionId: string } | undefined
   return handle ? { sessionId: handle.sessionId } : undefined;
 }
 
-/** Starts an agent turn; returns the assistant message id immediately. Plain
- * chat turns run on the main route without task identity; a session with a
- * live task binding sends on the task's active route. A send while the route
- * runs is queued or steered by the runtime per the interactionMode setting:
- * queued turns get their assistant placeholder up front (it streams when the
- * turn starts); a steered message merges into the running turn, so its
- * placeholder is skipped unless the runtime upgrades it to a queued
- * follow-up (onDisposition) when the run settles without draining it. */
-export function sendChatTurn(sessionId: string, text: string, attachments: readonly AttachmentPart[] = []): string {
-  const id = messageId();
-  let placeholderAppended = false;
-  let promoteSteer: (() => void) | undefined;
-  let steeredInputId: string | undefined;
-  const ensureAssistantPlaceholder = () => {
-    if (placeholderAppended) return;
-    placeholderAppended = true;
-    sessions.appendMessage(sessionId, {
-      id,
-      role: "assistant",
-      parts: [],
-      createdAt: Date.now(),
-      streaming: true,
-    }, steeredInputId);
-    broadcastSessions();
-  };
-  const binding = sessionTaskRoutes.get(sessionId);
-  // 附件轮：canonical Message 直接进 runtime.send（处理器链照走——技能展开
-  // 保留附件 parts，plugin-attachments 复验形状；附件-only 轮为真实用户轮）。
-  const input: string | Message = attachments.length === 0
-    ? text
-    : {
-        role: "user",
-        parts: [
-          ...(text ? [{ type: "text" as const, text }] : []),
-          ...attachments,
-        ],
-      };
-  void runtime.send({
-    sessionId,
-    taskId: binding?.taskId ?? "",
-    routeId: binding?.routeId ?? DEFAULT_ROUTE_ID,
-    text: input,
-    messageId: id,
-    interactionMode: settings.interactionMode ?? "queue",
-    // 同步落定通知：started/queued 立即落助手占位（与既有行为一致）；
-    // steered 跳过——并入在跑回合；运行结束未消费被升级为 queued 时补落。
-    onDisposition: (disposition) => {
-      if (disposition === "steered") {
-        steeredInputId = sessions.placeSteeredInput(sessionId);
-        promoteSteer = manualAutomation.steered(sessionId);
-        return;
-      }
-      if (disposition === "queued") {
-        promoteSteer?.();
-        promoteSteer = undefined;
-      }
-      ensureAssistantPlaceholder();
-    },
-  });
-  return id;
-}
+export const pendingInputHost = createPendingInputHost({
+  nextId: messageId,
+  vision: activeModelVision,
+  mode: () => committedSettings().interactionMode ?? "queue",
+  running: (id) => runtime.isRouteRunning(id, sessionTaskRoutes.get(id)?.routeId),
+  unavailable: (id) => !settingsRecovery.ready || hostShutdownGate.isShuttingDown() ||
+    !!restoreHost?.busy(id) || !!restoreHost?.transitioning(id),
+  resolve(id) {
+    const binding = sessionTaskRoutes.get(id);
+    const taskId = binding?.taskId ?? "";
+    const routeId = binding?.routeId ?? DEFAULT_ROUTE_ID;
+    const route = binding && getTaskBridge().getRoute(taskId, routeId);
+    const root = binding
+      ? (route?.sessionId === id && route.taskId === taskId && route.routeId === routeId ? route.workspaceRoot : "")
+      : sessions.requireSessionHistory(id).workspaceRoot || committedSettings().workspaceRoot || sessionScratchDir(id);
+    return {
+      taskId, routeId, workspaceRoot: root && path.isAbsolute(root) ? path.normalize(root) : "",
+      background: !taskId && backgroundIsolatedSessions.has(id),
+      recoverable: taskScanReady && !binding && !persistedTaskSessions.has(id),
+    };
+  },
+  submit: (request) => runtime.send(request),
+  steered: (id) => manualAutomation.steered(id),
+  withdrawn: manualAutomation.withdrawn,
+  publish: publishChatMessages,
+  changed(id) {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) win.webContents.send(IPC.pendingRecoveryChanged, id);
+  },
+});
 
 export function stopChatTurn(sessionId: string): void {
   cancelPendingAsks(pendingAsks, sessionId);
@@ -1121,13 +1095,27 @@ export function cancelSubagentRun(sessionId: string, childId: string): boolean {
  * persisted user message so a later resend can find it. Returns the new
  * assistant message id.
  */
-export function resendChatTurn(sessionId: string, fromMessageId: string, text: string, newMessageId?: string): string {
+function checkRewind(sessionId: string, fromMessageId: string, text: string) {
   assertSettingsReady();
   assertRestoreIdle(sessionId);
+  if (hostShutdownGate.isShuttingDown() || restoreHost?.transitioning(sessionId)) throw new Error("Session unavailable");
   if (runtime.isRouteRunning(sessionId)) throw new Error("session is streaming");
   if (sessionTaskRoutes.has(sessionId)) throw new Error("task-bound session cannot rewind");
+  if (!text.trim()) throw new Error("empty message");
+  const { messages } = sessions.requireSessionHistory(sessionId);
+  if (!messages.some((m) => m.id === fromMessageId)) throw new Error("message not found");
+}
+
+/** 重发前先让旧队列失效。发布期间遇到关闭或写入失败，旧请求也不会被错误重投。 */
+export function acceptResend(sessionId: string, fromMessageId: string, text: string, newMessageId?: string) {
+  return pendingInputHost.rewind(sessionId,
+    () => checkRewind(sessionId, fromMessageId, text),
+    () => resendChatTurn(sessionId, fromMessageId, text, newMessageId));
+}
+
+export function resendChatTurn(sessionId: string, fromMessageId: string, text: string, newMessageId?: string): string {
+  checkRewind(sessionId, fromMessageId, text);
   const trimmed = text.trim();
-  if (!trimmed) throw new Error("empty message");
   const preserved = attachmentPartsOf(
     sessions.listMessages(sessionId).find((m) => m.id === fromMessageId)?.parts ?? [],
   );
@@ -1140,12 +1128,13 @@ export function resendChatTurn(sessionId: string, fromMessageId: string, text: s
     parts: [{ type: "text", text: trimmed }, ...preserved],
     createdAt: Date.now(),
   });
-  return sendChatTurn(sessionId, trimmed, preserved);
+  return pendingInputHost.resend(sessionId, trimmed, preserved);
 }
 
 /** 转录与索引提交删除之后再解除任务绑定。失败时原会话仍须保留重发保护。 */
 export async function deleteChatSession(sessionId: string): Promise<void> {
   assertRestoreIdle(sessionId);
+  if (pendingInputHost.busy(sessionId)) throw new Error("Message submission in progress");
   await sessions.deleteAfterDispose(sessionId, async () => {
     stopChatTurn(sessionId);
     await runtime.dispose(sessionId);
@@ -1172,6 +1161,7 @@ export function rejectAllPendingQuestions(): void {
 export async function disposeAllRuntime(): Promise<void> {
   await restoreHost?.dispose();
   await runtime.disposeAll();
+  await pendingInputHost.settled();
 }
 
 /** Flushes and releases the host-owned tracing processors during app shutdown. */

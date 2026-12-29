@@ -49,7 +49,7 @@ import { createMainAppLifecycle } from "./mainAppLifecycle";
 import { createOwnedShutdown } from "./ownedShutdown";
 import { registerIpcHandlers } from "./ipc";
 import { initComputerActivity, disposeComputerActivity } from "./computerActivity";
-import { initSessionStore, getSession, getSidebarState, archiveSession, listSessionsForAutoArchive } from "./sessions";
+import { initSessionStore, getSession, getSidebarState, archiveSession, listSessionsForAutoArchive, pendingInputs } from "./sessions";
 import { legacyTranscriptsRoot, sessionsRoot } from "./sessionFiles";
 import { attachmentStore, sweepAttachments } from "./attachments";
 import { buildAppMenu } from "./menu";
@@ -208,6 +208,7 @@ if (!gotLock) {
       void sweepAttachments(
         [sessionsRoot(appDataRoot()), legacyTranscriptsRoot(appDataRoot())],
         (level, msg, data) => logger[level](msg, data),
+        () => pendingInputs()?.attachmentKeys(),
       );
 
       // 自定义 CA：渲染层证书的兜底校验链（Chromium 默认结果有效时不受影

@@ -4,11 +4,14 @@
 // 迁移后必须重启才生效。守卫/复制/指针写入是纯 Node（可测），Electron 接
 // 触点集中在重启尾段。
 import { app } from "electron";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { appDataRoot } from "./appDataRoot";
 import { APP_DATA_ENTRIES, defaultDataRoot } from "./userDataRoot";
 import { copyTurnReviews } from "./turnReviewMigration";
+import { copyPendingInputStore } from "./pendingInputStore";
+import { copyAttachmentContent } from "./pendingAttachments";
 
 export interface DataRootInfo {
   path: string;
@@ -64,11 +67,20 @@ export function guardDataRootTarget(parentDir: unknown, currentRoot: string): Da
 
 /**
  * 把当前根中的应用自有数据项复制到新根（缺项跳过；force 覆盖同名目标）。
- * 任何一项失败即抛错——调用方回报失败且不重启；部分复制可接受，原根不动。
+ * 先比对两端的待处理记录，再复制同名转录，最后转移投递权并发布指针。
  */
-export async function copyAppDataEntries(sourceRoot: string, targetRoot: string): Promise<void> {
+export async function copyAppDataEntries(sourceRoot: string, targetRoot: string, commit?: () => void): Promise<void> {
+  await copyPendingInputStore(sourceRoot, targetRoot, commit, () => copyContents(sourceRoot, targetRoot));
+}
+
+async function copyContents(sourceRoot: string, targetRoot: string) {
   for (const entry of APP_DATA_ENTRIES) {
+    if (entry === "pending-inputs") continue;
     const source = path.join(sourceRoot, entry);
+    if (entry === "content") {
+      if (fs.lstatSync(source, { throwIfNoEntry: false })) await copyAttachmentContent(sourceRoot, targetRoot);
+      continue;
+    }
     if (!fs.existsSync(source)) continue;
     const target = path.join(targetRoot, entry);
     await fs.promises.mkdir(path.dirname(target), { recursive: true });
@@ -80,10 +92,38 @@ export async function copyAppDataEntries(sourceRoot: string, targetRoot: string)
   }
 }
 
-/** 指针文件写入（默认根下 data-root.json；userDataRoot.readDataRootPointer 消费）。 */
-export function writeDataRootPointer(pointerFile: string, root: string): void {
+/** 只有确认未发布才抛错并允许退回原目录。回执不明时保留源端禁投标记。 */
+export function writeDataRootPointer(pointerFile: string, root: string): boolean {
   fs.mkdirSync(path.dirname(pointerFile), { recursive: true });
-  fs.writeFileSync(pointerFile, JSON.stringify({ root }), "utf8");
+  const previous = fs.lstatSync(pointerFile, { throwIfNoEntry: false });
+  if (previous && (!previous.isFile() || previous.nlink !== 1)) throw new Error("Invalid data root pointer");
+  const temp = pointerFile + "." + randomUUID() + ".tmp";
+  const content = JSON.stringify({ root });
+  const fd = fs.openSync(temp, "wx", 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, content, "utf8");
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    try {
+      fs.renameSync(temp, pointerFile);
+    } catch (error) {
+      // 临时文件仍在原位置，原子更名没有提交。其余情况只接受完全相同的指针。
+      let uncommitted = false;
+      try {
+        uncommitted = !!fs.lstatSync(temp, { throwIfNoEntry: false });
+        if (!uncommitted) return fs.readFileSync(pointerFile, "utf8") === content;
+      } catch {
+        return false;
+      }
+      throw error;
+    }
+    return true;
+  } finally {
+    try { fs.unlinkSync(temp); } catch { /* 已完成更名或临时文件被占用。 */ }
+  }
 }
 
 /**
@@ -100,12 +140,11 @@ export async function setDataRoot(
   const guard = guardDataRootTarget(parentDir, current);
   if (!guard.ok) return { ok: false, error: guard.error };
   try {
-    await copyAppDataEntries(current, guard.target);
-  } catch (error) {
-    return { ok: false, error: String(error) };
-  }
-  try {
-    writeDataRootPointer(options?.pointerFile ?? path.join(defaultDataRoot(), "data-root.json"), guard.target);
+    let confirmed = false;
+    await copyAppDataEntries(current, guard.target, () => {
+      confirmed = writeDataRootPointer(options?.pointerFile ?? path.join(defaultDataRoot(), "data-root.json"), guard.target);
+    });
+    if (!confirmed) return { ok: false, error: "Could not confirm data root" };
   } catch (error) {
     return { ok: false, error: String(error) };
   }
