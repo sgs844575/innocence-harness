@@ -174,6 +174,7 @@ describe("event broadcast", () => {
 
   it("stamps the emitting session id as the second bus argument", async () => {
     const ctx = await withSession();
+    expect(ctx.session.sessionId).toBe("sess-test");
     const attributed: Array<{ event: HarnessEvent; sessionId?: string }> = [];
     ctx.on("harness/event", (event, sessionId) => attributed.push({ event, sessionId }));
     ctx.session.emit({ type: "done", turns: 1 });

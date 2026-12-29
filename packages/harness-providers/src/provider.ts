@@ -33,9 +33,18 @@ export type Delta =
     }
   | { type: "usage"; inputTokens: number; outputTokens: number };
 
+/** 单个模型步独占的配置。摘要和主请求共用，响应处理结束后由循环释放。 */
+export interface ProviderStep {
+  provider: Provider;
+  limits?: { contextWindow?: number; maxInput?: number; maxOutput?: number };
+  inputImage?: boolean;
+  release?(): void | Promise<void>;
+}
+
 export interface Provider {
   /** Stable identifier, e.g. "openai", "anthropic", "mock". */
   id: string;
   capabilities?: Readonly<Record<string, boolean | "unknown">>;
+  resolveStep?(signal?: AbortSignal): Promise<ProviderStep>;
   chat(req: ChatRequest): AsyncIterable<Delta>;
 }

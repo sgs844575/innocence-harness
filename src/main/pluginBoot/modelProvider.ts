@@ -2,7 +2,7 @@ import {
   modelRequestSettings, resolveActive, selectMockGreeting, unsupportedModelRequest,
   type HarnessSettings, type ModelInvocationOptions, type ProviderProfile,
 } from "@innocenceharness/harness-electron";
-import type { ApiFormat, Provider, ProviderModel } from "@innocenceharness/harness-providers";
+import type { ApiFormat, Provider, ProviderModel, ProviderStep } from "@innocenceharness/harness-providers";
 import { createMockProvider } from "@innocenceharness/provider-mock";
 import type { PluginBoot } from "./compose";
 
@@ -51,6 +51,7 @@ export async function resolveStagedProvider(
   boot: Pick<PluginBoot, "importPlugin">,
   profile: NativeProviderProfile,
   selection?: ModelInvocationOptions | string,
+  signal?: AbortSignal,
 ): Promise<ModelBackedProvider> {
   const factoryId: Record<NativeProviderProfile["kind"], string> = {
     openai: "provider-openai",
@@ -59,6 +60,7 @@ export async function resolveStagedProvider(
   };
   const id = factoryId[profile.kind];
   const factory = asStagedModelFactory(await boot.importPlugin(id), id);
+  signal?.throwIfAborted();
   return modelBackedProvider(factory({
     id: profile.id,
     apiKey: profile.apiKey || undefined,
@@ -74,7 +76,7 @@ export async function resolveStagedProvider(
 export async function buildProviderFromSettings(
   boot: Pick<PluginBoot, "importPlugin">,
   settings: HarnessSettings,
-  options?: { systemLocale?: string },
+  options?: { systemLocale?: string; signal?: AbortSignal },
 ): Promise<ModelBackedProvider | Provider> {
   const active = resolveActive(settings);
   const mockProvider = () =>
@@ -100,5 +102,46 @@ export async function buildProviderFromSettings(
     apiKey: active.apiKey,
     baseURL: active.baseURL,
     model: active.model,
-  }, selection);
+  }, selection, options?.signal);
+}
+
+/** 路由只持有解析入口。按步固定已提交的选择，不在注册表缓存具体模型或凭据。 */
+export function createLiveModelProvider(
+  boot: Pick<PluginBoot, "importPlugin">,
+  current: () => HarnessSettings,
+  systemLocale?: () => string,
+): Provider & Required<Pick<Provider, "resolveStep">> {
+  async function resolveStep(signal?: AbortSignal): Promise<ProviderStep> {
+    signal?.throwIfAborted();
+    try {
+      const snapshot = current();
+      const { activeProfileId, activeModel } = snapshot;
+      const selected = snapshot.profiles.find((profile) => profile.id === activeProfileId)
+        ?.models.find((entry) => entry.id === activeModel);
+      const limits = {
+        contextWindow: selected?.contextWindow, maxInput: selected?.maxInput, maxOutput: selected?.maxOutput,
+      };
+      // 解析器在首次异步加载前已复制请求选项，包括嵌套参数。工厂落地后不再读取设置。
+      const provider = await buildProviderFromSettings(boot, snapshot, { systemLocale: systemLocale?.(), signal });
+      signal?.throwIfAborted();
+      if (!("model" in provider)) return { provider, inputImage: false };
+      if (!selected || provider.model.providerId !== activeProfileId || provider.model.modelId !== activeModel) {
+        throw new Error("Model identity mismatch");
+      }
+      return { provider, limits, inputImage: provider.model.capabilities?.inputImage === true };
+    } catch {
+      signal?.throwIfAborted();
+      // 工厂异常可能包含地址、认证参数或用户自定义字段。
+      throw new Error("Model configuration unavailable");
+    }
+  }
+  return {
+    id: "session-model",
+    resolveStep,
+    async *chat(request) {
+      const step = await resolveStep(request.signal);
+      try { yield* step.provider.chat(request); }
+      finally { await step.release?.(); }
+    },
+  };
 }

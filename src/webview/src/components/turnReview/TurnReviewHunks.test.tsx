@@ -123,7 +123,8 @@ describe("区块选择与审批", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("记录或审批已失效");
       expect(command).toHaveBeenLastCalledWith(answer(false));
       expect(screen.queryByRole("dialog")).toBeNull();
-      expect(load).toHaveBeenCalledTimes(2);
+      // 提示在渲染时出现，新请求由随后的副作用发出。
+      await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
     },
   );
 

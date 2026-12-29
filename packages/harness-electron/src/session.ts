@@ -6,6 +6,7 @@
 // Home: the harness-electron host-adapter package (the Electron shell's
 // runtime glue) — the session family moved here when the retired core package
 // was deleted; the module itself stays host-agnostic (no Electron imports).
+import { addAbortListener } from "node:events";
 import type { RunLoopFunction } from "@innocenceharness/harness-agent-loop";
 import { nextRouteId, nextSessionId, type ExecutionScopeIdentity } from "@innocenceharness/harness-tools";
 import type { HarnessEventListener, Message } from "@innocenceharness/harness-session";
@@ -36,6 +37,7 @@ export class AgentSession {
   readonly registry: SessionRegistryView;
   readonly permission: PermissionEngine;
   readonly provider: Provider;
+  readonly liveSettings: boolean;
   readonly workspaceRoot: string;
   /** Normalized prompt-assembly inputs (kernel-provided; see SessionKernel). */
   readonly agentMode: string;
@@ -71,6 +73,7 @@ export class AgentSession {
     this.registry = kernel.view;
     this.permission = kernel.services.permissions.engine;
     this.provider = kernel.provider;
+    this.liveSettings = kernel.liveSettings;
     this.workspaceRoot = options.workspaceRoot;
     this.agentMode = kernel.agentMode;
     this.traits = kernel.traits;
@@ -103,7 +106,9 @@ export class AgentSession {
     // HarnessEvent traffic flows over the kernel bus: the session service
     // emits, this root-level subscription fans out to the on() listeners and
     // keeps the error-to-logger semantics.
-    kernel.ctx.on("harness/event", (event) => {
+    kernel.ctx.on("harness/event", (event, source) => {
+      // 启动根下的路由共用总线，外部会话名或路由名都不能代替本次挂载的身份。
+      if (source !== sessionId) return;
       for (const listener of this.listeners) listener(event);
       if (event.type === "permission" && options.permissionEvent) {
         options.permissionEvent(toRuntimePermissionEvent(event));
@@ -137,6 +142,8 @@ export class AgentSession {
       spawnerSessionFactory: (materials) => createSpawnerChildSession(sessionOptions, materials),
       lifecycle: sessionOptions.lifecycle,
     });
+    // 子代理也不能继承动态会话首次配置的限制。
+    if (kernel.liveSettings) delete sessionOptions.compaction;
     return new AgentSession(sessionOptions, kernel, sessionId, spine);
   }
 
@@ -195,10 +202,8 @@ export class AgentSession {
     const canonical = canonicalUserMessage(input);
     const abort = new AbortController();
     this.abort = abort;
-    if (signal) {
-      if (signal.aborted) abort.abort();
-      else signal.addEventListener("abort", () => abort.abort(), { once: true });
-    }
+    if (signal?.aborted) abort.abort();
+    const relay = signal && !signal.aborted ? addAbortListener(signal, () => abort.abort()) : undefined;
     const sessionId = scopePatch.sessionId ?? this.sessionId;
     const runScope: ExecutionScopeIdentity = {
       sessionId,
@@ -215,6 +220,7 @@ export class AgentSession {
     try {
       return await running;
     } finally {
+      relay?.[Symbol.dispose]();
       this.activeRun = undefined;
       this.abort = undefined;
     }

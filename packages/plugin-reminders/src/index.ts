@@ -19,6 +19,8 @@ export { reminderTemplates } from "./templates";
 export interface RemindersPluginOptions {
   /** Reads the current permission mode; called once per processed turn. */
   getPermissionMode: () => string;
+  /** 权限引擎仍认可当前计划时，避免重复要求呈报。 */
+  isPlanApproved?: () => boolean;
   /**
    * Reads the session's cumulative token usage (host-maintained accumulator
    * or store derivation); absent means the composition has no usage source
@@ -231,6 +233,7 @@ export function createRemindersPlugin(options: RemindersPluginOptions): Reminder
           const state: ReminderState = {
             provider: { id: context.provider?.id ?? "unknown" },
             permissionMode: options.getPermissionMode(),
+            planApproved: options.isPlanApproved?.() === true,
             firstTurn,
             ownerSession,
             // History is an optional context member: hosts and fakes that

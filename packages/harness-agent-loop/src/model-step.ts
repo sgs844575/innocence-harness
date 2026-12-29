@@ -15,6 +15,7 @@ interface ModelStep {
 interface ModelStepRequest {
   model?: ProviderModel;
   allowTools: boolean;
+  inputImage?: boolean;
   usage: StepUsage;
   provider: Provider;
   system: string;
@@ -27,12 +28,23 @@ interface ModelStepRequest {
 }
 
 /** 旧提供方直接读取消息，剥离宿主关联字段，保留模型原编号以及同名的工具参数。 */
-function legacyProviderHistory(messages: Message[]): Message[] {
+function legacyProviderHistory(messages: Message[], inputImage?: boolean): Message[] {
   return messages.map(({ role, parts }) => ({
     role,
-    parts: parts.map((part) => {
+    parts: parts.map((part): MessagePart => {
+      if (inputImage === false && part.type === "attachment") {
+        const representations = part.representations.filter((item) => item.kind !== "image");
+        if (representations.length < part.representations.length) {
+          return representations.length ? { ...part, representations }
+            : { type: "text", text: `[Image attachment "${part.name}" omitted: image input is disabled.]` };
+        }
+      }
       if (part.type !== "toolCall" && part.type !== "toolResult") return part;
       const { invocationId: _invocationId, ...modelPart } = part;
+      if (inputImage === false && modelPart.type === "toolResult") {
+        delete modelPart.images;
+        if (modelPart.previewRef?.mediaType?.startsWith("image/")) delete modelPart.previewRef;
+      }
       return modelPart;
     }),
   }));
@@ -72,7 +84,7 @@ export async function runModelStep(request: ModelStepRequest): Promise<ModelStep
     try {
       for await (const delta of request.provider.chat({
         system: request.system,
-        messages: legacyProviderHistory(request.messages),
+        messages: legacyProviderHistory(request.messages, request.inputImage),
         tools: request.tools,
         signal: request.signal,
       })) {

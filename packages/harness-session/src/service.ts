@@ -30,6 +30,8 @@ declare module "@innocenceharness/kernel" {
 
 /** Session spine surface published by {@link SessionPlugin} under "session". */
 export interface SessionService {
+  /** 私有运行实例标识，下挂的插件用它比对共享总线上的事件来源。 */
+  readonly sessionId: string;
   /** Session-level message ledger; the caller (loop) owns every push. */
   readonly history: Message[];
   /**
@@ -86,6 +88,7 @@ export function createSessionPlugin(options: SessionPluginOptions): SessionPlugi
   const processors: MessageProcessor[] = [];
   let broadcast: (event: HarnessEvent) => void = () => {};
   const service: SessionService = {
+    sessionId: options.sessionId,
     history: [],
     registerProcessor: (p) => {
       processors.push(p);

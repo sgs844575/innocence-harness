@@ -20,6 +20,8 @@ const host = vi.hoisted(() => ({
   awake: vi.fn(),
   inventory: vi.fn(),
   compose: vi.fn(),
+  refresh: vi.fn(),
+  currentSettings: undefined as RuntimeOptions["settings"] | undefined,
   runtime: undefined as RuntimeOptions | undefined,
   append: vi.fn(),
   truncate: vi.fn(),
@@ -47,9 +49,10 @@ vi.mock("./tray", () => ({ applyCloseToTray: host.tray }));
 vi.mock("./powerBlocker", () => ({ applyKeepAwake: host.awake }));
 vi.mock("./browserSession", () => ({ applyBrowserEnabled: host.browser }));
 vi.mock("./logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: host.error } }));
-vi.mock("./pluginBoot", () => ({ createSessionComposition: () => ({
-  pluginInventory: host.inventory, composePlugins: host.compose,
-}) }));
+vi.mock("./pluginBoot", () => ({ createSessionComposition: (options: { currentSettings?: RuntimeOptions["settings"] }) => {
+  host.currentSettings = options.currentSettings;
+  return { pluginInventory: host.inventory, composePlugins: host.compose };
+} }));
 vi.mock("@innocenceharness/harness-electron", async (original) => {
   const source = await original<typeof import("@innocenceharness/harness-electron")>();
   return {
@@ -58,6 +61,9 @@ vi.mock("@innocenceharness/harness-electron", async (original) => {
       constructor(options: RuntimeOptions) {
         super(options);
         host.runtime = options;
+      }
+      refreshSettings(previous: ReturnType<RuntimeOptions["settings"]>) {
+        host.refresh(previous, host.runtime!.settings());
       }
     },
   };
@@ -94,6 +100,29 @@ beforeEach(() => {
 });
 
 describe("宿主设置恢复", () => {
+  it("配置与凭据只有落盘成功才同步到活动路由，解析器始终读取已提交的选择", async () => {
+    host.read.mockResolvedValue(JSON.stringify({ ...saved, permissionMode: "ask" }));
+    await initHarness();
+    expect(host.runtime!.liveSettings).toBe(true);
+    expect(host.currentSettings?.()).toBe(host.runtime!.settings());
+    host.write.mockRejectedValueOnce(new Error("fixture"));
+    await expect(invoke(IPC.settingsSet, { permissionMode: "plan" })).rejects.toThrow();
+    expect(host.refresh).not.toHaveBeenCalled();
+    expect(host.currentSettings?.().permissionMode).toBe("ask");
+    await invoke(IPC.settingsSet, { permissionMode: "plan" });
+    expect(host.refresh).toHaveBeenCalledOnce();
+    expect(host.refresh.mock.calls[0].map((s) => s.permissionMode)).toEqual(["ask", "plan"]);
+    expect(host.currentSettings?.().permissionMode).toBe("plan");
+    host.write.mockRejectedValueOnce(new Error("fixture"));
+    await expect(key()).rejects.toThrow();
+    expect(host.refresh).toHaveBeenCalledOnce();
+    expect(host.currentSettings?.().profiles[0].apiKey).toBe("saved-fixture");
+    await key();
+    expect(host.refresh).toHaveBeenCalledTimes(2);
+    expect(host.refresh.mock.calls[1].map((s) => s.profiles[0].apiKey)).toEqual(["saved-fixture", "draft-fixture"]);
+    expect(host.currentSettings?.()).toBe(host.runtime!.settings());
+  });
+
   it("模型参数通过设置通道保存、失败重试和重启回读，凭据仍单独保存", async () => {
     host.read.mockResolvedValue(JSON.stringify(saved));
     await initHarness();

@@ -33,15 +33,17 @@ import {
   createHooksWiring,
 } from "../src";
 
-/** Always-allowing fake permissions service (the gate's happy path). */
-function allowAllPermissions(): PermissionsService {
-  return {
-    engine: {
-      async resolve() {
-        return { decision: "allow", via: "ask", reason: "fixture" };
-      },
+/** 同一作用域重复读取服务时返回同一引擎。 */
+const fixturePermissions = {
+  engine: {
+    async resolve() {
+      return { decision: "allow", via: "ask", reason: "fixture" };
     },
-  } as unknown as PermissionsService;
+  },
+} as unknown as PermissionsService;
+
+function allowAllPermissions(): PermissionsService {
+  return fixturePermissions;
 }
 
 type FakeHandler = (

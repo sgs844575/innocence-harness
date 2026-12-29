@@ -15,6 +15,9 @@ import { runAtTurnBoundary } from "./runtime-turn-boundary";
 import { forwardHarnessEvent } from "./runtime-events";
 import { RouteSessionCache, routeCacheKey, routeKeyPrefix, sessionDisposedError } from "./route-cache";
 import { buildSession, type RouteBuildContext } from "./runtime-session";
+import { PermissionAttribution } from "./permission-attribution";
+import { permissionSettingsChanged, syncPermissions, usesLiveSettings } from "./runtime-settings";
+import type { HarnessSettings } from "./settings";
 import {
   DEFAULT_ROUTE_ID,
   type RuntimeForkRouteInput,
@@ -39,9 +42,11 @@ export class HarnessRuntime {
   private readonly options: RuntimeOptions;
   private readonly cache: RouteSessionCache;
   private readonly buildContexts = new Map<string, RouteBuildContext>();
+  private readonly attribution = new PermissionAttribution();
   /** 只追踪已启动落盘的回合，构建中的会话仍由缓存的有界释放机制管理。 */
   private readonly turnWrites = new Map<string, Promise<void>>();
-  private readonly closing = new Set<{ sessionId: string; routeId?: string }>();
+  private readonly closing = new Set<{ sessionId?: string; routeId?: string }>();
+  private readonly retiring = new Set<AgentSession>();
   private readonly sends = new RuntimeSendQueue();
   private readonly cancellable = new Set<string>();
   /** 会话级上下文计量缓存累计（事件内 cache 是步级值，这里折叠成会话级）。 */
@@ -54,12 +59,35 @@ export class HarnessRuntime {
         options: this.options,
         cache: this.cache,
         buildContexts: this.buildContexts,
+        attribution: this.attribution,
         nextId,
         settleDispose: (disposeKey, session) => this.settleDispose(disposeKey, session),
         pendingInputsFor: (pendingKey) => this.sends.mailboxFor(pendingKey),
       }, key),
       settleDispose: (key, session) => this.settleDispose(key, session),
       log: (level, msg, data) => this.options.hooks.log(level, msg, data),
+    });
+  }
+
+  private isClosing(key: string): boolean {
+    return this.cache.isDisposing(key) || [...this.closing].some(({ sessionId, routeId }) =>
+      sessionId === undefined || (routeId === undefined
+        ? key.startsWith(routeKeyPrefix(sessionId))
+        : key === routeCacheKey(sessionId, routeId)));
+  }
+
+  /** 宿主成功提交设置后调用。只更新仍在使用的动态路由，子代理共享父权限引擎。 */
+  refreshSettings(previous: HarnessSettings): void {
+    if (!this.options.liveSettings) return;
+    const current = this.options.settings();
+    // 从缓存撤下到释放结束之间，退出钩子仍可能在等旧工作区的审批。
+    if (this.retiring.size && permissionSettingsChanged(previous, current)) {
+      for (const session of this.retiring) session.permission.retire();
+    }
+    this.cache.forEachReady((key, session) => {
+      if (!this.isClosing(key) && usesLiveSettings(this.options, session)) {
+        syncPermissions(session, this.options, current, previous);
+      }
     });
   }
 
@@ -85,8 +113,7 @@ export class HarnessRuntime {
     const routeId = request.routeId || DEFAULT_ROUTE_ID;
     const key = routeCacheKey(request.sessionId, routeId);
     // 清空队列后到达的请求也不能排队，释放期间整场会话或单条路由按原范围拒绝。
-    if (this.cache.isDisposing(key) || [...this.closing].some((scope) =>
-      scope.sessionId === request.sessionId && (scope.routeId === undefined || scope.routeId === routeId))) {
+    if (this.isClosing(key)) {
       this.options.hooks.onError(request.sessionId, request.messageId, sessionDisposedError(key).message);
       return;
     }
@@ -180,16 +207,12 @@ export class HarnessRuntime {
         if (event.type === "permission") return;
         forwardHarnessEvent(this.options.hooks, request.sessionId, request.messageId, event);
       });
-      const current = this.buildContexts.get(key);
       let summary;
       try {
-        if (current) {
-          current.messageId = request.messageId;
-          current.origin = origin;
-        }
         request.onTurnStart?.();
         try {
-          summary = await runAtTurnBoundary(this.options.runWithTurn, agent, request, routeId, controller.signal, origin);
+          summary = await this.attribution.run(agent, request.messageId, origin, () =>
+            runAtTurnBoundary(this.options.runWithTurn, agent, request, routeId, controller.signal, origin));
         } catch (error) {
           // 消息处理器可能在模型循环开始前响应取消。已发布的占位也须收到唯一的终态。
           if (!request.onTurnStart || !controller.signal.aborted) throw error;
@@ -373,18 +396,32 @@ export class HarnessRuntime {
 
   /** Releases every cached agent session and every in-flight build (e.g. app shutdown). */
   async disposeAll(): Promise<void> {
-    this.sends.drop("", this.options.hooks);
-    await this.cache.disposeAll();
-    await Promise.all(this.turnWrites.values());
+    const scope = {};
+    this.closing.add(scope);
+    try {
+      this.sends.drop("", this.options.hooks);
+      await this.cache.disposeAll();
+      await Promise.all(this.turnWrites.values());
+    } finally {
+      this.attribution.dispose();
+      this.closing.delete(scope);
+    }
   }
 
   private async settleDispose(key: string, session: AgentSession): Promise<void> {
     // 重建已提交新会话时，旧会话的释放不能移除后继请求的权限上下文。
     if (!this.cache.peek(key)) this.buildContexts.delete(key);
+    const live = usesLiveSettings(this.options, session);
+    if (live) this.retiring.add(session);
     try {
       await session.dispose();
     } catch (err) {
       this.options.hooks.log("error", "session dispose failed", `${key}: ${String(err)}`);
+    } finally {
+      if (live) {
+        this.retiring.delete(session);
+        session.permission.retire();
+      }
     }
   }
 

@@ -36,6 +36,8 @@ export interface AgentSessionOptions {
   permission: {
     mode: PermissionMode;
     decider: PermissionDecider;
+    /** 可单独撤销已失效的审批，不中止整个回合。 */
+    liveSettings?: boolean;
     projectConfig?: ProjectPermissionConfig;
     engine?: PermissionEngine;
     validateResource?: ResourceValidator;

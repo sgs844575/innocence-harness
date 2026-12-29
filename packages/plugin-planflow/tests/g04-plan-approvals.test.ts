@@ -62,6 +62,24 @@ async function mount(engine: PermissionEngine, origin?: PermissionOrigin) {
 }
 
 describe("G-04 planflow ask verdict compatibility", () => {
+  it("计划已失效时，不在重新进入计划档后给出旧的执行提醒", async () => {
+    const engine = new PermissionEngine({ mode: "plan", decider: { ask: async () => "allow" } });
+    const mounted = await mount(engine);
+    try {
+      await mounted.submit("A");
+      engine.setMode("ask");
+      engine.setMode("plan");
+      const message = { role: "user" as const, parts: [{ type: "text" as const, text: "Continue" }] };
+      await mounted.processors[0]!.process(message, processorContext());
+      expect(message.parts).toHaveLength(1);
+      await mounted.submit("B");
+      await mounted.processors[0]!.process(message, processorContext());
+      expect(message.parts).toHaveLength(3);
+    } finally {
+      await mounted.ctx.fiber.dispose();
+    }
+  });
+
   it.each([
     ["legacy string allow", "allow", true],
     ["legacy string allowSession", "allowSession", true],

@@ -24,6 +24,7 @@ export interface ReminderState {
   provider: { id: string };
   /** Current host permission mode ("auto" | "ask" | "plan" | "full"). */
   permissionMode: string;
+  planApproved?: boolean;
   /** True only for the first user turn of this session. */
   firstTurn: boolean;
   /**
@@ -111,7 +112,7 @@ const externalTrustBoundaryTemplate: ReminderTemplate = {
 // so the reminder fires only in the session that first used the instance.
 const planPermissionActiveTemplate: ReminderTemplate = {
   id: "plan-permission-active",
-  when: (state) => state.permissionMode === "plan" && state.ownerSession,
+  when: (state) => state.permissionMode === "plan" && !state.planApproved && state.ownerSession,
   render: () =>
     "This conversation is running under planning permission. Restrict yourself to " +
     "investigation and plan preparation: do not modify files and do not run commands " +

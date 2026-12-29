@@ -97,7 +97,9 @@ export const PlanflowPlugin = {
   name: "planflow" as const,
   apply(ctx: Context) {
     let state: PlanFlowState = "pending";
-    let ownerSessionId: string | undefined;
+    // 注册时即固定来源，尚未处理首条消息的路由也不得接收其他会话的批准。
+    const eventOwner = ctx.session.sessionId;
+    let ownerSessionId = eventOwner;
 
     ctx.tools.register(planSubmitTool);
 
@@ -115,7 +117,8 @@ export const PlanflowPlugin = {
     // The subscription is an effect of this plugin's fiber (EventBus kernel
     // contract), so it disappears when the fiber unloads — no manual
     // cleanup path exists or is needed here.
-    ctx.on("harness/event", (event) => {
+    ctx.on("harness/event", (event, source) => {
+      if (source !== eventOwner) return;
       if (event.type !== "permission" || event.toolName !== PLAN_SUBMIT_TOOL_NAME) return;
       // ServiceTable 契约：permissions 成员仅在权限脊柱 fiber 存活期内可达。
       // 缺席窗口（拆卸竞态、无权限脊柱的宿主）内到达的决议整体丢弃——
@@ -148,12 +151,18 @@ export const PlanflowPlugin = {
         ownerSessionId ??= context.scope.sessionId;
         if (context.scope.sessionId !== ownerSessionId) return message;
         if (state === "approved") {
+          // 同一会话可离开再返回计划档。已失效的批准不能提示新一轮开始执行。
+          const mode = currentMode(ctx);
+          if (mode === "plan" && ctx.permissions.engine.isPlanApproved?.() === false) {
+            state = "consumed";
+            return message;
+          }
           // Append-only: existing parts are never rewritten (the session
           // contract — the envelopes become part of the outbound turn), and
           // the pair is injected exactly once per verdict. The wording reads
           // the live permission mode at injection time, so the subagent duty
           // line never leaks into sessions no longer gated by plan mode.
-          const [unlock, record] = approvedReminderEnvelopes(currentMode(ctx));
+          const [unlock, record] = approvedReminderEnvelopes(mode);
           message.parts.push({ type: "text", text: unlock }, { type: "text", text: record });
           state = "consumed";
         } else if (state === "denied") {

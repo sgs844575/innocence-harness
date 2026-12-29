@@ -64,6 +64,13 @@ export class RouteSessionCache {
     return this.sessions.get(key);
   }
 
+  /** 只遍历已经发布、尚未进入释放流程的会话。 */
+  forEachReady(visit: (key: string, session: AgentSession) => void): void {
+    for (const [key, entry] of this.sessions) {
+      if (!this.isDisposing(key)) visit(key, entry.session);
+    }
+  }
+
   /** Every cached session of one chat session (all of its routes), in cache
    *  insertion order. Callers must treat the sessions as read-only handles,
    *  not cache keys. */
@@ -186,23 +193,18 @@ export class RouteSessionCache {
   /** Releases every route of one chat session (chat-level delete). */
   async disposeSession(sessionId: string): Promise<void> {
     const prefix = routeKeyPrefix(sessionId);
-    const keys = new Set<string>([...this.sessions.keys(), ...this.building.keys()]);
-    for (const key of keys) {
-      if (key.startsWith(prefix)) await this.dispose(key);
-    }
+    await this.disposeMatching(prefix);
   }
 
   /** Releases every cached agent session and every in-flight build (e.g. app shutdown). */
   async disposeAll(): Promise<void> {
-    // In-flight builds first: dispose() makes each landing product release
-    // itself instead of re-populating the cache after the sweep below.
-    const building = [...this.building.keys()];
-    await Promise.all(building.map((key) => this.dispose(key)));
-    const entries = [...this.sessions];
-    this.sessions.clear();
-    await Promise.all(
-      entries.map(([key, entry]) => this.settleDispose(key, entry.session)),
-    );
+    await this.disposeMatching("");
+  }
+
+  private async disposeMatching(prefix: string): Promise<void> {
+    // 在等待任何一路插件释放前，先让所有目标路由撤下缓存或立起构建墓碑。
+    const keys = new Set([...this.sessions.keys(), ...this.building.keys()]);
+    await Promise.all([...keys].filter((key) => key.startsWith(prefix)).map((key) => this.dispose(key)));
   }
 
   private async releaseCached(key: string): Promise<void> {

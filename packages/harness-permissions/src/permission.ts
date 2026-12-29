@@ -8,50 +8,13 @@ import type {
   PolicyRule,
   ToolSideEffect,
 } from "./policy";
-import {
-  normalizePrecheck,
-  type PermissionClassificationInput,
-  type PermissionClassifier,
-  type PermissionDenialNote,
-  type PermissionPrecheck,
-} from "./classifier";
-import { normalizeRulePaths } from "./path-normalize";
+import type { PermissionClassifier, PermissionDenialNote, PermissionPrecheck } from "./classifier";
+import { abortError, PermissionCheck } from "./permission-check";
+import { decidePermission, type PendingDecision } from "./permission-decision";
+export { resourceGrantKey } from "./permission-decision";
 
 /** 拒绝环上限：分类器可见的最近拒绝条数（FIFO，防无界增长）。 */
 export const RECENT_DENIALS_LIMIT = 8;
-
-function abortError(): Error {
-  const error = new Error("Permission request aborted");
-  error.name = "AbortError";
-  return error;
-}
-
-/** Rejects promptly on abort while keeping the original answer handled. */
-function awaitWithSignal<T>(promise: Promise<T> | T, signal?: AbortSignal): Promise<T> {
-  if (!signal) return Promise.resolve(promise);
-  const pending = Promise.resolve(promise);
-  if (signal.aborted) {
-    void pending.catch(() => {});
-    return Promise.reject(abortError());
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      signal.removeEventListener("abort", onAbort);
-      reject(abortError());
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    pending.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
-}
 
 export interface PermissionResolution {
   decision: "allow" | "deny";
@@ -66,7 +29,8 @@ export interface PermissionResolution {
     | "sessionGrant"
     | "classifier"
     | "ask"
-    | "validateResource";
+    | "validateResource"
+    | "permissionChanged";
   reason: string;
   /** Stable pipeline-stage code for consumers that need a non-localized reason. */
   reasonCode?: string;
@@ -89,7 +53,7 @@ export interface PermissionDecider {
 }
 
 /** Hard, host-injected resource validation (e.g. blocked URLs/dirs). Throwing rejects the call. */
-export type ResourceValidator = (resource: PermissionResource) => void | Promise<void>;
+export type ResourceValidator = (resource: PermissionResource, signal?: AbortSignal) => void | Promise<void>;
 
 /** One audit record per resolution — carries the persisted request only. */
 export interface PermissionAuditEntry {
@@ -116,14 +80,8 @@ export interface PermissionEngineOptions {
    * Absent = unchanged behavior (every boundary ask goes to the human).
    */
   classifier?: PermissionClassifier;
-}
-
-/**
- * Grant key: tool name + canonical resource joined with NUL separators.
- * Session grants therefore never bleed across actions, kinds or scopes.
- */
-export function resourceGrantKey(toolName: string, resource: PermissionResource): string {
-  return `${toolName}\u0000${resource.action}\u0000${resource.kind}\u0000${resource.scope}`;
+  /** 可热更新的会话为异步资源校验、预审和询问提供本次判定专属的中止信号。 */
+  liveSettings?: boolean;
 }
 
 /**
@@ -153,7 +111,11 @@ export class PermissionEngine {
   private readonly workspaceRoot?: string;
   private readonly validateResource?: ResourceValidator;
   private readonly audit?: PermissionAuditor;
-  private readonly classifier?: PermissionClassifier;
+  private classifier?: PermissionClassifier;
+  private readonly liveSettings: boolean;
+  private revision = 0;
+  private retired = false;
+  private readonly pending = new Set<PermissionCheck>();
   /** 最近拒绝环（S3 规避检测上下文）：持久化安全字段，FIFO 有界。 */
   private recentDenials: PermissionDenialNote[] = [];
 
@@ -164,26 +126,59 @@ export class PermissionEngine {
     this.validateResource = opts.validateResource;
     this.audit = opts.audit;
     this.classifier = opts.classifier;
+    this.liveSettings = opts.liveSettings === true;
   }
 
   getMode(): PermissionMode {
     return this.mode;
   }
 
-  setMode(mode: PermissionMode): void {
-    this.mode = mode;
-    // 任何档位切换都复位计划批准态：离开再回 plan 档需重新提交批准。
+  isPlanApproved(): boolean {
+    return this.mode === "plan" && this.planApproved;
+  }
+
+  /** 排队的工具在实际执行前复核，避免换档后沿用旧授权。 */
+  getRevision(): number {
+    return this.revision;
+  }
+
+  private invalidate(): void {
+    this.revision++;
+    // 中止回调可能立即发起新请求。仅撤回变更前已经在等待的这一批。
+    for (const check of [...this.pending]) check.cancel();
+  }
+
+  /** 已被替换的路由只允许完成原有的退出流程，权限变化时不得借用新档位继续授权。 */
+  retire(): void {
+    if (this.retired) return;
+    this.retired = true;
     this.planApproved = false;
+    this.classifier = undefined;
+    this.sessionGrants.clear();
+    this.invalidate();
+  }
+
+  setMode(mode: PermissionMode): void {
+    if (this.mode === mode) return;
+    this.mode = mode;
+    this.planApproved = false;
+    this.invalidate();
+  }
+
+  setClassifier(next: PermissionClassifier | undefined): void {
+    if (this.classifier === next) return;
+    this.classifier = next;
+    this.invalidate();
   }
 
   /**
    * 批准当前计划：仅 plan 档置位，置位后写操作不再被 plan 短路硬拒，
    * 而是落回 allow 规则→auto→sessionGrant→classifier→ask 常规管线。
    * 其他档位调用为无操作，防止跨档误解锁（先在别的档调用再切回 plan
-   * 不会携带批准态；任何 setMode 也会复位）。
+   * 不会携带批准态；实际切换档位时复位）。
    */
   approvePlan(): void {
-    if (this.mode !== "plan") return;
+    if (this.retired || this.mode !== "plan") return;
     this.planApproved = true;
   }
 
@@ -213,213 +208,65 @@ export class PermissionEngine {
     toolMeta: { readOnly: boolean; sideEffect?: ToolSideEffect },
     signal?: AbortSignal,
   ): Promise<PermissionResolveResult> {
-    if (signal?.aborted) throw abortError();
-    // Hard validation first, in EVERY mode — full mode only skips asking.
-    // A rejection is ALSO audited (decision deny, via validateResource) before
-    // rethrowing, so the ledger records every gate decision, not just pipeline
-    // stages that ran to completion.
-    try {
-      await awaitWithSignal(this.validateResource?.(request.resource), signal);
-    } catch (err) {
-      if (signal?.aborted) throw abortError();
-      const reason = err instanceof Error ? err.message : String(err);
-      const resolution: PermissionResolution = {
-        decision: "deny",
-        via: "validateResource",
-        reason,
-        reasonCode: "validateResource",
-        ...(request.origin ? { origin: request.origin } : {}),
-      };
-      this.audit?.({
-        mode: this.mode,
-        request,
-        resolution,
-        tool: { readOnly: toolMeta.readOnly, sideEffect: toolMeta.sideEffect ?? "unknown" },
-      });
-      this.noteDenial(request, resolution.via, resolution.reason);
-      throw err;
-    }
-
-    const { resolution, denialNote } = await this.decideWithDenialNote(request, toolMeta, signal);
-    this.audit?.({
-      mode: this.mode,
-      request,
-      resolution,
-      tool: { readOnly: toolMeta.readOnly, sideEffect: toolMeta.sideEffect ?? "unknown" },
+    const check = new PermissionCheck(signal, this.liveSettings);
+    const mode = this.mode;
+    const tool = { readOnly: toolMeta.readOnly, sideEffect: toolMeta.sideEffect ?? "unknown" };
+    const denied = (via: "validateResource" | "permissionChanged", reason: string): PermissionResolution => ({
+      decision: "deny", via, reason, reasonCode: via, ...(request.origin && { origin: request.origin }),
     });
-    if (resolution.decision === "deny") {
-      this.noteDenial(request, resolution.via, resolution.reason);
+    this.pending.add(check);
+    if (this.retired) check.cancel();
+    try {
+      let validating = true;
+      let result: PendingDecision;
+      try {
+        // 所有模式均先执行资源硬校验。旧调用方的参数个数和信号身份保持不变。
+        await check.wait(() => this.liveSettings
+          ? this.validateResource?.(request.resource, check.signal)
+          : this.validateResource?.(request.resource));
+        check.ensureActive();
+        validating = false;
+        result = await decidePermission(request, tool, check, {
+          mode, planApproved: this.planApproved, rules: this.rules, workspaceRoot: this.workspaceRoot,
+          decider: this.decider, classifier: this.classifier,
+          sessionGrants: this.sessionGrants, recentDenials: this.recentDenials,
+        });
+        // 应答刚完成、但本次判定尚未发布时仍可能切档。核对后同步提交会话授权与审计。
+        check.ensureActive();
+      } catch (error) {
+        if (signal?.aborted) throw abortError();
+        if (!check.cancelled) {
+          if (validating) {
+            const reason = error instanceof Error ? error.message : String(error);
+            this.record({ mode, tool, request, resolution: denied("validateResource", reason) });
+          }
+          throw error;
+        }
+        result = { resolution: denied("permissionChanged", "权限配置已变更，本次操作未获授权") };
+      }
+      const { resolution, denialNote, grantKey } = result;
+      if (grantKey !== undefined) this.sessionGrants.add(grantKey);
+      this.record({ mode, tool, request, resolution });
+      return { resolution, ...(denialNote !== undefined ? { denialNote } : {}) };
+    } finally {
+      this.pending.delete(check);
+      check.release();
     }
-    return {
-      resolution,
-      ...(denialNote !== undefined ? { denialNote } : {}),
-    };
   }
 
-  private noteDenial(
-    request: PermissionRequest,
-    via: PermissionResolution["via"],
-    reason: string,
-  ): void {
+  private record(entry: PermissionAuditEntry): void {
+    this.audit?.(entry);
+    const { request, resolution } = entry;
+    if (resolution.decision !== "deny") return;
     this.recentDenials.push({
       toolName: request.toolName,
       args: { ...request.args },
       resource: request.resource,
-      via,
-      reason,
+      via: resolution.via,
+      reason: resolution.reason,
     });
     if (this.recentDenials.length > RECENT_DENIALS_LIMIT) {
       this.recentDenials.splice(0, this.recentDenials.length - RECENT_DENIALS_LIMIT);
     }
-  }
-
-  private async decideWithDenialNote(
-    request: PermissionRequest,
-    toolMeta: { readOnly: boolean; sideEffect?: ToolSideEffect },
-    signal?: AbortSignal,
-  ): Promise<PermissionResolveResult> {
-    const resolution = (
-      decision: PermissionResolution["decision"],
-      via: PermissionResolution["via"],
-      reason: string,
-      source?: PermissionResolution["source"],
-      precheck?: PermissionPrecheck,
-    ): PermissionResolution => {
-      const reasonCode = via === "ask" && decision === "deny" ? "askDenied" : via;
-      return {
-        decision,
-        via,
-        reason,
-        reasonCode,
-        ...(source ? { source } : {}),
-        ...(request.origin ? { origin: request.origin } : {}),
-        ...(precheck ? { precheck } : {}),
-      };
-    };
-    const normalized = normalizeRulePaths({
-      toolName: request.toolName,
-      args: request.args,
-    }, this.workspaceRoot);
-    const isPlanResource = request.resource.kind === "plan";
-    const planMustAsk = this.mode === "plan" && isPlanResource;
-
-    // 完全访问：最顶层短路，连项目 deny 规则也放行（UI 明示慎用）。
-    if (this.mode === "full") {
-      return { resolution: resolution("allow", "fullMode", "完全访问模式") };
-    }
-
-    for (const rule of this.rules) {
-      if (rule.match(normalized) === "deny") {
-        return { resolution: resolution("deny", "denyRule", `${rule.name} 命中拒绝规则`, rule.source) };
-      }
-    }
-
-    // 计划提交资源（kind === "plan"）是批准通道本身：plan 档内跳过整个
-    // plan 短路（既不 planReadOnly 放行也不 planMode 硬拒），并直达询问；
-    // 允许规则、会话授权与分类器均不参与，deny 规则仍在其前。
-    // 用户在权限卡上的回答只批准当前计划，不写会话授权。
-    if (
-      this.mode === "plan" &&
-      !this.planApproved &&
-      !isPlanResource
-    ) {
-      // 计划模式（未批准）= 只读探索自由、写操作硬拒（deny 规则仍优先于本短路）。
-      // 批准后（planApproved）不短路：落回 allow 规则→auto→sessionGrant→classifier→ask 常规管线。
-      if (toolMeta.readOnly) {
-        return { resolution: resolution("allow", "planReadOnly", "计划模式放行只读操作") };
-      }
-      return {
-        resolution: resolution("deny", "planMode", "计划模式下只允许只读操作，请先给出计划再切换模式执行"),
-      };
-    }
-
-    if (!planMustAsk) {
-      for (const rule of this.rules) {
-        if (rule.match(normalized) === "allow") {
-          return { resolution: resolution("allow", "allowRule", `${rule.name} 命中允许规则`, rule.source) };
-        }
-      }
-    }
-
-    if (this.mode === "auto") {
-      return { resolution: resolution("allow", "autoMode", "自动模式") };
-    }
-
-    const key = resourceGrantKey(request.toolName, request.resource);
-    if (!isPlanResource && this.sessionGrants.has(key)) {
-      return {
-        resolution: resolution("allow", "sessionGrant", `会话内已允许 ${key.split("\u0000")[3]}`, "session"),
-      };
-    }
-
-    let precheck: PermissionPrecheck | undefined;
-    if (!planMustAsk && this.classifier) {
-      const { toolCallId: _toolCallId, invocationId: _invocationId, precheck: _precheck, ...classificationRequest } = request;
-      const input: PermissionClassificationInput = {
-        request: classificationRequest,
-        tool: { readOnly: toolMeta.readOnly, sideEffect: toolMeta.sideEffect ?? "unknown" },
-        recentDenials: [...this.recentDenials],
-      };
-      try {
-        if (this.classifier.classifyDetailed) {
-          const detailed = await awaitWithSignal(
-            signal
-              ? this.classifier.classifyDetailed(input, signal)
-              : this.classifier.classifyDetailed(input),
-            signal,
-          );
-          precheck = normalizePrecheck(detailed);
-        } else {
-          const classification = await awaitWithSignal(this.classifier.classify(input), signal);
-          if (classification?.decision === "allow" && classification.reason.trim() !== "") {
-            return { resolution: resolution("allow", "classifier", classification.reason) };
-          }
-          if (classification?.decision === "deny" && classification.reason.trim() !== "") {
-            return { resolution: resolution("deny", "classifier", classification.reason) };
-          }
-        }
-      } catch (error) {
-        if (signal?.aborted || (typeof error === "object" && error !== null && (error as { name?: string }).name === "AbortError")) {
-          throw abortError();
-        }
-        precheck = { decision: "ask", fallback: "error" };
-      }
-      if (precheck?.decision === "allow") {
-        return { resolution: resolution("allow", "classifier", precheck.reason, undefined, precheck) };
-      }
-      if (precheck?.decision === "deny") {
-        return { resolution: resolution("deny", "classifier", precheck.reason, undefined, precheck) };
-      }
-    }
-
-    const answer = await awaitWithSignal(
-      signal
-        ? this.decider.ask(precheck ? { ...request, precheck } : request, signal)
-        : this.decider.ask(precheck ? { ...request, precheck } : request),
-      signal,
-    );
-    if (signal?.aborted) throw abortError();
-    const decision = typeof answer === "string" ? { response: answer } : answer;
-    if (decision.response === "allow") {
-      return { resolution: resolution("allow", "ask", "用户本次允许", undefined, precheck) };
-    }
-    if (decision.response === "allowSession") {
-      if (!isPlanResource) this.sessionGrants.add(key);
-      return {
-        resolution: resolution(
-          "allow",
-          "ask",
-          isPlanResource ? "用户本次允许" : `用户允许（会话内 ${key.split("\u0000")[3]}）`,
-          undefined,
-          precheck,
-        ),
-      };
-    }
-    return {
-      resolution: resolution("deny", "ask", "用户拒绝", undefined, precheck),
-      ...(decision.response === "deny" && typeof decision.note === "string" && decision.note.trim().length > 0
-        ? { denialNote: decision.note }
-        : {}),
-    };
   }
 }

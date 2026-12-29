@@ -487,6 +487,7 @@ export function bootPaths(): { kernelPath: string; builtinRoot: string } {
 const reviewRoots = { dataRoot: appDataRoot, cacheRoot: () => app.getPath("userData") };
 const turnReviewCapture = createTurnReviewCapture(saveTurnReview, reviewRoots);
 const sessionComposition = createSessionComposition({
+  currentSettings: committedSettings,
   observeWrite: turnReviewCapture.observeWrite,
   storePreview: (bytes, mediaType) => attachmentStore().put(bytes, mediaType),
   getMemoryUserRoot: appDataRoot,
@@ -657,11 +658,11 @@ const desktopNotifier = createDesktopNotifier({
 });
 
 const runtime = new HarnessRuntime({
+  liveSettings: true,
   runWithTurn: turnReviewCapture.runWithTurn,
   configurationKey: sessionCatalogKey,
   settings: committedSettings,
-  // 附件解析器（模型步前把 ContentRef 解析为 SDK 内容）：文本表示恒送、
-  // 图像表示仅视觉模型（口径与发送门控同源——设置快照现读）。
+  // 动态步骤传入本次模型的图片能力。独立旧式调用缺少能力参数时才读取活动设置。
   resolveAttachment: createAttachmentResolver(activeModelVision),
   // 会话转写落盘端口：宿主持有 sessions/ 日期树布局（id → 文件映射由
   // 会话外观解析），主/路由文件、实时快照与终稿行都走同一解析。
@@ -855,6 +856,7 @@ export async function setHarnessSettings(next: HarnessSettingsPatch) {
     } catch {
       throw new Error("Could not save settings");
     }
+    runtime.refreshSettings(previous);
     const prevTheme = previous.themeMode ?? "system";
     const nextTheme = settings.themeMode ?? "system";
     if (nextTheme !== prevTheme) {
@@ -893,11 +895,13 @@ export function isSessionRunning(sessionId: string): boolean {
 export async function updateProviderApiKey(profileId: string, apiKey: string) {
   settingsRecovery.assertReady();
   return settingsMutationGate.enqueue(async () => {
+    const previous = settings;
     try {
-      settings = await setProfileCredential(settings, profileId, apiKey, await credentialStore(), settingsRecovery.persist);
+      settings = await setProfileCredential(previous, profileId, apiKey, await credentialStore(), settingsRecovery.persist);
     } catch {
       throw new Error("Could not save provider key");
     }
+    runtime.refreshSettings(previous);
     return toSettingsMirror(settings);
   });
 }

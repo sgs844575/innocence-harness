@@ -54,6 +54,7 @@ export interface SessionKernelServices {
 export interface SessionKernel {
   readonly ctx: Context;
   readonly provider: Provider;
+  readonly liveSettings: boolean;
   readonly services: SessionKernelServices;
   readonly view: SessionRegistryView;
   /** Session prompt-assembly inputs, normalized: the active agent mode id
@@ -147,6 +148,7 @@ export async function mountSessionKernel(init: SessionKernelInit): Promise<Sessi
       : spine.permissions.createPermissionsService({
           mode: init.permission.mode,
           decider: init.permission.decider,
+          ...(init.permission.liveSettings ? { liveSettings: true } : {}),
           workspaceRoot: init.workspaceRoot,
           validateResource: init.permission.validateResource,
           audit: init.permission.audit,
@@ -174,7 +176,7 @@ export async function mountSessionKernel(init: SessionKernelInit): Promise<Sessi
     // hangs off the session root exactly like an adapter-mounted one).
     const nativeScope = ctx.derive();
     nativeScope.provide("tools", chokepointTools(ctx.tools, view));
-    nativeScope.provide("session", chokepointSession(ctx, view));
+    nativeScope.provide("session", chokepointSession(ctx, view, init.sessionId));
     const loaderSet = [
       ...(init.loaderEntries ?? []),
       ...init.plugins.filter(isSessionLoaderPlugin),
@@ -194,12 +196,19 @@ export async function mountSessionKernel(init: SessionKernelInit): Promise<Sessi
     }
 
     const provider = init.provider ?? resolveRegistryProvider(ctx, init.providerId);
+    // 仅在挂载时判定会话类型，异常原文可能带有服务地址或凭据。
+    let liveSettings = false;
+    try {
+      liveSettings = init.permission.liveSettings === true && typeof provider.resolveStep === "function";
+    } catch {
+      throw new Error("Model configuration unavailable");
+    }
 
     await ctx.plugin(
       spine.session.createSessionPlugin({
         provider,
         sessionId: init.sessionId,
-        compaction: init.compaction,
+        compaction: liveSettings ? undefined : init.compaction,
       }),
     );
     view.bindSessionService(ctx.session);
@@ -238,6 +247,7 @@ export async function mountSessionKernel(init: SessionKernelInit): Promise<Sessi
     return {
       ctx,
       provider,
+      liveSettings,
       agentMode,
       traits,
       services: {

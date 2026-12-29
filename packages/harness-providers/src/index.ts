@@ -1,4 +1,4 @@
-export type { ChatRequest, Delta, Provider, ToolSpec } from "./provider";
+export type { ChatRequest, Delta, Provider, ProviderStep, ToolSpec } from "./provider";
 export type {
   AttachmentPart,
   AttachmentRepresentation,

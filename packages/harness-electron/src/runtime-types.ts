@@ -228,6 +228,8 @@ export interface RuntimeOptions {
   ): Promise<RunSummary>;
   /** Host capability configuration revision; applied at the next idle turn. */
   configurationKey?: () => string;
+  /** 宿主显式采用按步解析的提供方，并在设置持久化后同步通知运行时。 */
+  liveSettings?: boolean;
   settings(): HarnessSettings;
   hooks: RuntimeHooks;
   /** Host composition root: supplies the plugin set for each agent session
@@ -282,8 +284,8 @@ export interface RuntimeOptions {
     sessionId: string,
   ): { inputTokens: number; cachedInputTokens: number } | undefined;
   /**
-   * Ask-boundary classifier factory (S3 权限分类器): consulted once per
-   * session build with the build-time settings snapshot. Returning a
+   * Ask-boundary classifier factory (S3 权限分类器): consulted on session
+   * build and when live classifier settings change. Returning a
    * classifier arms the engine's pre-ask evaluation round; undefined keeps
    * the unchanged behavior (every boundary ask goes straight to the human).
    */

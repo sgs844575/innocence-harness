@@ -1,12 +1,11 @@
-import { ContextManager, requestOverhead } from "@innocenceharness/harness-session";
+import type { ContextManager } from "@innocenceharness/harness-session";
 import { createExecutionScope, nextInvocationId, type ExecutionScopeIdentity } from "@innocenceharness/harness-tools";
 import type { HarnessEventListener } from "@innocenceharness/harness-session";
 import { PermissionEngine } from "@innocenceharness/harness-permissions";
-import type { PermissionOrigin, PermissionRequest, PermissionResource } from "@innocenceharness/harness-permissions";
+import type { PermissionOrigin, PermissionRequest, PermissionResolution, PermissionResource } from "@innocenceharness/harness-permissions";
 import type {
   FinishReason,
   Provider,
-  ToolSpec,
   TurnCompletion,
   TurnMetadata,
   UsageMetadata,
@@ -21,15 +20,9 @@ import type { Message, MessagePart, ToolCallPart, ToolResultPart } from "@innoce
 import type { Tool, ToolContext, ToolResult, ToolsService } from "@innocenceharness/harness-tools";
 import { bindSubagentSpawner, type SubagentSpawner } from "@innocenceharness/harness-agent";
 import { formatUnknownError, type AttachmentResolver, type TraceAdapter } from "@innocenceharness/harness-ai-runtime";
-import {
-  breakdownFromRequest,
-  calibrate,
-  type RawBreakdown,
-} from "@innocenceharness/harness-context-meter";
 import type { PendingInputMailbox } from "./pending-inputs";
 import { TurnUsage, type StepUsage } from "./turn-usage";
-import { providerForCompaction, runModelStep } from "./model-step";
-import { modelForStep, requestPolicy } from "./request-policy";
+import { createStepRunner } from "./provider-step";
 
 export interface LoopOptions {
   provider: Provider;
@@ -101,16 +94,12 @@ export async function runLoop(
   opts: LoopOptions,
 ): Promise<LoopResult> {
   const {
-    provider,
     tools,
     permission,
-    systemPrompt,
     workspaceRoot,
     onEvent,
-    compactor,
     signal,
     telemetry,
-    resolveAttachment,
   } = opts;
   const toolTimeoutMs = opts.toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
   const isChildRun = opts.permissionOrigin?.kind === "subagent";
@@ -134,24 +123,7 @@ export async function runLoop(
   /** Transcript block appended by the fatal-error path; diagnostic chrome,
    *  stripped from finalText (the model's own answer text). */
   let terminalBlock: string | undefined;
-  const policy = requestPolicy(provider, compactor);
-  const manager = compactor ?? (policy.limits && new ContextManager());
-  const compactionProvider = providerForCompaction(provider, policy, turnUsage, telemetry);
-
-  // 计量构造（主循环与收尾步共用，仅工具清单实参不同）：技能索引段缺省并入
-  // 系统提示词类（LoopOptions.systemSegments 未提供该段时）。
-  const measure = (toolSpecs: ToolSpec[], messages: Message[]): RawBreakdown =>
-    breakdownFromRequest({
-      systemSegments: {
-        prompt: systemPrompt,
-        ...(opts.systemSegments?.skills ? { skills: opts.systemSegments.skills } : {}),
-      },
-      tools: toolSpecs.map((spec) => ({
-        name: spec.name,
-        schemaText: `${spec.description}\n${JSON.stringify(spec.parameters ?? {})}`,
-      })),
-      messages,
-    });
+  const requestStep = createStepRunner(opts, turnUsage);
 
   try {
     // 无轮次上限：循环由模型的自然收尾（无工具调用的文本结论）、中止信号
@@ -170,42 +142,13 @@ export async function runLoop(
       onEvent({ type: "turnStart", turn });
 
       lastPrimary = undefined;
-      const specs = policy.tools ? tools.specs() : [];
-      const overhead = requestOverhead(systemPrompt, specs);
-      // 带硬限制的请求还须在附件转换后校验，成功前不替换会话历史。
-      const before = history.length;
-      const messages = policy.limits ? [...history] : history;
-      const compacted = await manager?.maybeCompact(messages, compactionProvider, signal, overhead, policy.limits);
-      const removedMessages = before - messages.length + 1;
-      if (compacted && messages === history) onEvent({ type: "compaction", removedMessages });
-
-      if (signal?.aborted) break;
-      const model = modelForStep(policy, messages, overhead);
-      const rawBreakdown = measure(specs, messages);
-      lastPrimary = turnUsage.beginStep();
-      const step = await runModelStep({
-        usage: lastPrimary,
-        provider,
-        model,
-        allowTools: policy.tools,
-        system: systemPrompt,
-        messages,
-        tools: specs,
-        signal,
-        onEvent,
-        telemetry,
-        resolveAttachment,
-      });
-      if (step.metadata?.usage && step.metadata.usage.inputTokens !== undefined) {
-        onEvent({
-          type: "contextUsage",
-          ...(model && { providerId: model.providerId, contextWindow: policy.limits?.contextWindow }),
-          snapshot: calibrate(rawBreakdown, step.metadata.usage.inputTokens, {
-            modelId: model?.modelId,
-            cachedInputTokens: step.metadata.usage.cachedInputTokens,
-          }),
-        });
+      const response = await requestStep(history);
+      if (!response) {
+        aborted = true;
+        break;
       }
+      const { step, parallel } = response;
+      lastPrimary = response.primary;
       if (step.metadata) stepMetadata.push(step.metadata);
       if (step.aborted) {
         aborted = true;
@@ -216,10 +159,6 @@ export async function runLoop(
         terminalBlock = appendTerminalError(history, step.parts, step.error, onEvent, isChildRun);
         onEvent({ type: "error", message: step.error, fatal: true });
         break;
-      }
-      if (compacted && messages !== history) {
-        history.splice(0, before, ...messages);
-        onEvent({ type: "compaction", removedMessages });
       }
 
       const parts = step.parts;
@@ -390,15 +329,25 @@ export async function runLoop(
           toolCallId: part.id,
           ...correlation,
         };
-        let resolution;
+        let resolution: PermissionResolution;
         let denialNote: string | undefined;
+        const revision = permission.getRevision?.();
+        const changed = () => revision !== permission.getRevision?.();
         try {
           const detailed = await permission.resolveWithDenialNote(request, {
             readOnly: item.tool.readOnly,
             sideEffect: item.tool.sideEffect,
           }, signal);
-          resolution = detailed.resolution;
-          denialNote = detailed.denialNote;
+          // 事件本身就能触发计划批准，不能等到执行工具时才拦截过期的人工决定。
+          if (changed()) {
+            resolution = {
+              decision: "deny", via: "permissionChanged", reasonCode: "permissionChanged",
+              reason: "权限配置已变更，本次操作未获授权", ...(request.origin && { origin: request.origin }),
+            };
+          } else {
+            resolution = detailed.resolution;
+            denialNote = detailed.denialNote;
+          }
         } catch (error) {
           if (signal?.aborted || isAbortError(error)) {
             finish("运行已中止", true, "aborted");
@@ -435,7 +384,7 @@ export async function runLoop(
             : toolTimeoutMs;
         // 写类（非只读且非 none/delegated 副作用）独占执行：等所有在飞的
         // 共享调用落定再启动，等待期间停止则失败关闭（停止不得再开新工具）。
-        const exclusive = !policy.parallel || (
+        const exclusive = !parallel || (
           !item.tool.readOnly && item.tool.sideEffect !== "none" && item.tool.sideEffect !== "delegated"
         );
         if (exclusive) {
@@ -444,6 +393,11 @@ export async function runLoop(
             finish("运行已中止", true, "aborted");
             continue;
           }
+        }
+        const staleApproval = "Permission denied: permissionChanged";
+        if (changed()) {
+          failClosed(staleApproval);
+          continue;
         }
         const execution = (async () => {
           try {
@@ -458,7 +412,10 @@ export async function runLoop(
               {
                 timeoutMs: invocationTimeoutMs,
                 abortGraceMs: opts.abortGraceMs,
-                execute: (_signal, ctx) => item.tool!.execute(structuredClone(item.args), ctx),
+                // 中间件也可能异步等待。执行体开始后不撤回或自动重放已执行的操作。
+                execute: (_signal, ctx) => changed()
+                  ? Promise.resolve({ content: staleApproval, isError: true })
+                  : item.tool!.execute(structuredClone(item.args), ctx),
               },
             );
             finish(

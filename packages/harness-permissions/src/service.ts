@@ -28,7 +28,7 @@ export interface PermissionsService {
    * Approves the current plan: while the engine stays in plan mode, write
    * operations return to the regular pipeline (allow rules → auto →
    * sessionGrant → ask) instead of the plan short-circuit deny. No-op
-   * outside plan mode; any `setMode` re-arms the approval requirement.
+   * outside plan mode. Changing modes re-arms the approval requirement.
    */
   approvePlan(): void;
   /**

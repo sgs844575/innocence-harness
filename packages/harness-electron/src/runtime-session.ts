@@ -1,16 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import type { PermissionDecider, PermissionOrigin } from "@innocenceharness/harness-permissions";
 import { createProviderPlugin } from "@innocenceharness/harness-providers";
 import { createExecutionScope } from "@innocenceharness/harness-tools";
 import type { PendingInputMailbox } from "@innocenceharness/harness-agent-loop";
 import { AgentSession } from "./session";
+import type { PermissionAttribution } from "./permission-attribution";
 import { decodeTranscript } from "./transcript";
 import { routeTranscriptFile } from "./turn-persistence";
 import { BUILTIN_FALLBACK_PROMPT } from "./agents";
 import { RouteSessionCache, sessionDisposedError } from "./route-cache";
-import type { HarnessSettings } from "./settings";
+import { executionSettings, sameSettings, syncMode, syncPermissions, usesLiveSettings } from "./runtime-settings";
 import {
   createSessionToolIndex,
   DEFAULT_ROUTE_ID,
@@ -34,6 +34,7 @@ export interface RuntimeSessionBuildHost {
   readonly options: RuntimeOptions;
   readonly cache: RouteSessionCache;
   readonly buildContexts: Map<string, RouteBuildContext>;
+  readonly attribution: PermissionAttribution;
   readonly nextId: (prefix: string) => string;
   settleDispose(key: string, session: AgentSession): Promise<void>;
   /**
@@ -43,24 +44,6 @@ export interface RuntimeSessionBuildHost {
    * mailbox and steer sends degrade to queue sends.
    */
   pendingInputsFor?(key: string): PendingInputMailbox;
-}
-
-/** 仅剔除确认只影响显示的顶层项。新增设置和嵌套的同名键仍参与会话重建。 */
-const displayOnly = [
-  "themeMode", "uiFontSize", "codeFontSize", "codeThemeLight", "codeThemeDark",
-  "codeLineNumbers", "codeWordWrap", "terminalFontFamily", "showThinking", "showTodos",
-  "groupExploreTools", "groupTerminalCommands", "groupFileChanges", "aggregateResponse",
-] as const satisfies readonly (keyof HarnessSettings)[];
-
-function executionSettings(settings: HarnessSettings) {
-  const snapshot = { ...settings, externalEditorCommand: settings.externalEditorCommand ?? "" };
-  for (const key of displayOnly) delete snapshot[key];
-  return snapshot;
-}
-
-/** 保留不可变快照，兼容首次归一化后字段顺序不同及缺省字段显式变为 undefined 的情况。 */
-function sameSettings(previous: string, current: string): boolean {
-  return previous === current || isDeepStrictEqual(JSON.parse(previous), JSON.parse(current));
 }
 
 /** 先恢复本路由的历史，再分配作用域、激活插件。首次使用的路由可以没有转录。 */
@@ -99,25 +82,36 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
   const isolatedWorktree = (await host.options.isolatedWorktreeFor?.(route)) ?? false;
   if (cached && host.cache.isDisposing(key)) throw sessionDisposedError(key);
   const settings = host.options.settings();
+  const workspaceRoot = routeRoot || settings.workspaceRoot || process.cwd();
+  const revision = host.options.configurationKey?.();
+  const keyFor = (live: boolean) => JSON.stringify([
+    executionSettings(settings, live), revision, workspaceRoot, isolatedWorktree, taskId,
+  ]);
+  const live = cached ? usesLiveSettings(host.options, cached.session) : host.options.liveSettings === true;
+  const settingsKey = keyFor(live);
+  const reusable = cached && sameSettings(cached.settingsKey, settingsKey);
+  if (cached && reusable && live) {
+    syncMode(cached.session, settings);
+    return cached.session;
+  }
+
+  // 旧提供方没有步骤快照，继续在构建时固定其限制。动态提供方由步骤回执报告窗口。
   const profiles = settings.profiles.filter((profile) => profile.id === settings.activeProfileId);
   const matches = profiles.length === 1 ? profiles[0].models.filter((model) => model.id === settings.activeModel) : [];
   const model = matches.length === 1 ? matches[0] : undefined;
-  if (model) {
-    context.meter = {
-      providerId: settings.activeProfileId, modelId: model.id, window: model.contextWindow,
-      unambiguous: !settings.profiles.some((other) => other !== profiles[0] && other.models.some((entry) => entry.id === model.id)),
-    };
+  const meter = model && {
+    providerId: settings.activeProfileId, modelId: model.id, window: model.contextWindow,
+    unambiguous: !settings.profiles.some((other) => other !== profiles[0] && other.models.some((entry) => entry.id === model.id)),
+  };
+  if (cached && reusable) {
+    context.meter = meter;
+    return cached.session;
   }
   const compaction = {
     contextWindow: model?.contextWindow,
     ...(model?.maxInput !== undefined && { maxInput: model.maxInput }),
     ...(model?.maxOutput !== undefined && { maxOutput: model.maxOutput }),
   };
-  const workspaceRoot = routeRoot || settings.workspaceRoot || process.cwd();
-  const settingsKey = JSON.stringify([
-    executionSettings(settings), host.options.configurationKey?.(), workspaceRoot, isolatedWorktree, taskId,
-  ]);
-  if (cached && sameSettings(cached.settingsKey, settingsKey)) return cached.session;
 
   // Project traits for the session's effective workspace (route-resolved):
   // feeds the conditional prompt fragments; no hook = empty traits.
@@ -128,10 +122,11 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
     routeId,
     ...(taskId ? { taskId } : {}),
   };
+  const owner = { last: { messageId, origin: { ...origin } } };
   const decider: PermissionDecider = {
     ask: async (request, signal) => {
-      const current = host.buildContexts.get(key) ?? context;
-      const askOrigin = request.origin ?? current.origin ?? origin;
+      const current = host.attribution.current(owner);
+      const askOrigin = request.origin ?? current.origin;
       const ask: PermissionAsk = {
         requestId: host.nextId("perm"),
         call: request,
@@ -143,11 +138,11 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
     },
   };
 
-  // S3 权限分类器：宿主工厂按当次 settings 快照决定是否武装 ask 边界评估轮。
-  const permissionClassifier = host.options.permissionClassifierFor?.(settings);
+  // 动态会话在异步构建落地时才安装分类器，不保留构建期间可能已失效的配置。
+  const permissionClassifier = host.options.liveSettings ? undefined : host.options.permissionClassifierFor?.(settings);
   const onPermission = (event: RuntimePermissionEvent): void => {
-    const current = host.buildContexts.get(key) ?? context;
-    host.options.hooks.onPermission?.(current.sessionId, current.messageId, event);
+    const current = host.attribution.current(owner);
+    host.options.hooks.onPermission?.(sessionId, current.messageId, event);
   };
 
   const toolIndex = createSessionToolIndex();
@@ -188,6 +183,7 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
         permission: {
           mode: settings.permissionMode,
           decider,
+          ...(host.options.liveSettings ? { liveSettings: true } : {}),
           ...(permissionClassifier ? { classifier: permissionClassifier } : {}),
           audit: (entry) => {
             host.options.hooks.log("info", "permission", {
@@ -214,10 +210,17 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
 
     for (const message of history) session.history.push({ role: message.role, parts: [...message.parts] });
     if (host.cache.isDisposing(key)) {
+      if (usesLiveSettings(host.options, session)) session.permission.retire();
       await host.cache.releaseInPlace(key, session);
       throw sessionDisposedError(key);
     }
-    host.cache.commit(key, settingsKey, session);
+    const dynamic = usesLiveSettings(host.options, session);
+    if (!dynamic) context.meter = meter;
+    if (host.options.liveSettings) {
+      syncPermissions(session, host.options, dynamic ? host.options.settings() : settings);
+    }
+    host.attribution.bind(session, owner);
+    host.cache.commit(key, dynamic === live ? settingsKey : keyFor(dynamic), session);
     if (cached) await host.settleDispose(key, cached.session);
     return session;
   } catch (err) {

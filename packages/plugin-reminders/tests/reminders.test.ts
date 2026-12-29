@@ -18,6 +18,19 @@ const textOf = (m: { parts: Array<{ type: string; text?: string }> }) =>
   m.parts.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join("\n");
 
 describe("reminder processor", () => {
+  it("同路由已批计划不再提示等待审批，回到未批准的计划档后重新提醒", async () => {
+    let approved = false;
+    const plugin = createRemindersPlugin({ getPermissionMode: () => "plan", isPlanApproved: () => approved });
+    const processors: MessageProcessor[] = [];
+    plugin.apply({ session: { registerProcessor: (p: MessageProcessor) => processors.push(p) } } as never);
+    for (const state of [false, true, false]) {
+      approved = state;
+      const message = makeMessage("Continue");
+      await processors[0].process(message, makeContext());
+      expect(textOf(message).includes("planning permission")).toBe(!state);
+    }
+  });
+
   it("registers a single processor named reminders at order 900", () => {
     let permissionMode = "auto";
     const plugin = createRemindersPlugin({ getPermissionMode: () => permissionMode });

@@ -17,16 +17,27 @@ describe("session precheck factory", () => {
     expect(resolve).not.toHaveBeenCalled();
   });
 
-  it("uses the turn snapshot once and sends only the disclosed invocation and denial summary", async () => {
-    const snapshot = { ...DEFAULT_SETTINGS, permissionClassifier: true, activeModel: "fixture" };
+  it("预检只持有活动服务和当前模型的快照，仅发送已披露的调用及拒绝摘要", async () => {
+    const active = {
+      ...DEFAULT_SETTINGS.profiles[0]!, id: "first", enabled: true, apiKey: "active",
+      models: [{ id: "fixture", source: "manual" as const }, { id: "other", source: "manual" as const }],
+    };
+    const snapshot = {
+      ...DEFAULT_SETTINGS, permissionClassifier: true, activeModel: "fixture", activeProfileId: active.id,
+      profiles: [active, { ...active, id: "second", apiKey: "unrelated" }],
+    };
     const model = { id: "fixture" } as never;
     const resolve = vi.fn(async () => ({ ...createMockProvider({ turns: [] }), model }));
     const classify = vi.fn(async () => ({ verdict: { decision: "allow" as const, reason: "Read the guide." }, metadata: {} as never }));
     const precheck = sessionPrecheck(snapshot, resolve, { verdictService: { classify } })!;
+    active.apiKey = "later";
     expect(resolve).not.toHaveBeenCalled();
     await expect(precheck.classifyDetailed!(input)).resolves.toMatchObject({ decision: "allow" });
     await expect(precheck.classifyDetailed!(input)).resolves.toMatchObject({ cached: true });
-    expect(resolve).toHaveBeenCalledExactlyOnceWith(snapshot);
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      activeProfileId: "first", activeModel: "fixture",
+      profiles: [expect.objectContaining({ id: "first", apiKey: "active", models: [active.models[0]] })],
+    }));
     expect(classify).toHaveBeenCalledExactlyOnceWith({
       model, signal: expect.any(AbortSignal),
       subject: { ...input.request, ...input.tool, recentDenials: [{ toolName: "Write", resource: input.recentDenials[0].resource, via: "ask", reason: "Denied" }] },

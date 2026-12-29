@@ -15,7 +15,7 @@ import {
 } from "@innocenceharness/harness-permissions";
 import { projectRulesPlugin } from "./projectRules";
 import { createProviderPlugin } from "@innocenceharness/harness-providers";
-import { buildProviderFromSettings } from "./modelProvider";
+import { buildProviderFromSettings, createLiveModelProvider } from "./modelProvider";
 export { buildProviderFromSettings, resolveStagedProvider, type NativeProviderProfile } from "./modelProvider";
 export { wireReasoningEffort } from "@innocenceharness/harness-electron";
 import type { UsageMetadata } from "@innocenceharness/harness-providers";
@@ -78,6 +78,8 @@ import type { AgentModeInfo, SkillInfo } from "../../shared/ipc";
 
 /** Inputs of {@link createSessionComposition}. */
 export interface SessionCompositionOptions {
+  /** 正式宿主按模型步取已提交设置。未提供此端口的独立调用方继续使用组装快照。 */
+  currentSettings?: () => HarnessSettings;
   /** 与模型解析器共享的内容存储，供文件工具保存本次读取的预览。 */
   storePreview?: FsPluginConfig["storePreview"];
   /** 由宿主在工具实际执行时解析所属轮次，避免复用会话时固定到首个请求。 */
@@ -381,7 +383,7 @@ export function workbenchFocusPlugin(
 function factoryPlugin(
   boot: PluginBoot,
   id: "skills" | "mcp" | "creation" | "reminders" | "memory" | "hooks" | "team" | "ask" | "fs" | "shell" | "instructions" | "dsh-compat",
-  options: () =>
+  options: (ctx: Context) =>
     | { dirs: string[] }
     | { roots: string[] }
     | {
@@ -393,6 +395,7 @@ function factoryPlugin(
     | { userRoot: string }
     | {
         getPermissionMode: () => string;
+        isPlanApproved?: () => boolean;
         getSessionUsage?: () => UsageMetadata | undefined;
         isContinuationSession?: () => boolean;
       }
@@ -416,7 +419,7 @@ function factoryPlugin(
     name: `factory:${id}`,
     async apply(ctx) {
       const factory = await boot.importPlugin(id);
-      const input = options();
+      const input = options(ctx);
       const create = factory as (value: typeof input) => ObjectPlugin | Promise<ObjectPlugin>;
       const plugin = await create(input);
       if (!plugin || typeof plugin.apply !== "function") {
@@ -663,15 +666,13 @@ async function builtinLoaderEntryFor(
     // ⇄ session resolution invariant).
     plugin = factoryPlugin(boot, "creation", () => ({ userRoot: resolveUserPluginRoot() }));
   } else if (!entry.disabled && id === "reminders") {
-    // Same factory shape as creation: the staged default export is the
-    // reminders factory, and the permission-mode getter comes from the
-    // settings snapshot composePlugins received for this session build
-    // (absent settings fall back to "auto" — no reminders gated on plan).
+    // 提醒读取已提交的权限档和本作用域内的实际批准状态。
     // The session-state getters (batch 4F) arrive session-bound from the
     // same pass: cumulative usage for any route, continuation only on the
     // main route (where the runtime re-seeds stored transcripts).
-    plugin = factoryPlugin(boot, "reminders", () => ({
+    plugin = factoryPlugin(boot, "reminders", (ctx) => ({
       getPermissionMode: () => resolvePermissionMode(),
+      isPlanApproved: () => ctx.permissions?.engine?.isPlanApproved?.() === true,
       ...(reminderState?.getSessionUsage ? { getSessionUsage: reminderState.getSessionUsage } : {}),
       ...(reminderState?.isContinuationSession
         ? { isContinuationSession: reminderState.isContinuationSession }
@@ -933,15 +934,9 @@ export function createSessionComposition(
       // 与 boot 的 resolver 双根一致——用户目录可影子覆盖模块本体）。
       const resolveUserPluginRoot = (): string =>
         options.getUserPluginRoot?.() ?? defaultUserPluginRoot();
-      // reminders 工厂的许可档读取：复用 composePlugins 既有 settings 通道
-      // （宿主 pluginsForSession 每次会话组装传当次 settings 快照）；getter
-      // 每轮调用现读该快照，缺省回落 "auto"（无 settings 的组装面不注入
-      // plan 档提醒）。快照语义与 provider 组装一致：会话中途改档下一会话
-      // 生效。
-      const resolvePermissionMode = (): string => settings?.permissionMode ?? "auto";
-      // fs/shell 工厂入参：与 provider/权限档同一 settings 快照通道——会话
-      // 中途改设置下一会话生效（settingsKey 重建语义）。terminalShell 经
-      // terminal-pty 现解析（auto 的 Git Bash 探测随快照现取）。
+      // 同一会话中的提醒随已提交档位变化，工具工厂仍按组装时的配置挂载。
+      const initialMode = settings?.permissionMode ?? "auto";
+      const resolvePermissionMode = (): string => options.currentSettings?.().permissionMode ?? initialMode;
       const toolFactoryConfigs: BuiltinToolFactoryConfigs = {
         fs: {
           ...fsFactoryConfigFor(settings),
@@ -1111,13 +1106,10 @@ export function createSessionComposition(
       if (sessionSurface?.backgroundIsolation === true) {
         plugins.push(createWorktreeFencePlugin());
       }
-      // Provider assembly per session remains a host concern outside the builtin
-      // manifest; it is still mounted through the native/session chokepoint.
-      plugins.push(createProviderPlugin(await buildProviderFromSettings(
-        boot,
-        settings ?? DEFAULT_SETTINGS,
-        { systemLocale: options.getSystemLocale?.() },
-      )));
+      const provider = options.currentSettings
+        ? createLiveModelProvider(boot, options.currentSettings, options.getSystemLocale)
+        : await buildProviderFromSettings(boot, settings ?? DEFAULT_SETTINGS, { systemLocale: options.getSystemLocale?.() });
+      plugins.push(createProviderPlugin(provider));
       return plugins;
     },
     async agentModes(): Promise<AgentModeInfo[]> {

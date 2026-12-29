@@ -30,12 +30,24 @@ export function createHookConditionEvaluator(
         "Use only the recent transcript and hook input below. When the missing earlier portion could contain required facts, answer ok:false with reason 'insufficient evidence in transcript'.",
         "Reply with JSON only: {\"ok\":boolean,\"reason\":string}.",
       ].join("\n");
-      const text = JSON.stringify({ condition, hook, recent });
       try {
+        const { signal, ...subject } = hook;
+        signal?.throwIfAborted();
+        const text = JSON.stringify({ condition, hook: subject, recent });
+        const step = provider.resolveStep ? await provider.resolveStep(signal) : { provider };
         let out = "";
-        for await (const delta of provider.chat({ system, messages: [{ role: "user", parts: [{ type: "text", text }] }], tools: [] })) {
-          if (delta.type === "text") out += delta.text;
+        try {
+          signal?.throwIfAborted();
+          for await (const delta of step.provider.chat({
+            system, messages: [{ role: "user", parts: [{ type: "text", text }] }], tools: [], signal,
+          })) {
+            signal?.throwIfAborted();
+            if (delta.type === "text") out += delta.text;
+          }
+        } finally {
+          await step.release?.();
         }
+        signal?.throwIfAborted();
         const value = JSON.parse(out) as { ok?: unknown; reason?: unknown };
         if (typeof value.ok !== "boolean") return { ok: false, reason: "invalid evaluator response" };
         return { ok: value.ok, ...(typeof value.reason === "string" ? { reason: value.reason } : {}) };

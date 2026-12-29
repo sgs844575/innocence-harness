@@ -27,13 +27,14 @@ export function chokepointTools(base: ToolsService, view: SessionRegistryView): 
   };
 }
 
-export function chokepointSession(base: Context, view: SessionRegistryView): SessionService {
+export function chokepointSession(base: Context, view: SessionRegistryView, sessionId: string): SessionService {
   const late = (): SessionService => {
     const resolved = base.services.resolve<SessionService>("session");
     if (!resolved) throw new Error("spine service missing after mount: session");
     return resolved;
   };
   return {
+    sessionId,
     get history() { return late().history; },
     registerProcessor: view.registerMessageProcessor,
     processors: () => late().processors(),

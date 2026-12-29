@@ -24,7 +24,8 @@
 // not once per config.
 import type { HookDefinition, ParsedHooks } from "./config";
 import type { HookPermissionGate } from "./gate";
-import { clampHookTimeoutMs, HOOK_SETTLEMENT_GRACE_MS, type HookRunInput, type HookRunResult } from "./runner";
+import { runAuthorizedHook, type GuardedHook } from "./execution";
+import { clampHookTimeoutMs, HOOK_SETTLEMENT_GRACE_MS } from "./runner";
 import {
   formatStopHookFailure,
   formatStopHookSummary,
@@ -42,7 +43,7 @@ export interface StopFaceDependencies {
   /** The wiring's cached config reader; degrades to empty plus warnings. */
   readonly loadHooks: () => Promise<ParsedHooks>;
   /** The wiring's guarded runner call (never throws by construction). */
-  readonly runGuarded: (hook: HookDefinition, input: HookRunInput) => Promise<HookRunResult>;
+  readonly runGuarded: GuardedHook;
   /** Workspace root used as every stop command's cwd. */
   readonly getWorkspaceRoot: () => string;
   /**
@@ -61,17 +62,17 @@ export interface StopFaceDependencies {
 }
 
 /** Serially runs the configured sessionStop commands inside a bounded wait. */
-async function runStopBatch(deps: StopFaceDependencies, stopHooks: readonly HookDefinition[]): Promise<void> {
+async function runStopBatch(
+  deps: StopFaceDependencies, stopHooks: readonly HookDefinition[], signal: AbortSignal,
+): Promise<void> {
   const log = deps.log;
   const cwd = deps.getWorkspaceRoot();
   for (const hook of stopHooks) {
-    const skip = await deps.gate.authorize(hook);
-    if (skip !== null) {
-      log?.("warn", skip);
-      continue;
-    }
-    const result = await deps.runGuarded(hook, { cwd });
-    if (result.ok) log?.("info", formatStopHookSummary(hook.command, result.output));
+    if (signal.aborted || deps.isHostShuttingDown?.()) break;
+    const result = await runAuthorizedHook(deps.gate, deps.runGuarded, hook, { cwd, signal });
+    if (signal.aborted) break;
+    if (typeof result === "string") log?.("warn", result);
+    else if (result.ok) log?.("info", formatStopHookSummary(hook.command, result.output));
     else log?.("warn", formatStopHookFailure(hook.command, result));
   }
 }
@@ -105,7 +106,8 @@ export function createStopFace(deps: StopFaceDependencies): () => Promise<void> 
           (ceiling, hook) => Math.max(ceiling, clampHookTimeoutMs(hook.timeoutMs)),
           0,
         ) + HOOK_SETTLEMENT_GRACE_MS;
-      const batch = runStopBatch(deps, stopHooks);
+      const stopping = new AbortController();
+      const batch = runStopBatch(deps, stopHooks, stopping.signal);
       // The batch resolves by construction (runGuarded never rejects), but
       // a defensive catch keeps a detached late rejection from surfacing as
       // an unhandled one after the race below has released the caller.
@@ -118,6 +120,7 @@ export function createStopFace(deps: StopFaceDependencies): () => Promise<void> 
           new Promise<void>((resolve) => {
             releaseTimer = setTimeout(() => {
               released = true;
+              stopping.abort();
               resolve();
             }, waitMs);
           }),

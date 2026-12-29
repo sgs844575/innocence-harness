@@ -43,6 +43,7 @@ import type {
 } from "@innocenceharness/harness-tools";
 import { parseHookDefinitions, type HookDefinition, type ParsedHooks } from "./config";
 import type { HookConditionEvaluator } from "./condition";
+import { guardedRunner, runAuthorizedHook } from "./execution";
 import { createHookPermissionGate, type HookPermissionGate } from "./gate";
 import { hookMatchesSubject } from "./matching";
 import { createHookRunner, type HookRunner, type HookRunInput, type HookRunResult } from "./runner";
@@ -166,30 +167,19 @@ export function createHooksWiring(options: HooksWiringOptions): HooksWiring {
     return cache;
   };
 
-  // The runner resolves rather than rejects, but wiring stays defensive:
-  // an unexpected throw is an infrastructure failure (warning, fail-open),
-  // never a pipeline break.
-  const runGuarded = async (hook: HookDefinition, input: HookRunInput): Promise<HookRunResult> => {
-    if (hook.condition) {
-      const decision = options.conditionEvaluator
-        ? await options.conditionEvaluator.evaluate({ condition: hook.condition, hook: input })
-        : { ok: false, reason: "condition evaluator unavailable" };
-      if (!decision.ok) return { ok: true, output: "", skipped: true };
-    }
-    try {
-      return await runner.runHook(hook, input);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return { ok: false, output: message };
-    }
-  };
+  const lifetime = new AbortController();
+  const runGuarded = guardedRunner(runner, options.conditionEvaluator);
+  const run = (hook: HookDefinition, input: HookRunInput) => runAuthorizedHook(gate, runGuarded, hook, {
+    ...input,
+    signal: input.signal ? AbortSignal.any([lifetime.signal, input.signal]) : lifetime.signal,
+  });
 
   const hasOutput = (result: HookRunResult): boolean => result.output.trim().length > 0;
 
   // Stop face (batch 5): the teardown disposer is built from this wiring's
   // shared pieces (config cache, gate, guarded runner) — see stop.ts for
   // the fail-soft and bounded-wait contract.
-  const dispose = createStopFace({
+  const stop = createStopFace({
     gate,
     loadHooks,
     runGuarded,
@@ -199,6 +189,11 @@ export function createHooksWiring(options: HooksWiringOptions): HooksWiring {
       ? { isHostShuttingDown: options.isHostShuttingDown }
       : {}),
   });
+  const dispose = () => {
+    // 退出时先撤回普通命令。结束钩子使用独立的退出预算和权限复核。
+    lifetime.abort();
+    return stop();
+  };
 
   const injectSessionStart = async (message: Message, signal?: AbortSignal): Promise<void> => {
     const parsed = await loadHooks();
@@ -209,13 +204,9 @@ export function createHooksWiring(options: HooksWiringOptions): HooksWiring {
       if (hook.event !== "sessionStart") continue;
       // 来源筛选（生态 matcher）；字面 match 历史上不参与本面，维持恒真。
       if (!hookMatchesSubject(hook, SESSION_START_SOURCE, () => true)) continue;
-      const skip = await gate.authorize(hook);
-      if (skip !== null) {
-        warnings.push(skip);
-        continue;
-      }
-      const result = await runGuarded(hook, { cwd, ...(signal !== undefined ? { signal } : {}) });
-      if (result.ok && hasOutput(result)) outputs.push(extractHookContext(result.output));
+      const result = await run(hook, { cwd, signal });
+      if (typeof result === "string") warnings.push(result);
+      else if (result.ok && hasOutput(result)) outputs.push(extractHookContext(result.output));
       else if (!result.ok) warnings.push(formatHookFailure(hook, result));
     }
     const block = renderSessionStartReminder(outputs, warnings);
@@ -253,17 +244,9 @@ export function createHooksWiring(options: HooksWiringOptions): HooksWiring {
       if (hook.event !== "userPromptSubmit") continue;
       // 字面 = 提示词前缀（历史语义）；正则 = 生态语义，未锚定搜索全文。
       if (!hookMatchesSubject(hook, text, (match) => text.startsWith(match))) continue;
-      const skip = await gate.authorize(hook);
-      if (skip !== null) {
-        failures.push(skip);
-        continue;
-      }
-      const result = await runGuarded(hook, {
-        inputPreview: text,
-        cwd,
-        ...(signal !== undefined ? { signal } : {}),
-      });
-      if (result.ok && hasOutput(result)) blocks.push(renderPromptContextReminder(extractHookContext(result.output)));
+      const result = await run(hook, { inputPreview: text, cwd, signal });
+      if (typeof result === "string") failures.push(result);
+      else if (result.ok && hasOutput(result)) blocks.push(renderPromptContextReminder(extractHookContext(result.output)));
       else if (!result.ok) failures.push(formatHookFailure(hook, result));
     }
     if (failures.length > 0) blocks.push(renderWarningReminder(failures));
@@ -274,7 +257,7 @@ export function createHooksWiring(options: HooksWiringOptions): HooksWiring {
     name: HOOKS_PROCESSOR_NAME,
     order: HOOKS_PROCESSOR_ORDER,
     async process(message: Message, context: MessageProcessorContext): Promise<Message> {
-      if (message.role !== "user") return message;
+      if (message.role !== "user" || lifetime.signal.aborted || context.signal?.aborted) return message;
       firstSessionId ??= context.scope.sessionId;
       if (firstTurn && context.scope.sessionId === firstSessionId) {
         firstTurn = false;
@@ -313,17 +296,16 @@ export function createHooksWiring(options: HooksWiringOptions): HooksWiring {
       // is neither — the hook simply never runs, the tool proceeds, and the
       // skip line rides the same deferred-warning channel.
       for (const hook of preHooks) {
-        const skip = await gate.authorize(hook);
-        if (skip !== null) {
-          pendingWarnings.push(skip);
-          continue;
-        }
-        const result = await runGuarded(hook, {
+        const result = await run(hook, {
           toolName: invocation.toolName,
           inputPreview,
           cwd,
           signal: invocation.signal,
         });
+        if (typeof result === "string") {
+          pendingWarnings.push(result);
+          continue;
+        }
         if (result.ok) continue;
         if (typeof result.exitCode === "number") {
           pendingContinuation = {
@@ -348,18 +330,14 @@ export function createHooksWiring(options: HooksWiringOptions): HooksWiring {
       // stay silent here — their warning line reaches the next user turn.
       let content = result.content;
       for (const hook of postHooks) {
-        const skip = await gate.authorize(hook);
-        if (skip !== null) {
-          pendingWarnings.push(skip);
-          continue;
-        }
-        const note = await runGuarded(hook, {
+        const note = await run(hook, {
           toolName: invocation.toolName,
           inputPreview,
           cwd,
           signal: invocation.signal,
         });
-        if (note.ok && hasOutput(note)) content = appendHookNote(content, extractHookContext(note.output));
+        if (typeof note === "string") pendingWarnings.push(note);
+        else if (note.ok && hasOutput(note)) content = appendHookNote(content, extractHookContext(note.output));
         else if (!note.ok) pendingWarnings.push(formatHookFailure(hook, note));
       }
       return content === result.content ? result : { ...result, content };
@@ -372,23 +350,21 @@ export function createHooksWiring(options: HooksWiringOptions): HooksWiring {
   // the next user turn, and failures take the deferred-warning channel.
   // Cannot veto anything: the turn is already over.
   const runTurnEndBatch = async (): Promise<void> => {
-    if (turnEndInFlight) return;
+    if (turnEndInFlight || lifetime.signal.aborted) return;
     turnEndInFlight = true;
     try {
       const parsed = await loadHooks();
+      if (lifetime.signal.aborted) return;
       const turnEndHooks = parsed.hooks.filter((hook) => hook.event === "turnEnd");
       if (turnEndHooks.length === 0) return;
       const cwd = options.getWorkspaceRoot();
       const blocks: string[] = [];
       const failures: string[] = [];
       for (const hook of turnEndHooks) {
-        const skip = await gate.authorize(hook);
-        if (skip !== null) {
-          failures.push(skip);
-          continue;
-        }
-        const result = await runGuarded(hook, { cwd });
-        if (result.ok && hasOutput(result)) blocks.push(renderTurnEndReminder(extractHookContext(result.output)));
+        const result = await run(hook, { cwd });
+        if (lifetime.signal.aborted) return;
+        if (typeof result === "string") failures.push(result);
+        else if (result.ok && hasOutput(result)) blocks.push(renderTurnEndReminder(extractHookContext(result.output)));
         else if (!result.ok) failures.push(formatHookFailure(hook, result));
       }
       if (blocks.length > 0) pendingTurnEndBlocks.push(...blocks);
@@ -403,7 +379,9 @@ export function createHooksWiring(options: HooksWiringOptions): HooksWiring {
     // Attribution is mandatory: the bus is shared tree-wide, and an event
     // without a session id cannot be proven to belong to this wiring's owner.
     if (sessionId === undefined || sessionId !== firstSessionId) return;
-    void runTurnEndBatch();
+    void runTurnEndBatch().catch(() => {
+      if (!lifetime.signal.aborted) pendingWarnings.push("turn-end hook unavailable");
+    });
   };
 
   return { processor, middleware, dispose, handleHarnessEvent };
