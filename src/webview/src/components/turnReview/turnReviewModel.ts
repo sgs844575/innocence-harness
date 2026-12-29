@@ -1,5 +1,5 @@
 import { messageText, type ChatMessage } from "../../../../shared/ipc";
-import type { TurnReviewFile } from "../../../../shared/turnReviewIpc";
+import type { TurnReviewFile, TurnReviewHunk } from "../../../../shared/turnReviewIpc";
 
 export type Translate = (key: string) => string;
 
@@ -54,12 +54,16 @@ function changedLines(text: string) {
   return lines;
 }
 
-export function reviewFile(file: TurnReviewFile) {
-  // 差异只统计返回的净增删。上下文行、各次工具的累计值与当前工作区均不参与。
-  const hunks = file.kind === "text" ? file.hunks.map((hunk) => ({
+export function reviewHunk(hunk: TurnReviewHunk) {
+  return {
     ref: hunk.ref, oldStart: hunk.oldStart, newStart: hunk.newStart,
     removed: changedLines(hunk.before), added: changedLines(hunk.after),
-  })) : [];
+  };
+}
+
+export function reviewFile(file: TurnReviewFile) {
+  // 差异只统计返回的净增删。上下文行、各次工具的累计值与当前工作区均不参与。
+  const hunks = file.kind === "text" ? file.hunks.map(reviewHunk) : [];
   return {
     file, hunks,
     additions: hunks.reduce((n, hunk) => n + hunk.added.length, 0),

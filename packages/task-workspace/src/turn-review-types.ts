@@ -1,3 +1,5 @@
+import type { TaskCommandGit } from "@innocenceharness/task-core";
+
 /** 仅由宿主确定归属，workspaceRoot 是本机的规范绝对路径。 */
 export type TurnReviewScope = {
   sessionId: string;
@@ -42,6 +44,7 @@ export type TurnReviewFile = {
   sources: TurnReviewSource[];
   beforeHash: string | null;
   afterHash: string | null;
+  restoration?: "restored" | "uncertain";
 };
 
 export type StoredTurnReview = TurnReviewScope & {
@@ -64,8 +67,20 @@ export type TurnReviewDiff = {
   hunks: TurnReviewHunk[];
 };
 
+export interface TurnRestoreInput {
+  scope: TurnReviewScope;
+  version: string;
+  paths: readonly string[];
+  /** 宿主在发布锁内最后复核一次本次审批、会话和权限。 */
+  authorize: () => Promise<boolean>;
+  apply: TaskCommandGit["applyAccepted"];
+}
+
+export type TurnRestoreOutcome = "applied" | "stale" | "conflict" | "denied" | "failed" | "uncertain";
+
 export interface TurnReviewStore {
   save(record: TurnReviewRecord): Promise<void>;
+  restore(input: TurnRestoreInput): Promise<TurnRestoreOutcome>;
   read(scope: TurnReviewScope): Promise<StoredTurnReview | null>;
   /** 仅查看历史；不能用此身份替代写入前的工作区校验。 */
   get(identity: TurnReviewIdentity): Promise<StoredTurnReview | null>;

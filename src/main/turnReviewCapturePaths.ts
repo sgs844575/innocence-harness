@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
-import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { checkedFilePath, isSafeRelativePath } from "@innocenceharness/secure-storage-node";
 import { isGitInternal } from "@innocenceharness/task-core";
-import { TURN_REVIEW_MAX_FILE_BYTES, type TurnReviewIssue } from "@innocenceharness/task-workspace";
+import { TurnReviewReadError as CaptureProblem, type TurnReviewIssue } from "@innocenceharness/task-workspace";
+export { CaptureProblem };
+export { readTurnReviewBytes as captureBytes } from "@innocenceharness/task-workspace";
 
 const execute = promisify(execFile);
 const excluded = new Set([
@@ -14,10 +15,6 @@ const excluded = new Set([
   ".ssh", ".gnupg", ".aws", ".kube", ".npmrc", ".netrc", ".pypirc", ".git-credentials",
 ]);
 const sensitive = /(?:^|[._-])(?:env|credentials?|secrets?|passwords?|tokens?|api[-_]?keys?|private[-_]?keys?|id_(?:rsa|dsa|ecdsa|ed25519))(?:[._-]|$)|\.(?:pem|key|p12|pfx|keystore)$/i;
-
-export class CaptureProblem extends Error {
-  constructor(readonly issue: TurnReviewIssue) { super(issue); }
-}
 
 /** 仅允许同一工作区内可安全表示的普通文件路径。 */
 export function capturePath(root: string, target: string): string {
@@ -91,34 +88,4 @@ export async function captureExclusions(root: string, paths: string[]): Promise<
     }
   }
   return exclusions;
-}
-
-/** 只把已证实的不存在返回为 null；按打开前的文件大小分配，避免读取持续增长的文件。 */
-export async function captureBytes(root: string, relative: string): Promise<Buffer | null> {
-  const absolute = await checkedFilePath(root, relative).catch(() => { throw new CaptureProblem("ignored"); });
-  const original = await fs.lstat(absolute, { bigint: true }).catch((error) => {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  });
-  if (!original) return null;
-  if (!original.isFile() || original.nlink !== 1n) throw new CaptureProblem("ignored");
-  if (original.size > BigInt(TURN_REVIEW_MAX_FILE_BYTES)) throw new CaptureProblem("limit");
-  const same = (info: typeof original) => info.isFile() && info.dev === original.dev && info.ino === original.ino &&
-    info.nlink === 1n && info.size === original.size && info.mtimeNs === original.mtimeNs && info.ctimeNs === original.ctimeNs;
-  const handle = await fs.open(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  try {
-    if (!same(await handle.stat({ bigint: true }))) throw new CaptureProblem("changed");
-    const bytes = Buffer.alloc(Number(original.size));
-    for (let offset = 0; offset < bytes.length;) {
-      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
-      if (!bytesRead) throw new CaptureProblem("changed");
-      offset += bytesRead;
-    }
-    if (!same(await handle.stat({ bigint: true })) || !same(await fs.lstat(absolute, { bigint: true }))) {
-      throw new CaptureProblem("changed");
-    }
-    return bytes;
-  } finally {
-    await handle.close();
-  }
 }

@@ -215,7 +215,7 @@ describe("从会话实际可见的助手消息读取本轮历史", () => {
   it("限制整个响应大小，超出后仍可看到所有文件名", async () => {
     const changes = Array.from({ length: 8 }, (_, i) => file(null, "答".repeat(81000), `回答-${i}.txt`));
     const view = await turn("long", changes);
-    expect(view.issues).toContain("limit");
+    expect(view.issues).toEqual([]);
     expect(view.files).toHaveLength(8);
     expect(view.files.some((entry) => entry.kind === "large")).toBe(true);
     expect(view.files[0]?.hunks[0]?.after).toBe("答".repeat(81000));

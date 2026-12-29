@@ -23,12 +23,14 @@ const send = (messageId: string) => runtime.send({ messageId, sessionId: "s", ta
 
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), "turn-review-session-"));
+  vi.spyOn(os, "homedir").mockReturnValue(path.join(root, "home"));
   records = [];
   capture = createTurnReviewCapture(async (record) => { records.push(record); });
   vi.clearAllMocks();
 });
 afterEach(async () => {
   await runtime?.disposeAll();
+  vi.restoreAllMocks();
   await fs.rm(root, { recursive: true, force: true });
 });
 

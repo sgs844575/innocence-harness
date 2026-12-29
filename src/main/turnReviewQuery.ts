@@ -22,30 +22,28 @@ export async function saveTurnReview(record: TurnReviewRecord): Promise<void> {
 }
 
 async function viewOf(record: StoredTurnReview, store: TurnReviewStore): Promise<TurnReviewView> {
-  const issues = new Set(record.issues);
   const files: TurnReviewView["files"] = record.files.map(({ path, sources, beforeHash, afterHash }) => ({
     path, sources, change: beforeHash === null ? "created" : afterHash === null ? "deleted" : "modified",
     kind: "large", hunks: [],
   }));
   // 预留响应头、提示以及每条路径，超出预算只省略预览，保留完整的文件清单。
-  let remaining = MAX_VIEW_BYTES - Buffer.byteLength(JSON.stringify(files)) - 256;
+  let remaining = MAX_VIEW_BYTES - Buffer.byteLength(JSON.stringify(files)) - (files.length + 1) * 256;
   for (const [index, file] of record.files.entries()) {
     const { path, beforeHash, afterHash } = file;
     const before = beforeHash === null ? null : await store.content(beforeHash);
     const after = afterHash === null ? null : await store.content(afterHash);
     const diff = turnReviewDiff(path, before, after);
     const size = Buffer.byteLength(JSON.stringify(diff));
-    if (size > remaining) issues.add("limit");
-    else {
+    if (size <= remaining) {
       remaining -= size;
       files[index] = { ...files[index]!, kind: diff.kind, hunks: diff.hunks };
     }
   }
-  return { state: "recorded", issues: [...issues], files };
+  return { state: "recorded", issues: [...record.issues], files };
 }
 
-/** 不允许调用者指定任意工作区或文件。只比较两份历史快照，不读取当前工作区。 */
-export async function queryTurnReview(request: TurnReviewQuery): Promise<TurnReviewView> {
+/** 以会话当前仍可见的唯一助手消息确定持久轮次，不能使用外部传入的身份或路径。 */
+export function resolveTurnReview(request: TurnReviewQuery) {
   if (!request || typeof request.sessionId !== "string" || typeof request.messageId !== "string" ||
       !request.sessionId || !request.messageId) throw new Error("Invalid review request");
   const { sessionId, messageId } = request;
@@ -56,12 +54,28 @@ export async function queryTurnReview(request: TurnReviewQuery): Promise<TurnRev
     throw new Error("Turn unavailable");
   }
   const turnId = sessionTurnId(message);
-  if (saveFailed.has(message)) return { state: "recorded", issues: ["storage"], files: [] };
-  const inherited = session.forkedFrom && turnId?.startsWith("fork_");
+  const inherited = !!session.forkedFrom && turnId?.startsWith("fork_");
+  return { session, message, turnId, inherited, failed: saveFailed.has(message) };
+}
+
+type Decorate = (query: TurnReviewQuery, record: StoredTurnReview, view: TurnReviewView) => Promise<TurnReviewView>;
+type Filter = (record: StoredTurnReview) => Promise<StoredTurnReview>;
+
+/** 历史差异只取前后两份快照，当前状态另由可选的主机端口判定。 */
+export async function queryTurnReview(request: TurnReviewQuery, decorate?: Decorate, filter?: Filter): Promise<TurnReviewView> {
+  const { session, message, turnId, inherited, failed } = resolveTurnReview(request);
+  const { sessionId } = request;
+  if (failed) return { state: "recorded", issues: ["storage"], files: [] };
   const empty: TurnReviewView = { state: "missing", ...(inherited && { inherited: true }), issues: [], files: [] };
   if (!turnId) return empty;
   try {
-    const view = await turnReviews()?.read(sessionId, turnId, viewOf);
+    const view = await turnReviews()?.read(sessionId, turnId, async (stored, store) => {
+      const record = filter ? await filter(stored) : stored;
+      const original = await viewOf(record, store);
+      if (!decorate || inherited) return original;
+      // 工作区离线或当前权限不可核实时，历史仍可回看。
+      return decorate(request, record, original).catch(() => original);
+    });
     if (!view) return empty;
     if (requireSessionHistory(sessionId) !== session || !session.messages.includes(message)) throw new Error();
     return inherited ? { ...view, inherited: true } : view;

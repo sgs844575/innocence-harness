@@ -156,12 +156,21 @@ export interface TaskApplyJournalHook {
   backup(path: string, bytes: Uint8Array): Promise<string>;
 }
 
+/** 由基线调用方控制读取预算和逐项替换前的有效性，回滚不要求重新审批。 */
+export interface TaskApplyGuard {
+  read(path: string): Promise<Uint8Array | null>;
+  beforeReplace(path: string, first: boolean): Promise<void>;
+  /** 异步复核结束后，紧贴实际变更检查调用方是否仍有效。 */
+  active?(): boolean;
+}
+
 export type TaskApplyInput =
   | {
       mode: "baseline";
       root: string;
       projectPath?: string;
       files: readonly TaskApplyFile[];
+      guard?: TaskApplyGuard;
       readContent: (hash: string) => Promise<Uint8Array>;
       journal?: TaskApplyJournalHook;
     }

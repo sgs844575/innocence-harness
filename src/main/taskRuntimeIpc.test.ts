@@ -100,6 +100,52 @@ describe("toTaskUiEvent", () => {
 });
 
 describe("recoverPersistedTaskRuntimes", () => {
+  it("全部任务归属明确后才开放普通会话还原，空日志仍须认领持久任务头", async () => {
+    const storageDir = await tempDir("ic-rtipc-");
+    for (const taskId of ["t1", "t2"]) {
+      const repo = await openTaskRepository(storageDir, taskId);
+      await repo.writeTaskHead({
+        schemaVersion: 1, taskId, sessionId: "s-" + taskId, workspaceRoot: "/workspace",
+        workspaceKind: "snapshot", mode: "baseline", activeRouteId: "main", status: "ready",
+        lastCommittedEventId: null,
+      });
+      if (taskId === "t2") await repo.storage.storage.writeFileAtomic("events.jsonl", "");
+    }
+    const { deps } = await makeHarness(fakeBridge(), storageDir);
+    const seen: (string | boolean)[] = [];
+    deps.onTaskScan = (value) => seen.push(value);
+    deps.onPersistedSession = (id) => seen.push(id);
+    await recoverPersistedTaskRuntimes(deps);
+    expect(seen[0]).toBe(false);
+    expect(seen.slice(1, -1).sort()).toEqual(["s-t1", "s-t2"]);
+    expect(seen.at(-1)).toBe(true);
+  }, 30_000);
+
+  it("未建任务目录正常开放，目录无法枚举时保持只读", async () => {
+    const storageDir = await tempDir("ic-rtipc-");
+    const { deps } = await makeHarness(fakeBridge(), storageDir);
+    let ready: boolean | undefined;
+    deps.onTaskScan = (value) => { ready = value; };
+    await recoverPersistedTaskRuntimes(deps);
+    expect(ready).toBe(true);
+    await fs.writeFile(path.join(storageDir, "tasks"), "blocked");
+    await recoverPersistedTaskRuntimes(deps);
+    expect(ready).toBe(false);
+  });
+
+  it("损坏日志没有可归属的任务头时维持只读", async () => {
+    const storageDir = await tempDir("ic-rtipc-");
+    const repo = await openTaskRepository(storageDir, "t1");
+    await repo.storage.storage.writeFileAtomic("events.jsonl", "broken\n");
+    await repo.storage.storage.writeFileAtomic("task.json", JSON.stringify({ taskId: "t2", sessionId: "s2" }));
+    const { deps } = await makeHarness(fakeBridge(), storageDir);
+    const seen: (string | boolean)[] = [];
+    deps.onTaskScan = (ready) => seen.push(ready);
+    deps.onPersistedSession = (id) => seen.push(id);
+    await recoverPersistedTaskRuntimes(deps);
+    expect(seen).toEqual([false, false]);
+  });
+
   it("reports a truncated tail as an inconsistency recovered from the last complete event", async () => {
     const storageDir = await tempDir("ic-rtipc-");
     const repository = await openTaskRepository(storageDir, "t1");
@@ -141,9 +187,12 @@ describe("recoverPersistedTaskRuntimes", () => {
     });
 
     const { deps, notices } = await makeHarness(fakeBridge(), storageDir);
+    const known: string[] = [];
+    deps.onPersistedSession = (sessionId) => known.push(sessionId);
     await recoverPersistedTaskRuntimes(deps);
 
     const notice = notices.find((n) => n.type === "eventRecoveryFailed");
+    expect(known).toEqual(["s1"]);
     expect(notice).toBeDefined();
     expect(notice !== undefined && notice.type === "eventRecoveryFailed" && notice.sessionId).toBe("s1");
     expect(notices.some((n) => n.type === "worktreeFailed")).toBe(false);

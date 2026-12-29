@@ -20,10 +20,14 @@ const text = (bytes: Uint8Array | null) => bytes && Buffer.from(bytes).toString(
 
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), "turn-capture-"));
+  vi.spyOn(os, "homedir").mockReturnValue(path.join(root, "home"));
   records = [];
   observer = createTurnReviewCapture(async (record) => { records.push(record); });
 });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await fs.rm(root, { recursive: true, force: true });
+});
 
 function scope(turnId = "turn", sessionId = "s") {
   return { sessionId, routeId: "main", turnId, workspaceRoot: root, signal: new AbortController().signal };
@@ -52,6 +56,66 @@ async function capture(action: () => Promise<unknown>): Promise<TurnReviewRecord
 }
 
 describe("逐轮增量文件记录", () => {
+  it("以受管目录、缓存或别名为工作区时，捕获不读取原文也不记录工具新内容", async () => {
+    const data = path.join(root, "custom-data");
+    const cache = path.join(root, "browser");
+    observer = createTurnReviewCapture(async (record) => { records.push(record); }, {
+      dataRoot: () => data, cacheRoot: () => cache,
+    });
+    const tasks = path.join(data, "tasks");
+    await fs.mkdir(tasks, { recursive: true });
+    await fs.symlink(tasks, path.join(root, "alias"), "junction");
+    const open = vi.spyOn(fs, "open");
+    for (const dir of [path.join(tasks, "tasks/id"), path.join(root, "alias/tasks/id"), path.join(cache, "profile"),
+      path.join(root, "home", ".innocence", "tmp", "other")]) {
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, "task.json"), "secret", "utf8");
+      await observer.runWithTurn({ ...scope(), workspaceRoot: dir }, async () => {
+        const result = await write("task.json", "private", { ...context("Write"), workspaceRoot: dir });
+        expect(result.isError).toBeFalsy();
+        return ok;
+      });
+      expect(records.at(-1)).toMatchObject({ files: [], issues: ["ignored"] });
+    }
+    expect(open).not.toHaveBeenCalled();
+    expect(JSON.stringify(records)).not.toContain("secret");
+    expect(JSON.stringify(records)).not.toContain("private");
+  });
+
+  it("父项目只排除受保护子路径，数据根改变后的轮末复查也不保留受管项", async () => {
+    let data = path.join(root, "custom");
+    observer = createTurnReviewCapture(async (record) => { records.push(record); }, {
+      dataRoot: () => data, cacheRoot: () => path.join(root, "browser"),
+    });
+    const result = await capture(async () => {
+      await write("custom/sessions/2026/private.jsonl", "skip");
+      await write("custom/transcripts/id.jsonl", "skip");
+      await write("custom/tasks/tasks/id/task.json", "skip");
+      await write("custom/workbench/id/file", "skip");
+      await write("custom/workspace/readme", "visible");
+      await write("browser/ordinary.txt", "skip");
+      await write("new-root/turn-review/obj", "became private");
+      await write("custom/tasks-other/demo", "visible");
+      data = path.join(root, "new-root");
+    });
+    expect(result.files.map((file) => file.path)).toEqual(["custom/workspace/readme", "custom/tasks-other/demo"]);
+    expect(result.issues).toEqual(["ignored"]);
+  });
+
+  it("保留真实无项目会话自己的暂存区，不能从其上级或其他会话捕获", async () => {
+    const workspaceRoot = path.join(root, "home", ".innocence", "tmp", "s");
+    await fs.mkdir(workspaceRoot, { recursive: true });
+    observer = createTurnReviewCapture(async (record) => { records.push(record); }, { dataRoot: () => path.join(root, "custom") });
+    for (const sessionId of ["s", "other"]) {
+      await observer.runWithTurn({ ...scope("turn", sessionId), workspaceRoot }, async () => {
+        await write("x.txt", sessionId, { ...context("Write", sessionId), workspaceRoot });
+        return ok;
+      });
+    }
+    expect(records[0].files.map((file) => file.path)).toEqual(["x.txt"]);
+    expect(records[1]).toMatchObject({ files: [], issues: ["ignored"] });
+  });
+
   it("保存首个原始字节和实际末值，连续写合并来源，净零不列入", async () => {
     const before = "\uFEFFone\r\ntwo\r\n";
     await fs.writeFile(path.join(root, "file.txt"), before, "utf8");

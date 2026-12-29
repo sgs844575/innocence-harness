@@ -37,7 +37,8 @@
   }
   .turn-review-button svg,
   .turn-review-notice svg { flex: none; }
-  .turn-review-button:hover { background-color: var(--color-hover); color: var(--color-foreground-strong); }
+  .turn-review-button:disabled { cursor: not-allowed; opacity: var(--state-disabled-opacity); }
+  .turn-review-button:enabled:hover { background-color: var(--color-hover); color: var(--color-foreground-strong); }
   .turn-review-button:focus-visible, .turn-review-diff:focus-visible {
     outline: var(--focus-ring-width) solid var(--color-accent);
     outline-offset: var(--focus-ring-offset);
@@ -51,7 +52,7 @@
     background: var(--color-brand);
     font-weight: var(--font-weight-medium);
   }
-  .turn-review-primary:hover { color: var(--color-inverse); background: var(--color-brand-hover); }
+  .turn-review-primary:enabled:hover { color: var(--color-inverse); background: var(--color-brand-hover); }
 
   .turn-review-scope button {
     flex: 1;
@@ -130,6 +131,7 @@
     background: var(--color-surface);
     border-radius: var(--radius-row);
     overflow-wrap: anywhere;
+    font-size: var(--font-size-small);
   }
   .turn-review-notice svg { margin-top: var(--focus-ring-width); color: var(--turn-review-muted); }
 

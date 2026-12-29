@@ -143,6 +143,22 @@ async function raceForLock(a: LockChild, b: LockChild, workspaceKey: string) {
 }
 
 describe("workspace write lock (in-process semantics)", () => {
+  it("一次性写入遇到活跃或无法核验的租约直接拒绝，保留原租约", async () => {
+    const root = await fs.mkdtemp(path.join(base, "ws-"));
+    const single = createWorkspaceWriteLock(storage, "reject");
+    const held = await lock.acquire(root, OWNER) as LockHandle;
+    const before = await fs.readFile(held.lockPath);
+    try {
+      await expect(single.acquire(root, OTHER)).rejects.toThrow("File lock busy");
+      expect(await fs.readFile(held.lockPath)).toEqual(before);
+    } finally {
+      await held.release();
+    }
+    await fs.writeFile(held.lockPath, "unknown");
+    await expect(single.acquire(root, OTHER)).rejects.toThrow("File lock busy");
+    expect(await fs.readFile(held.lockPath, "utf8")).toBe("unknown");
+  });
+
   it("creates the lease at locks/workspace/<sha256(realpath)>.lock and removes it on release", async () => {
     const workspaceRoot = await fs.mkdtemp(path.join(base, "ws-"));
     const handle = (await lock.acquire(workspaceRoot, OWNER)) as LockHandle;

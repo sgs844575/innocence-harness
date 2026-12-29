@@ -6,7 +6,7 @@
 import { addAbortListener } from "node:events";
 import type { TurnCompletion } from "@innocenceharness/harness-providers";
 import type { Route } from "@innocenceharness/task-core";
-import type { PermissionOrigin } from "@innocenceharness/harness-permissions";
+import type { PermissionOrigin, PolicyRule } from "@innocenceharness/harness-permissions";
 import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
 import { RuntimeSendQueue } from "./runtime-send-queue";
 import { AgentSession } from "./session";
@@ -270,6 +270,11 @@ export class HarnessRuntime {
    *  instead of corrupting the session with a second concurrent run. */
   isRouteRunning(sessionId: string, routeId?: string): boolean {
     return this.cache.isRunning(routeCacheKey(sessionId, routeId || DEFAULT_ROUTE_ID));
+  }
+
+  /** 仅获取已加载的同路由策略，不为宿主文件操作新建会话或泄露临时授权。 */
+  routePolicyRules(sessionId: string, routeId = DEFAULT_ROUTE_ID): readonly PolicyRule[] {
+    return this.cache.peek(routeCacheKey(sessionId, routeId))?.session.registry.policyRules.slice() ?? [];
   }
 
   /** 汇总所有会话的运行态，包含已切走的任务分支和后台回合。 */

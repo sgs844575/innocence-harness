@@ -41,6 +41,10 @@ export interface TaskRuntimeIpcDeps {
    * task becomes the session's active context (start/find/switch/recovery).
    */
   onSessionTaskRoute?(sessionId: string, taskId: string, routeId: string): void;
+  /** 包括非仓库以及无法重新激活的持久任务，不能将它们误认作普通会话。 */
+  onPersistedSession?(sessionId: string): void;
+  /** 启动期间先锁住普通会话还原，完成所有持久归属识别后再开放。 */
+  onTaskScan?(ready: boolean): void;
   /** User-configured external editor command ("" = not configured). */
   getEditorCommand(): string;
   /** S4 工作台焦点上报宿主回调（任务 → 会话绑定解析；缺省丢弃通知）。 */
@@ -155,12 +159,27 @@ export async function wireTaskRuntimeIpc(deps: TaskRuntimeIpcDeps): Promise<void
  */
 export async function recoverPersistedTaskRuntimes(deps: TaskRuntimeIpcDeps): Promise<void> {
   const log = deps.log ?? (() => {});
+  deps.onTaskScan?.(false);
+  let known = true;
   // Layout: <base>/tasks/<taskId>/events.jsonl (taskStorageDir is the base).
   const tasksRoot = path.join(deps.taskStorageDir, "tasks");
-  const entries = await fs.readdir(tasksRoot, { withFileTypes: true }).catch(() => []);
+  const entries = await fs.readdir(tasksRoot, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    known = error.code === "ENOENT";
+    return [];
+  });
   for (const entry of entries) {
-    if (!entry.isDirectory() || !TASK_ID_PATTERN.test(entry.name)) continue;
+    if (!TASK_ID_PATTERN.test(entry.name)) continue;
+    if (entry.isSymbolicLink()) known = false;
+    if (!entry.isDirectory()) continue;
     const taskId = entry.name;
+    const remember = (state: { taskId: string; sessionId: string } | null) => {
+      if (state?.taskId !== taskId || typeof state.sessionId !== "string" || !state.sessionId.trim()) {
+        known = false;
+        return false;
+      }
+      deps.onPersistedSession?.(state.sessionId);
+      return true;
+    };
 
     let truncatedTail = false;
     let repository: TaskRepository | null = null;
@@ -170,7 +189,12 @@ export async function recoverPersistedTaskRuntimes(deps: TaskRuntimeIpcDeps): Pr
     try {
       repository = await openTaskRepository(deps.taskStorageDir, taskId);
       const result = await repository.recoverEventLog();
-      if (result === null) continue; // log does not exist yet: never started
+      if (result === null) {
+        const head = await repository.readTaskHead();
+        if (head !== null) remember(head);
+        continue;
+      }
+      if (!remember(result)) continue;
       truncatedTail = result.truncatedTail;
       recovered = {
         sessionId: result.sessionId,
@@ -196,10 +220,11 @@ export async function recoverPersistedTaskRuntimes(deps: TaskRuntimeIpcDeps): Pr
       // consume it ("" = unattributable; the renderer's session filter then
       // ignores it instead of leaking it into an unrelated session).
       const head = repository !== null ? await repository.readTaskHead().catch(() => null) : null;
+      const attributed = remember(head);
       deps.send("task:notice", {
         type: "eventRecoveryFailed",
         taskId,
-        sessionId: head?.sessionId ?? "",
+        sessionId: attributed ? head!.sessionId : "",
         routeId: head?.activeRouteId ?? "main",
         message: String(error),
       } satisfies TaskUiNotice);
@@ -237,4 +262,5 @@ export async function recoverPersistedTaskRuntimes(deps: TaskRuntimeIpcDeps): Pr
       } satisfies TaskUiNotice);
     }
   }
+  deps.onTaskScan?.(known);
 }

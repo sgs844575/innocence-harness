@@ -17,6 +17,8 @@ import {
 } from "./protocol";
 import {
   bindSessionTaskRoute,
+  notePersistedTaskSession,
+  setTaskScanReady,
   handleWorkbenchFocusNotice,
   applyHostSettingsSideEffects,
   bootPaths,
@@ -253,6 +255,8 @@ if (!gotLock) {
           return root === "" ? undefined : root;
         },
         onSessionTaskRoute: bindSessionTaskRoute,
+        onPersistedSession: notePersistedTaskSession,
+        onTaskScan: setTaskScanReady,
         getEditorCommand: () => getHarnessSettings().externalEditorCommand ?? "",
         onWorkbenchFocusNotice: handleWorkbenchFocusNotice,
         send: broadcast,

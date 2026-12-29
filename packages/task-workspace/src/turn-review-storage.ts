@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { checkedFilePath, type SecureStorage } from "@innocenceharness/secure-storage-node";
 import { acquireFileLock } from "./workspace-lock.ts";
 import { LIMITS, requireValid } from "./turn-review-manifest.ts";
@@ -81,46 +82,42 @@ export function checkedReviewStorage(storage: SecureStorage): SecureStorage {
 
 const mutations = new Map<string, Promise<void>>();
 
-/** 损坏的租约不能抢占，也不能让普通会话永久等待。 */
-async function publicationLease(storage: SecureStorage) {
-  const abort = new AbortController();
-  let acquired = false;
-  const lease = await acquireFileLock({
+/** 跨进程遇忙拒绝。身份字段异常的锁也不能当作陈旧租约抢占。 */
+function publicationLease(storage: SecureStorage) {
+  return acquireFileLock({
     ...storage,
     async readTextFile(relative) {
-      try {
-        const text = await storage.readTextFile(relative);
-        const held = JSON.parse(text);
-        requireValid(Number.isSafeInteger(held.pid) && held.pid > 0 && typeof held.leaseToken === "string" &&
-          held.leaseToken && typeof held.processStartId === "string" && held.processStartId);
-        // 同根的本进程请求已排队，仍持有本进程旧锁说明上次释放未能完成。
-        if (!acquired && held.pid === process.pid) abort.abort();
-        return text;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") abort.abort();
-        throw error;
-      }
+      const text = await storage.readTextFile(relative);
+      const held = JSON.parse(text);
+      requireValid(Number.isSafeInteger(held.pid) && held.pid > 0 && typeof held.leaseToken === "string" &&
+        held.leaseToken && typeof held.processStartId === "string" && held.processStartId);
+      return text;
     },
-  }, "locks", "turn-review", { taskId: "turn-review" }, abort.signal);
-  acquired = true;
-  return lease;
+  }, "locks", "turn-review", { taskId: "turn-review" }, undefined, "reject");
 }
 
 /** 同一会话内顺序发布，多个进程复用文件租约。回收不能与仍在写对象的提交交错。 */
-export async function mutate(storage: SecureStorage, action: () => Promise<void>): Promise<void> {
+export async function mutate<T>(storage: SecureStorage, action: () => Promise<T>): Promise<T> {
   const previous = mutations.get(storage.root) ?? Promise.resolve();
   const pending = previous.then(async () => {
     const lease = await publicationLease(storage);
     try {
-      await action();
+      return await action();
     } finally {
       await lease.release();
+      // 通用租约释放为尽力清理。若本次令牌仍留在磁盘上，向上层报告结果未能完整确认。
+      const relative = path.relative(storage.root, lease.lockPath).split(path.sep).join("/");
+      const held = await storage.readTextFile(relative).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      });
+      if (held !== null) requireValid(JSON.parse(held).leaseToken !== lease.lease.leaseToken);
     }
   });
-  const finished = pending.catch(() => {});
+  const finished = pending.then(() => {}, () => {});
   mutations.set(storage.root, finished);
   try {
-    await pending;
+    return await pending;
   } finally {
     if (mutations.get(storage.root) === finished) mutations.delete(storage.root);
   }

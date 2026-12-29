@@ -8,6 +8,8 @@ import {
   type TurnReviewInputFile, type TurnReviewIssue, type TurnReviewRecord, type TurnReviewScope,
 } from "@innocenceharness/task-workspace";
 import { CaptureProblem, captureBytes, capturePath, captureExclusions } from "./turnReviewCapturePaths";
+import { appDataRoot } from "./appDataRoot";
+import { turnReviewBoundary, type TurnReviewRoots } from "./turnReviewBoundary";
 
 type RunWithTurn = NonNullable<RuntimeOptions["runWithTurn"]>;
 type ObserveWrite = NonNullable<FsPluginConfig["observeWrite"]>;
@@ -31,8 +33,13 @@ class TurnCapture {
   private readonly issues = new Set<TurnReviewIssue>();
   private readonly canonical: Promise<string | undefined>;
 
-  constructor(private readonly scope: TurnReviewScope) {
+  constructor(private readonly scope: TurnReviewScope, private readonly roots: TurnReviewRoots) {
     this.canonical = fs.realpath(scope.workspaceRoot).catch(() => undefined);
+  }
+
+  private async allows(relative: string): Promise<boolean> {
+    const boundary = await turnReviewBoundary(this.roots, this.scope);
+    return !!boundary && boundary.workspaceRoot === await this.canonical && boundary.allows(relative);
   }
 
   private discard(entry: Entry, issue: TurnReviewIssue): void {
@@ -92,6 +99,7 @@ class TurnCapture {
         (write.source === "edit" && Buffer.byteLength(write.previous) > TURN_REVIEW_MAX_FILE_BYTES)) {
       return this.discard(entry, "limit");
     }
+    if (!await this.allows(relative)) return this.discard(entry, "ignored");
     const excluded = (await captureExclusions(root, [relative])).get(relative);
     if (excluded) return this.discard(entry, excluded);
     const before = await captureBytes(root, relative);
@@ -106,6 +114,7 @@ class TurnCapture {
       if (!this.open || entry.blocked) return;
       try {
         if (!written) return this.discard(entry, "unverified");
+        if (!await this.allows(relative)) return this.discard(entry, "ignored");
         const after = await captureBytes(root, relative);
         if (!this.open || entry.blocked) return;
         if (!after?.equals(expected)) return this.discard(entry, "changed");
@@ -135,10 +144,14 @@ class TurnCapture {
     if (!workspaceRoot) return;
     if (interrupted) this.issues.add("interrupted");
     const candidates: TurnReviewInputFile[] = [];
+    const boundary = await turnReviewBoundary(this.roots, this.scope);
     for (const { file, pending } of entries) {
       if (pending) this.issues.add("unverified");
       if (pending || !file) continue;
       try {
+        if (!boundary || boundary.workspaceRoot !== workspaceRoot || !await boundary.allows(file.path)) {
+          throw new CaptureProblem("ignored");
+        }
         const final = await captureBytes(this.scope.workspaceRoot, file.path);
         if (!file.after || !final?.equals(file.after)) throw new CaptureProblem("changed");
         if (file.before === null || !final.equals(file.before)) candidates.push(file);
@@ -155,7 +168,9 @@ class TurnCapture {
 }
 
 /** 同一个宿主实例向运行时和动态文件工厂提供端口，插件副本不依赖任何共享全局变量。 */
-export function createTurnReviewCapture(save: (record: TurnReviewRecord) => Promise<void>): {
+export function createTurnReviewCapture(
+  save: (record: TurnReviewRecord) => Promise<void>, roots: TurnReviewRoots = { dataRoot: appDataRoot },
+): {
   runWithTurn: RunWithTurn;
   observeWrite: ObserveWrite;
 } {
@@ -163,7 +178,7 @@ export function createTurnReviewCapture(save: (record: TurnReviewRecord) => Prom
   return {
     observeWrite: (write) => active.getStore()?.observe(write),
     async runWithTurn({ signal, sessionId, turnId, routeId, workspaceRoot }, run) {
-      const turn = new TurnCapture({ sessionId, turnId, routeId, workspaceRoot });
+      const turn = new TurnCapture({ sessionId, turnId, routeId, workspaceRoot }, roots);
       let interrupted = true;
       try {
         const summary = await active.run(turn, () => run(turn.effect));

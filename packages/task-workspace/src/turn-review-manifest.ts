@@ -5,7 +5,7 @@ import { looksBinary, resolveWorkspaceFile } from "./scanner.ts";
 import { sha256Hex } from "./workspace-lock.ts";
 import {
   TURN_REVIEW_MAX_FILE_BYTES, TURN_REVIEW_MAX_FILES, TURN_REVIEW_MAX_TURN_BYTES,
-  type StoredTurnReview, type TurnReviewIdentity, type TurnReviewIssue, type TurnReviewLimits,
+  type StoredTurnReview, type TurnReviewFile, type TurnReviewIdentity, type TurnReviewIssue, type TurnReviewLimits,
   type TurnReviewRecord, type TurnReviewScope, type TurnReviewSource,
 } from "./turn-review-types.ts";
 
@@ -28,11 +28,12 @@ export function limitsOf(options: Partial<TurnReviewLimits>): TurnReviewLimits {
 }
 
 /** 沿用检查点的原始文件引用。只增加终值、字节长度和可核实的写入种类。 */
-interface ReviewEntry extends FileSnapshotRef {
+export interface ReviewEntry extends FileSnapshotRef {
   sources: TurnReviewSource[];
   afterHash: string | null;
   beforeBytes: number;
   afterBytes: number;
+  restoration?: TurnReviewFile["restoration"];
 }
 
 export interface ReviewCheckpoint extends Checkpoint {
@@ -99,12 +100,22 @@ export function publicReview(snapshot: ReviewCheckpoint): StoredTurnReview {
   return {
     sessionId: snapshot.taskId, routeId: snapshot.routeId, turnId: snapshot.turnId, workspaceRoot: snapshot.workspaceRoot,
     version: snapshot.version, issues: snapshot.issues,
-    files: snapshot.files.map(({ path, sources, hash, afterHash }) => ({ path, sources, beforeHash: hash, afterHash })),
+    files: snapshot.files.map(({ path, sources, hash, afterHash, restoration }) => ({
+      path, sources, beforeHash: hash, afterHash, ...(restoration && { restoration }),
+    })),
   };
 }
 
 export function expire(snapshot: ReviewCheckpoint): ReviewCheckpoint {
   return manifest(publicReview(snapshot), snapshot.sequence, [], ["limit"], true);
+}
+
+/** 原始证据保持不变。进行中和意外退出共享未确认状态，重启不能自动再次改写。 */
+export function restorationState(
+  snapshot: ReviewCheckpoint, selected: ReadonlySet<string>, restoration: NonNullable<TurnReviewFile["restoration"]>,
+): ReviewCheckpoint {
+  const files = snapshot.files.map((file) => selected.has(file.path) ? { ...file, restoration } : file);
+  return manifest(publicReview(snapshot), snapshot.sequence, files, snapshot.issues);
 }
 
 export function prepare(record: TurnReviewRecord, limits: TurnReviewLimits) {
@@ -168,11 +179,14 @@ export function validateCheckpoint(raw: Checkpoint, id: string, sessionId: strin
     checkPath(root, file.path, seen);
     const sources = unique<TurnReviewSource>(file.sources, ["write", "edit"]);
     requireValid(sources.length && file.hash !== file.afterHash && typeof file.binary === "boolean");
+    const { restoration } = file;
+    requireValid(restoration === undefined || restoration === "restored" || restoration === "uncertain");
     size += checkedSize(file.hash, file.beforeBytes) + checkedSize(file.afterHash, file.afterBytes);
     requireValid(size <= LIMITS.maxTurnBytes);
     return {
       path: file.path, exists: file.hash !== null, hash: file.hash, mode: null, binary: file.binary,
       sources, afterHash: file.afterHash, beforeBytes: file.beforeBytes, afterBytes: file.afterBytes,
+      ...(restoration && { restoration }),
     };
   });
   const scope = { sessionId, routeId: data.routeId, turnId: data.turnId, workspaceRoot: root };

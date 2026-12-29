@@ -15,6 +15,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import { renameWithRetry } from "./rename-file.ts";
 import path from "node:path";
 // Reused (not redefined) so the whole workspace agrees on one containment policy.
 import { checkedFilePath } from "@innocenceharness/secure-storage-node";
@@ -179,34 +180,6 @@ export async function captureBaseline(git: GitRunner, root: string): Promise<Git
 
   entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { root: info.root, ...(projectPath && { projectPath }), headCommit: info.headCommit, branch: info.branch, entries };
-}
-
-const TRANSIENT_RENAME_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * Renames temp -> target, retrying briefly on transient Windows file locks
- * (scanner/indexer or a handle not yet released after close) before giving up.
- */
-async function renameWithRetry(temp: string, target: string, checkTarget?: () => Promise<void>): Promise<void> {
-  let delay = 25;
-  for (let attempt = 0; ; attempt++) {
-    // 等待占用解除期间，工作区文件可能又被编辑。
-    if (attempt > 0 && checkTarget) await checkTarget();
-    try {
-      await fs.rename(temp, target);
-      return;
-    } catch (error) {
-      if (attempt >= 8 || !TRANSIENT_RENAME_CODES.has((error as NodeJS.ErrnoException).code ?? "")) {
-        throw error;
-      }
-      await sleep(delay);
-      delay = Math.min(delay * 2, 400); // 25..400ms backoff, ~2s total window
-    }
-  }
 }
 
 /**

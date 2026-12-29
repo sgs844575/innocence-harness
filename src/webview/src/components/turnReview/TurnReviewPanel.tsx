@@ -1,12 +1,16 @@
 import { ArrowUpRight, Clock3, FileSearch, FileWarning, History, Info, RefreshCw, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { ChatMessage } from "../../../../shared/ipc";
-import type { TurnReviewQuery, TurnReviewView } from "../../../../shared/turnReviewIpc";
+import type { TurnReviewCommandPort, TurnReviewQuery, TurnReviewView } from "../../../../shared/turnReviewIpc";
 import { Select } from "../ui/Select";
 import { TurnReviewFiles } from "./TurnReviewFiles";
 import { TurnReviewSources } from "./TurnReviewSources";
+import { TurnRestoreActions } from "./TurnRestoreActions";
+import { TurnRestoreDialog } from "./TurnRestoreDialog";
+import { useTurnRestore, type ReviewEscape } from "./useTurnRestore";
 import { reviewTargetPath, reviewTurns, type Translate } from "./turnReviewModel";
 import "./turnReview.css";
+import "./turnRestore.css";
 
 export interface TurnReviewPanelProps {
   t: Translate;
@@ -16,6 +20,8 @@ export interface TurnReviewPanelProps {
   historyRevision?: number;
   target?: { messageId: string; sequence: number; path?: string };
   load: (query: TurnReviewQuery) => Promise<TurnReviewView>;
+  command?: TurnReviewCommandPort;
+  onApplied?: () => void;
   children: ReactNode;
 }
 
@@ -26,9 +32,12 @@ export function TurnReviewPanel(props: TurnReviewPanelProps): React.JSX.Element 
   return <SessionReview key={props.sessionId} {...props} />;
 }
 
-function SessionReview({ sessionId, workspaceRoot, messages, historyRevision, target, load, t, children }: TurnReviewPanelProps) {
+function SessionReview({
+  sessionId, workspaceRoot, messages, historyRevision, target, load, command, onApplied, t, children,
+}: TurnReviewPanelProps) {
   const options = useMemo(() => sessionId ? reviewTurns(messages, t) : [], [sessionId, messages, t]);
   const chooser = useRef<HTMLDivElement>(null);
+  const escape = useRef<(() => boolean) | null>(null);
   const id = useId();
   const request = JSON.stringify([target?.sequence, target?.messageId, target?.path]);
   const incoming: Scope = target?.messageId ? "thread" : "workspace";
@@ -42,7 +51,11 @@ function SessionReview({ sessionId, workspaceRoot, messages, historyRevision, ta
   }
   const { scope, messageId } = cursor;
   const selected = messageId ? options.find((option) => option.value === messageId) : options[0];
-  const focusChooser = () => chooser.current?.querySelector("button")?.focus({ preventScroll: true });
+  const focusChooser = (source?: "preview") => {
+    // 已从文件进入预览，同一入口后续重读只定位到轮次，避免旧路径再次抢焦点。
+    if (source === "preview" && cursor.path) setCursor({ ...cursor, path: undefined });
+    chooser.current?.querySelector("button")?.focus({ preventScroll: true });
+  };
   useLayoutEffect(() => {
     if (!target) return;
     if (target.messageId && chooser.current) focusChooser();
@@ -73,7 +86,12 @@ function SessionReview({ sessionId, workspaceRoot, messages, historyRevision, ta
   </button>;
 
   return (
-    <div className="turn-review flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="turn-review flex min-h-0 min-w-0 flex-1 flex-col" onKeyDown={(event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing ||
+          event.keyCode === 229 || !event.currentTarget.contains(event.target as Node) || !escape.current?.()) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }}>
       <div role="tablist" aria-label={t("turnReview.scope")} className="turn-review-scope">
         {(["thread", "workspace"] as const).map((key) => (
           <button
@@ -98,8 +116,9 @@ function SessionReview({ sessionId, workspaceRoot, messages, historyRevision, ta
           </div>}
           {selected ? (
             <HistoryView
-              key={JSON.stringify([cursor.request, selected.value, historyRevision])}
+              key={JSON.stringify([cursor.request, selected.value, historyRevision, workspaceRoot, !!command])}
               t={t} sessionId={sessionId} messageId={selected.value} load={load} title={selected.label}
+              command={command} onApplied={onApplied} escape={escape}
               focusPath={reviewTargetPath(cursor.path, workspaceRoot)}
               focusChooser={focusChooser} workspaceLink={workspaceLink}
             />
@@ -131,17 +150,24 @@ function Notices({ t, view }: { t: Translate; view: TurnReviewView }) {
   );
 }
 
-function HistoryView({ t, sessionId, messageId, title, focusPath, load, workspaceLink, focusChooser }: TurnReviewQuery & {
+function HistoryView({
+  t, sessionId, messageId, title, focusPath, load, command, onApplied, escape, workspaceLink, focusChooser,
+}: TurnReviewQuery & Pick<TurnReviewPanelProps, "load" | "command" | "onApplied"> & {
   t: Translate;
   title: string;
   focusPath?: string;
-  load: TurnReviewPanelProps["load"];
+  escape: ReviewEscape;
   workspaceLink: ReactNode;
-  focusChooser: () => void;
+  focusChooser: (source?: "preview") => void;
 }) {
   const [view, setView] = useState<TurnReviewView | null>();
   const [attempt, setAttempt] = useState(0);
   const loader = useRef(load);
+  function reload() {
+    setView(undefined);
+    setAttempt((value) => value + 1);
+  }
+  const restore = useTurnRestore({ sessionId, messageId, view, command, onApplied, reload, escape, focusChooser });
   useLayoutEffect(() => { loader.current = load; }, [load]);
   useEffect(() => {
     let current = true;
@@ -164,11 +190,11 @@ function HistoryView({ t, sessionId, messageId, title, focusPath, load, workspac
   return <>
     <div className="turn-review-caption turn-review-meta">
       <span className="min-w-0 flex-1">{t("turnReview.snapshot")}</span>
-      <span className="turn-review-tag">{t("turnReview.readOnly")}</span>
-      <TurnReviewSources t={t} title={title} files={view?.files ?? []} />
+      {!restore.enabled && <span className="turn-review-tag">{t("turnReview.readOnly")}</span>}
+      <TurnReviewSources t={t} title={title} files={view?.files ?? []} writable={restore.enabled} busy={restore.busy} />
     </div>
     {view?.files.length ? (
-      <TurnReviewFiles t={t} files={view.files} focusPath={focusPath} notices={notices} />
+      <TurnReviewFiles t={t} files={view.files} focusPath={focusPath} notices={notices} restore={restore} />
     ) : (
       <div className="turn-review-scroll scrollbar-thin">
         {notices}
@@ -182,7 +208,7 @@ function HistoryView({ t, sessionId, messageId, title, focusPath, load, workspac
             <h3 role="alert">{t("turnReview.failed")}</h3>
             <button
               type="button" className="turn-review-button turn-review-soft"
-              onClick={() => { focusChooser(); setView(undefined); setAttempt((value) => value + 1); }}
+              onClick={() => { focusChooser(); reload(); }}
             >
               <RefreshCw size={14} strokeWidth={1.5} aria-hidden />{t("chat.history.retry")}
             </button>
@@ -197,5 +223,7 @@ function HistoryView({ t, sessionId, messageId, title, focusPath, load, workspac
         )}
       </div>
     )}
+    <TurnRestoreActions t={t} restore={restore} />
+    {restore.dialog && <TurnRestoreDialog t={t} title={title} restore={restore} dialog={restore.dialog} />}
   </>;
 }

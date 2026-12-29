@@ -22,12 +22,14 @@ import { TaskIpcChannels } from "../shared/taskIpc";
 import type { AutomationRunOnceRequest, AutomationUpdateRequest } from "../shared/automationIpc";
 import { broadcastTheme, getTheme, setTheme } from "./theme";
 import * as sessions from "./sessions";
-import { queryTurnReview } from "./turnReviewQuery";
+import { registerTurnReviewIpc } from "./turnRestoreHostIpc";
 import { estimateSessionCost } from "@innocenceharness/harness-electron";
 import {
   getAgentModes,
   getCommittedHarnessSettings,
   assertSettingsReady,
+  assertRestoreIdle,
+  getTurnRestoreHost,
   getHarnessSettings,
   getPluginInventory,
   generateAutomationCandidate,
@@ -202,7 +204,14 @@ export function registerIpcHandlers(): void {
     const target = picked.filePaths[0];
     return picked.canceled || !target ? null : target;
   });
-  ipcMain.handle(IPC.appSetDataRoot, (_e, parentDir: string) => setDataRoot(parentDir));
+  ipcMain.handle(IPC.appSetDataRoot, (_e, parentDir: string) => {
+    const review = getTurnRestoreHost();
+    return review.transition(undefined, async () => {
+      const result = await setDataRoot(parentDir);
+      if (result.ok) await review.dispose();
+      return result;
+    });
+  });
 
   // 常规设置「终端字体」：生效字体解析（覆盖/系统终端探测；无 → null）。
   ipcMain.handle(IPC.terminalResolvedFont, () => resolveTerminalFont(getHarnessSettings()));
@@ -282,7 +291,7 @@ export function registerIpcHandlers(): void {
     broadcastSidebar();
   });
   ipcMain.handle(IPC.messagesList, (_e, sessionId: string) => sessions.listMessages(sessionId));
-  ipcMain.handle(IPC.turnReview, (_e, request) => queryTurnReview(request));
+  registerTurnReviewIpc(() => getMainWindow()?.webContents, () => getTurnRestoreHost());
   // 上下文容量指示器：按会话查当前计量快照（未水合先惰性水合；无 → null）。
   ipcMain.handle(IPC.contextUsageQuery, (_e, sessionId: string) => sessions.getContextUsage(sessionId));
   ipcMain.handle(IPC.subagentHistory, (_e, sessionId: string) => sessions.listSubagentHistory(sessionId));
@@ -299,6 +308,7 @@ export function registerIpcHandlers(): void {
     // 错，渲染层提示并保留附件（规格 §7：不静默降级、不丢用户选择）。
     return validateAttachmentsForSend(parts, activeModelVision())
       .then(() => {
+        assertRestoreIdle(sessionId);
         // 落账沿用渲染层乐观气泡的 id（见 adoptMessageId），保证后续编辑重发
         // 的截断能在存储中找到这条用户消息。附件-only 轮也是真实用户轮。
         sessions.appendMessage(sessionId, {
@@ -567,7 +577,9 @@ export function registerIpcHandlers(): void {
   // Each handler delegates to TaskIpcHandlers which validates the calling
   // session, resolves task/route ownership, and delegates mutations to the
   // TaskCommandPort.  The handlers are wired after bridge composition.
-  ipcMain.handle(TaskIpcChannels.taskStart, (_e, req) => requireTaskHandlers().start(req));
+  ipcMain.handle(TaskIpcChannels.taskStart, (_e, req) => {
+    return getTurnRestoreHost().transition(req?.sessionId, () => requireTaskHandlers().start(req));
+  });
   ipcMain.handle(TaskIpcChannels.taskGet, (_e, req) => requireTaskHandlers().getTask(req));
   ipcMain.handle(TaskIpcChannels.taskChanges, (_e, req) => requireTaskHandlers().changes(req));
   ipcMain.handle(TaskIpcChannels.taskChange, (_e, req) => requireTaskHandlers().changeTask(req));

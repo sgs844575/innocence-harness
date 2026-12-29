@@ -21,6 +21,7 @@ import {
   type SessionSpineSuite,
   type LiveToolPart,
   type PluginFactoryContext,
+  type PluginContext,
   type RuntimeHooks,
   type RuntimeOptions,
 } from "../src";
@@ -183,6 +184,25 @@ afterAll(async () => {
 });
 
 describe("HarnessRuntime", () => {
+  it("宿主读取活跃路由的扩展策略不启动新会话，不借用其他路由的授权", async () => {
+    const options = runtimeOptions([{ text: "ok" }], { workspaceRoot: workspace });
+    const build = vi.fn(() => [{ name: "safety", activate(ctx: PluginContext) {
+      ctx.registerPolicyRule({ name: "restricted", match: () => "deny" });
+    } }]);
+    const runtime = new HarnessRuntime({ ...options, pluginsForSession: build });
+    try {
+      expect(runtime.routePolicyRules("policy")).toEqual([]);
+      expect(build).not.toHaveBeenCalled();
+      await chatTurn(runtime, "policy", "test", "policy-1");
+      expect(runtime.routePolicyRules("policy").map((r) => r.name)).toContain("restricted");
+      expect(runtime.routePolicyRules("policy", "child")).toEqual([]);
+      expect(runtime.routePolicyRules("other")).toEqual([]);
+      expect(build).toHaveBeenCalledOnce();
+    } finally {
+      await runtime.disposeAll();
+    }
+    expect(runtime.routePolicyRules("policy")).toEqual([]);
+  });
   it("streams a plain-text turn end-to-end and persists the realtime snapshot + final turn-v2 rows", async () => {
     const recorded: Recorded = emptyRecorded();
     const runtime = makeRuntime([{ text: "你好，我是回复" }], { workspaceRoot: workspace }, recorded);

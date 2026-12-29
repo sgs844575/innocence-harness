@@ -237,6 +237,7 @@ export async function acquireFileLock(
   key: string,
   owner: LockOwner,
   signal?: AbortSignal,
+  contention: "wait" | "reject" = "wait",
 ): Promise<LockHandle> {
   const relativePath = `${lockDirRelative}/${sha256Hex(key)}.lock`;
   const lease: LockLease = {
@@ -268,6 +269,7 @@ export async function acquireFileLock(
       continue; // released or recovered while we were looking; retry create
     }
     if (existing.kind !== "lease") {
+      if (contention === "reject") throw new Error("File lock busy");
       // unparseable or unreadable: liveness cannot be PROVEN, so the lock
       // is treated as actively held. Never deleted, never timed out.
       await sleepWithSignal(backoff, signal);
@@ -292,6 +294,7 @@ export async function acquireFileLock(
     }
 
     if (!stale) {
+      if (contention === "reject") throw new Error("File lock busy");
       await sleepWithSignal(backoff, signal);
       backoff = Math.min(Math.floor(backoff * 1.6), MAX_BACKOFF_MS);
       continue;
@@ -321,11 +324,12 @@ export function workspaceLockRelativePath(workspaceKey: string): string {
   return `locks/workspace/${sha256Hex(workspaceKey)}.lock`;
 }
 
-export function createWorkspaceWriteLock(storage: SecureStorage): WorkspaceWriteLock {
+/** 人工确认的单次动作可选择遇忙拒绝，原任务调用方仍按原顺序等待。 */
+export function createWorkspaceWriteLock(storage: SecureStorage, contention: "wait" | "reject" = "wait"): WorkspaceWriteLock {
   return {
     async acquire(workspaceKey, owner, signal) {
       const key = await canonicalWorkspaceKey(workspaceKey);
-      return acquireFileLock(storage, "locks/workspace", key, owner, signal);
+      return acquireFileLock(storage, "locks/workspace", key, owner, signal, contention);
     },
   };
 }

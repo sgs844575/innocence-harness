@@ -4,16 +4,18 @@ import { useRef } from "react";
 import type { TurnReviewFile } from "../../../../shared/turnReviewIpc";
 import { sourceLabel, type Translate } from "./turnReviewModel";
 
-export function TurnReviewSources({ t, title, files }: {
+export function TurnReviewSources({ t, title, files, writable, busy }: {
   t: Translate;
   title: string;
   files: readonly TurnReviewFile[];
+  writable: boolean;
+  busy: boolean;
 }) {
   const done = useRef<HTMLButtonElement>(null);
   const info = t("turnReview.snapshotInfo");
   return (
     <Dialog.Root>
-      <Dialog.Trigger className="turn-review-button turn-review-icon" aria-label={info} title={info}>
+      <Dialog.Trigger className="turn-review-button turn-review-icon" aria-label={info} title={info} disabled={busy}>
         <Info size={15} strokeWidth={1.5} aria-hidden />
       </Dialog.Trigger>
       <Dialog.Portal>
@@ -41,7 +43,8 @@ export function TurnReviewSources({ t, title, files }: {
                 </li>
               ))}
             </ul>}
-            <p className="turn-review-note">{t("turnReview.readNote")}</p>
+            <p className="turn-review-note">{t(writable ? "turnReview.keep" : "turnReview.readNote")}</p>
+            {writable && <p className="turn-review-note">{t("turnReview.restoreGuard")}</p>}
           </div>
           <footer className="flex shrink-0 justify-end">
             <Dialog.Close ref={done} className="turn-review-button turn-review-primary">{t("turnReview.done")}</Dialog.Close>

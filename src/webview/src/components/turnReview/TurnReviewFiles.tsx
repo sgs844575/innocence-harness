@@ -2,6 +2,8 @@ import { ChevronRight, FileBox, FileCode2, FileImage, FilePenLine, FilePlus2, Se
 import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import type { TurnReviewFile } from "../../../../shared/turnReviewIpc";
 import { ChangeCounts } from "../ChangeCounts";
+import { FileChoice, FileCondition, FileMark } from "./TurnRestoreActions";
+import type { TurnRestore } from "./useTurnRestore";
 import { reviewFile, sourceLabel, type ReviewedFile, type Translate } from "./turnReviewModel";
 
 const HunkRows = memo(function HunkRows({ rows, start, addition }: { rows: string[]; start: number; addition: boolean }) {
@@ -14,7 +16,7 @@ const HunkRows = memo(function HunkRows({ rows, start, addition }: { rows: strin
   ));
 });
 
-function HistoricalDiff({ t, hunk }: { t: Translate; hunk: ReviewedFile["hunks"][number] }) {
+export function ReviewDiff({ t, hunk }: { t: Translate; hunk: ReviewedFile["hunks"][number] }) {
   const { removed, added, oldStart, newStart } = hunk;
   const label = t("turnReview.line").replace("{n}", String(removed.length ? oldStart : newStart));
   return (
@@ -33,12 +35,13 @@ function HistoricalDiff({ t, hunk }: { t: Translate; hunk: ReviewedFile["hunks"]
   );
 }
 
-function FileRow({ t, row, open, toggle, focusRef }: {
+function FileRow({ t, row, open, toggle, focusRef, restore }: {
   t: Translate;
   row: ReviewedFile;
   open: boolean;
   toggle: () => void;
   focusRef?: Ref<HTMLButtonElement>;
+  restore: TurnRestore;
 }) {
   const detailId = useId();
   const { file, hunks } = row;
@@ -46,14 +49,16 @@ function FileRow({ t, row, open, toggle, focusRef }: {
     file.change === "created" ? FilePlus2 : FileCode2;
   return (
     <li className="min-w-0">
-      <div className="flex min-h-10 items-center">
+      <div className="flex min-h-10 items-center gap-1">
+        <FileChoice t={t} file={file} restore={restore} />
         <button
-          type="button" ref={focusRef} onClick={toggle} className="turn-review-button turn-review-file"
+          type="button" ref={focusRef} onClick={toggle} className="turn-review-button turn-review-file flex-1"
           aria-expanded={open} aria-controls={detailId} title={file.path} aria-label={file.path}
         >
           <Icon size={15} strokeWidth={1.5} aria-hidden className={file.kind === "text" ? "text-(--color-accent)" : "text-(--turn-review-muted)"} />
           <span className="min-w-0 flex-1 truncate font-mono">{file.path}</span>
-          {hunks.length > 0
+          {!open && <FileMark t={t} file={file} />}
+          {!open && file.status === "restored" ? null : hunks.length > 0
             ? <ChangeCounts t={t} additions={row.additions} deletions={row.deletions} className="turn-review-count" />
             : <span className="turn-review-tag">{t(`turnReview.${file.kind === "text" ? file.change : file.kind}`)}</span>}
           <ChevronRight
@@ -69,11 +74,13 @@ function FileRow({ t, row, open, toggle, focusRef }: {
             <FilePenLine size={14} strokeWidth={1.5} aria-hidden />
             <span>{sourceLabel(file, t)}</span>
             <span className="turn-review-tag">{t(`turnReview.${file.change}`)}</span>
+            {file.status === "restored" && <span>{t("turnReview.restored")}</span>}
           </div>
-          {hunks.length ? hunks.map((hunk) => <HistoricalDiff t={t} hunk={hunk} key={hunk.ref} />) : (
+          <FileCondition t={t} file={file} restore={restore} />
+          {hunks.length ? hunks.map((hunk) => <ReviewDiff t={t} hunk={hunk} key={hunk.ref} />) : (
             <div role="note" className="turn-review-notice">
               <FileBox size={15} strokeWidth={1.5} aria-hidden />
-              {t("turnReview.noPreview")}
+              <span>{t("turnReview.noPreview")}{restore.enabled && file.status === "pending" && ` ${t("turnReview.fileOnly")}`}</span>
             </div>
           )}
         </div>}
@@ -82,11 +89,12 @@ function FileRow({ t, row, open, toggle, focusRef }: {
   );
 }
 
-export function TurnReviewFiles({ t, files, focusPath, notices }: {
+export function TurnReviewFiles({ t, files, focusPath, notices, restore }: {
   t: Translate;
   files: TurnReviewFile[];
   focusPath?: string;
   notices: React.ReactNode;
+  restore: TurnRestore;
 }) {
   const all = useMemo(() => files.map(reviewFile), [files]);
   const target = all.find((row) => row.file.path === focusPath);
@@ -94,12 +102,10 @@ export function TurnReviewFiles({ t, files, focusPath, notices }: {
     const initial = focusPath === undefined ? all[0] : target;
     return new Set(initial ? [initial.file.path] : []);
   });
-  const [query, setQuery] = useState("");
-  const input = useRef<HTMLInputElement>(null);
+  const { filter: query, setFilter, input, clearFilter } = restore;
   const list = useRef<HTMLDivElement>(null);
   const focus = useRef<HTMLButtonElement>(null);
-  const needle = query.trim().toLowerCase();
-  const visible = all.filter((row) => row.file.path.toLowerCase().includes(needle));
+  const visible = all.filter((row) => restore.visible(row.file));
   const additions = visible.reduce((count, row) => count + row.additions, 0);
   const deletions = visible.reduce((count, row) => count + row.deletions, 0);
 
@@ -120,27 +126,22 @@ export function TurnReviewFiles({ t, files, focusPath, notices }: {
       return next;
     });
   }
-  function clear() {
-    setQuery("");
-    input.current?.focus();
-  }
-
   return <>
     <div className="turn-review-search">
       <Search size={14} strokeWidth={1.5} aria-hidden />
       <input
         ref={input} className="min-w-0 flex-1" spellCheck={false} autoComplete="off"
         aria-label={t("turnReview.filter")} placeholder={t("turnReview.filter")}
-        value={query} onChange={(event) => setQuery(event.target.value)}
+        value={query} disabled={restore.busy} onChange={(event) => setFilter(event.target.value)}
         onKeyDown={(event) => {
           if (event.key !== "Escape" || !query || event.nativeEvent.isComposing || event.keyCode === 229) return;
           event.stopPropagation();
           event.preventDefault();
-          clear();
+          clearFilter();
         }}
       />
       {query && <button
-        type="button" onClick={clear} className="turn-review-button turn-review-icon"
+        type="button" onClick={clearFilter} disabled={restore.busy} className="turn-review-button turn-review-icon"
         title={t("turnReview.clear")} aria-label={t("turnReview.clear")}
       ><X size={15} strokeWidth={1.5} aria-hidden /></button>}
     </div>
@@ -154,7 +155,7 @@ export function TurnReviewFiles({ t, files, focusPath, notices }: {
       {visible.length ? (
         <ul className="min-w-0 divide-y divide-(--color-hairline)">
           {visible.map((row) => <FileRow
-            key={row.file.path} t={t} row={row} open={expanded.has(row.file.path)}
+            key={row.file.path} t={t} row={row} open={expanded.has(row.file.path)} restore={restore}
             toggle={() => toggle(row.file.path)} focusRef={row === target ? focus : undefined}
           />)}
         </ul>
@@ -162,7 +163,7 @@ export function TurnReviewFiles({ t, files, focusPath, notices }: {
         <div className="turn-review-empty">
           <Search size={20} strokeWidth={1.5} aria-hidden />
           {t("turnReview.noMatches")}
-          <button type="button" className="turn-review-button turn-review-soft" onClick={clear}>{t("turnReview.clear")}</button>
+          <button type="button" className="turn-review-button turn-review-soft" onClick={clearFilter}>{t("turnReview.clear")}</button>
         </div>
       )}
     </div>

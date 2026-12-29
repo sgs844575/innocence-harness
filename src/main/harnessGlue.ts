@@ -58,6 +58,7 @@ import * as sessions from "./sessions";
 import { ensureSessionScratchDir } from "./sessionScratch";
 import { createTurnReviewCapture } from "./turnReviewCapture";
 import { saveTurnReview } from "./turnReviewQuery";
+import { createTurnRestoreHost, type TurnRestoreHost } from "./turnRestoreHost";
 import { appDataRoot } from "./appDataRoot";
 import { getMainWindow } from "./appWindow";
 import { computerActivity } from "./computerActivity";
@@ -483,7 +484,8 @@ export function bootPaths(): { kernelPath: string; builtinRoot: string } {
  *  the Electron-side path/workspace/log ports. The teammate port factory
  *  closes over runtime/getTaskBridge() below — it only ever runs at session
  *  build time, long after both are initialized. */
-const turnReviewCapture = createTurnReviewCapture(saveTurnReview);
+const reviewRoots = { dataRoot: appDataRoot, cacheRoot: () => app.getPath("userData") };
+const turnReviewCapture = createTurnReviewCapture(saveTurnReview, reviewRoots);
 const sessionComposition = createSessionComposition({
   observeWrite: turnReviewCapture.observeWrite,
   storePreview: (bytes, mediaType) => attachmentStore().put(bytes, mediaType),
@@ -876,11 +878,12 @@ export function applyHostSettingsSideEffects(): void {
 
 /** 重启前使用运行时全量状态，不依赖当前活动会话或任务绑定。 */
 export function hasRunningAgentTasks(): boolean {
-  return runtime.hasRunningRoutes();
+  return runtime.hasRunningRoutes() || restoreHost?.busy() === true;
 }
 
 /** 会话是否有存活回合（主路由 + 任务绑定路由；自动归档的排除条件）。 */
 export function isSessionRunning(sessionId: string): boolean {
+  if (restoreHost?.busy(sessionId)) return true;
   if (runtime.isRouteRunning(sessionId)) return true;
   const binding = sessionTaskRoutes.get(sessionId);
   return binding !== undefined && runtime.isRouteRunning(sessionId, binding.routeId);
@@ -989,6 +992,33 @@ const messageId = () => `msg_${Date.now().toString(36)}_${(nextMsg++).toString(3
  * effects are captured, checkpointed and reviewable — the P1 loop.
  */
 const sessionTaskRoutes = new Map<string, { taskId: string; routeId: string }>();
+const persistedTaskSessions = new Set<string>();
+let taskScanReady = false;
+let restoreHost: TurnRestoreHost | undefined;
+
+export function setTaskScanReady(ready: boolean): void {
+  taskScanReady = ready;
+}
+
+export function notePersistedTaskSession(sessionId: string): void {
+  persistedTaskSessions.add(sessionId);
+}
+
+export function getTurnRestoreHost(): TurnRestoreHost {
+  return restoreHost ??= createTurnRestoreHost({
+    ...reviewRoots,
+    fallbackRoot: () => committedSettings().workspaceRoot,
+    unavailable: (id) => !taskScanReady || hostShutdownGate.isShuttingDown() || !settingsRecovery.ready ||
+      sessionTaskRoutes.has(id) || persistedTaskSessions.has(id) || runtime.isRouteRunning(id),
+    mode: () => committedSettings().permissionMode,
+    permissions: async () => (await ensureBoot()).spine.permissions,
+    rules: (id) => runtime.routePolicyRules(id),
+  });
+}
+
+export function assertRestoreIdle(sessionId?: string): void {
+  if (restoreHost?.busy(sessionId)) throw new Error("File restoration in progress");
+}
 
 /** Host-side binding port the task command service calls on task activation. */
 export function bindSessionTaskRoute(sessionId: string, taskId: string, routeId: string): void {
@@ -1089,6 +1119,7 @@ export function cancelSubagentRun(sessionId: string, childId: string): boolean {
  */
 export function resendChatTurn(sessionId: string, fromMessageId: string, text: string, newMessageId?: string): string {
   assertSettingsReady();
+  assertRestoreIdle(sessionId);
   if (runtime.isRouteRunning(sessionId)) throw new Error("session is streaming");
   if (sessionTaskRoutes.has(sessionId)) throw new Error("task-bound session cannot rewind");
   const trimmed = text.trim();
@@ -1110,11 +1141,13 @@ export function resendChatTurn(sessionId: string, fromMessageId: string, text: s
 
 /** 转录与索引提交删除之后再解除任务绑定。失败时原会话仍须保留重发保护。 */
 export async function deleteChatSession(sessionId: string): Promise<void> {
+  assertRestoreIdle(sessionId);
   await sessions.deleteAfterDispose(sessionId, async () => {
     stopChatTurn(sessionId);
     await runtime.dispose(sessionId);
   });
   sessionTaskRoutes.delete(sessionId);
+  persistedTaskSessions.delete(sessionId);
 }
 
 
@@ -1133,6 +1166,7 @@ export function rejectAllPendingQuestions(): void {
 /** Releases every agent session's resources (app shutdown): aborts active
  *  runs, disposes all plugins (MCP child trees included). Never rejects. */
 export async function disposeAllRuntime(): Promise<void> {
+  await restoreHost?.dispose();
   await runtime.disposeAll();
 }
 

@@ -9,6 +9,7 @@ import {
 } from "./turn-review-manifest.ts";
 import { checkedReviewStorage, mutate } from "./turn-review-storage.ts";
 import { references, retentionPlan } from "./turn-review-retention.ts";
+import { restoreTurn } from "./turn-review-restore.ts";
 import type { TurnReviewIdentity, TurnReviewLimits, TurnReviewStore } from "./turn-review-types.ts";
 
 async function guarded<T>(action: () => Promise<T>): Promise<T> {
@@ -76,14 +77,19 @@ export function createTurnReviewStore(privateRoot: SecureStorage, options: Parti
     }
   }
 
-  async function lookup(identity: TurnReviewIdentity, root?: string) {
+  async function verified(identity: TurnReviewIdentity, root?: string) {
     const { sessionId } = identity;
     const id = checkpointKey(identity);
     if (!(await ownedBy(sessionId))) return null;
     const snapshot = await load(id, sessionId);
     if (!snapshot || (root !== undefined && snapshot.workspaceRoot !== root)) return null;
     await verify(snapshot);
-    return publicReview(snapshot);
+    return snapshot;
+  }
+
+  async function lookup(identity: TurnReviewIdentity, root?: string) {
+    const snapshot = await verified(identity, root);
+    return snapshot && publicReview(snapshot);
   }
 
   async function publish(snapshot: ReviewCheckpoint) {
@@ -137,6 +143,9 @@ export function createTurnReviewStore(privateRoot: SecureStorage, options: Parti
   return {
     get: (identity) => guarded(() => lookup(identity)),
     read: (scope) => guarded(() => lookup(scope, rootOf(scope.workspaceRoot))),
+    restore: (input) => restoreTurn(storage, input, {
+      read: (scope) => verified(scope, rootOf(scope.workspaceRoot)), publish, content,
+    }),
     content: (hash) => guarded(() => content(hash)),
     save: (record) => guarded(() => {
       // 在首次异步操作前复制调用方提供的可变字节及身份。

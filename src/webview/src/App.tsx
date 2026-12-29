@@ -877,6 +877,8 @@ export function App(): React.JSX.Element {
           renderReviewTab={() => !dockOpen ? null : (
             <TurnReviewPanel t={t} sessionId={sessions.activeId ?? ""} historyRevision={chat.historyRevision}
               workspaceRoot={sessionRoot}
+              command={hasBridge() ? api.turnReviewCommand : undefined}
+              onApplied={() => setGitTick((tick) => tick + 1)}
               messages={chat.messages} target={reviewTarget} load={loadTurnReview}>
               <ReviewView
                 t={t}
