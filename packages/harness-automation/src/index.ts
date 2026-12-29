@@ -1,8 +1,12 @@
-import { isDeepStrictEqual } from "node:util";
-import type { AutomationCandidate, AutomationCandidateService } from "@innocenceharness/harness-ai-runtime";
-import type { ProviderModel } from "@innocenceharness/harness-providers";
-import { isTimed, parseStoredCandidate, requireCurrentCandidate, type StoredAutomationCandidate } from "./candidate";
+import { randomUUID } from "node:crypto";
+import { candidateForSave, isTimed, parseStoredCandidate, requireCurrentCandidate } from "./candidate";
+import { definitionFor, requiredText, resolveTarget, sameExecution } from "./definition";
+import { assertAutomationProgress, timestamp } from "./progress";
+import { reserveRun } from "./runs";
+import type { AutomationDefinition, AutomationSaveOptions, AutomationService, AutomationServiceOptions, DispatchOutcome } from "./types";
 
+export type * from "./types";
+export { assertAutomationProgress, automationLimitReached } from "./progress";
 export { parseStoredCandidate, type StoredAutomationCandidate } from "./candidate";
 export { createAutomationDispatcher } from "./dispatcher";
 export type {
@@ -10,116 +14,14 @@ export type {
   AutomationDispatcherOptions,
   AutomaticAutomationTriggerInput,
 } from "./dispatcher";
-
 export type { AutomationCandidate } from "@innocenceharness/harness-ai-runtime";
-
-/** Pacing window for loop definitions; omitted bounds fall back to dispatcher defaults. */
-export interface AutomationLoopPacing {
-  minMs?: number;
-  maxMs?: number;
-}
-
-/** Optional loop payload: a checklist-driven turn dispatched on the schedule cadence. */
-export interface AutomationLoopPayload {
-  loopFile: string;
-  pacing?: AutomationLoopPacing;
-}
-
-/** Result of one controlled dispatch; `productive: false` signals an idle turn. */
-export interface DispatchOutcome {
-  productive?: boolean;
-  /** 仅单次手动运行返回实际终态，独立于循环步频的产出信号。 */
-  status?: "completed" | "failed" | "cancelled";
-}
-
-export interface AutomationDefinition {
-  id: string;
-  name: string;
-  candidate: StoredAutomationCandidate;
-  /** Host session identity supplied when the definition is confirmed. */
-  targetSessionId?: string;
-  /** Optional loop payload; absent means plain schedule/idle semantics. */
-  loop?: AutomationLoopPayload;
-  enabled: boolean;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface AutomationStore {
-  list(): AutomationDefinition[];
-  save(definition: AutomationDefinition): void;
-  remove(id: string): boolean;
-}
-
-export interface AutomationDispatchRequest {
-  automationId: string;
-  candidate: StoredAutomationCandidate;
-  trigger: "manual" | "schedule" | "idle";
-  runOnce?: true;
-  sessionId: string;
-  taskId?: string;
-  routeId: string;
-  signal: AbortSignal;
-  timeoutMs: number;
-}
-
-export interface AutomationDispatchPort {
-  /** Returning a `DispatchOutcome` enables dispatcher dynamic pacing; `void` keeps intervals fixed. */
-  dispatch(request: AutomationDispatchRequest): Promise<DispatchOutcome | void>;
-}
-
-export interface AutomationServiceOptions {
-  candidateService: AutomationCandidateService;
-  candidateModel: ProviderModel | (() => Promise<ProviderModel>);
-  store: AutomationStore;
-  dispatch: AutomationDispatchPort;
-  timeoutMs?: number;
-  id?: () => string;
-  now?: () => number;
-}
-
-export interface AutomationService {
-  generateCandidate(prompt: string): Promise<AutomationCandidate>;
-  confirmCandidate(candidate: unknown, name: string, targetSessionId?: string): Promise<AutomationDefinition>;
-  updateDefinition(
-    id: string,
-    candidate: unknown,
-    name: string,
-    targetSessionId: string | undefined,
-    enabled: boolean,
-  ): Promise<AutomationDefinition>;
-  setEnabled(id: string, enabled: boolean): Promise<AutomationDefinition>;
-  deleteDefinition(id: string): boolean;
-  list(): AutomationDefinition[];
-  /** 取消并等待本服务当前的手动及自动触发，供宿主停机清理。 */
-  cancelPending?(): Promise<void>;
-  trigger(id: string, input: {
-    trigger: "manual" | "schedule" | "idle";
-    /** 仅手动入口可请求一次实际执行的终态。 */
-    runOnce?: true;
-    sessionId: string;
-    taskId?: string;
-    routeId: string;
-    signal?: AbortSignal;
-  }): Promise<DispatchOutcome | void>;
-}
-
-function requiredText(raw: unknown, error: string): string {
-  if (typeof raw !== "string" || !raw.trim()) throw new Error(error);
-  return raw.trim();
-}
-
-function optionalTargetSessionId(raw: unknown): string {
-  if (raw === undefined) return "";
-  return requiredText(raw, "automation target session is required");
-}
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 
 export function createAutomationService(options: AutomationServiceOptions): AutomationService {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const now = options.now ?? Date.now;
-  const nextId = options.id ?? (() => `automation_${Date.now().toString(36)}`);
+  const nextId = options.id ?? (() => `automation_${randomUUID()}`);
   const running = new Map<string, {
     definition: AutomationDefinition;
     controller: AbortController;
@@ -127,18 +29,23 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
     disabledLoop: boolean;
   }>();
 
-  function sameExecution(a: AutomationDefinition, b: AutomationDefinition): boolean {
-    return a.enabled === b.enabled && a.targetSessionId === b.targetSessionId && a.name === b.name
-      && isDeepStrictEqual(a.candidate, b.candidate) && isDeepStrictEqual(a.loop, b.loop);
-  }
-
   function save(definition: AutomationDefinition, current?: AutomationDefinition): AutomationDefinition {
-    // 调度器以更新时间识别替换。重复启用与原样保存不应重置定时器或中止正在执行的回合。
-    if (current && sameExecution(current, definition)) return current;
+    assertAutomationProgress(definition);
     const active = running.get(definition.id);
+    if (current) {
+      const unchanged = sameExecution(current, definition) && current.maxRuns === definition.maxRuns &&
+        !!current.independent === !!definition.independent;
+      if (unchanged && (current.target || !definition.target)) return current;
+      // 首次补齐旧目标证据不属于用户改写，也不重置现有计时器。
+      if (!unchanged) definition.updatedAt = timestamp(now, current.updatedAt + 1);
+    } else if (active || options.store.list().some((item) => item.id === definition.id)) {
+      throw new Error("duplicate automation id");
+    }
     options.store.save(definition);
     // 持久化成功后才取消旧请求，不能等待它退出，循环任务可能在自己的完成回调中停用。
-    if (active && !active.controller.signal.aborted && !sameExecution(active.definition, definition)) {
+    const obsolete = active && active.definition.updatedAt !== definition.updatedAt &&
+      definition.history?.at(-1)?.status === "reserved";
+    if (active && !active.controller.signal.aborted && (obsolete || !sameExecution(active.definition, definition))) {
       active.disabledLoop = !!active.definition.loop && !definition.enabled
         && sameExecution(active.definition, { ...definition, enabled: true });
       active.controller.abort();
@@ -146,12 +53,35 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
     return definition;
   }
 
-  function currentForUpdate(rawId: string, enabled: boolean): AutomationDefinition {
-    const id = requiredText(rawId, "automation id is required");
+  function edit(
+    rawCandidate: unknown, rawName: string, rawSession: string | undefined, enabled: boolean,
+    controls: AutomationSaveOptions, current?: AutomationDefinition,
+  ) {
+    if (!controls || typeof controls !== "object" || Array.isArray(controls) ||
+        (!current && controls.expectedUpdatedAt !== undefined)) throw new Error("invalid automation options");
     if (typeof enabled !== "boolean") throw new Error("automation enabled flag is required");
-    const current = options.store.list().find((definition) => definition.id === id);
-    if (!current) throw new Error("automation not found");
-    return current;
+    const name = requiredText(rawName, "automation name is required");
+    const sessionId = rawSession === undefined ? "" : requiredText(rawSession, "automation target session is required");
+    const candidate = candidateForSave(rawCandidate, current?.candidate, !!options.resolveTarget);
+    if (isTimed(candidate) && !sessionId) throw new Error("automation target session is required");
+    const createdAt = current?.createdAt ?? timestamp(now);
+    const definition: AutomationDefinition = {
+      ...current, id: current?.id ?? requiredText(nextId(), "automation id is required"),
+      name, candidate, enabled, createdAt, updatedAt: current?.updatedAt ?? createdAt,
+    };
+    if (sessionId !== current?.targetSessionId) {
+      delete definition.targetSessionId;
+      delete definition.target;
+      delete definition.independent;
+    }
+    if (sessionId) {
+      definition.targetSessionId = sessionId;
+      if (options.resolveTarget) definition.target = resolveTarget(options, sessionId, definition.target);
+    }
+    if (controls.independent !== undefined) definition.independent = controls.independent;
+    if (controls.maxRuns === null) delete definition.maxRuns;
+    else if (controls.maxRuns !== undefined) definition.maxRuns = controls.maxRuns;
+    return save(definition, current);
   }
 
   return {
@@ -167,58 +97,34 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
       return requireCurrentCandidate(result.candidate);
     },
 
-    async confirmCandidate(rawCandidate, rawName, rawTargetSessionId) {
-      const name = requiredText(rawName, "automation name is required");
-      const targetSessionId = optionalTargetSessionId(rawTargetSessionId);
-      const candidate = requireCurrentCandidate(rawCandidate);
-      if (candidate.trigger.kind !== "manual" && !targetSessionId) {
-        throw new Error("automation target session is required");
-      }
-      const timestamp = now();
-      const definition: AutomationDefinition = {
-        id: nextId(),
-        name,
-        candidate,
-        ...(targetSessionId ? { targetSessionId } : {}),
-        enabled: true,
-        createdAt: timestamp,
-        updatedAt: timestamp,
-      };
-      return save(definition);
+    async confirmCandidate(rawCandidate, rawName, rawTargetSessionId, controls = {}) {
+      const enabled = controls?.enabled === undefined ? true : controls.enabled;
+      return edit(rawCandidate, rawName, rawTargetSessionId, enabled, controls);
     },
 
-    async updateDefinition(rawId, rawCandidate, rawName, rawTargetSessionId, enabled) {
-      const current = currentForUpdate(rawId, enabled);
-      const name = requiredText(rawName, "automation name is required");
-      const targetSessionId = optionalTargetSessionId(rawTargetSessionId);
-      const candidate = requireCurrentCandidate(rawCandidate);
-      if (candidate.trigger.kind !== "manual" && !targetSessionId) {
-        throw new Error("automation target session is required");
-      }
-      const definition: AutomationDefinition = {
-        id: current.id,
-        name,
-        candidate,
-        ...(targetSessionId ? { targetSessionId } : {}),
-        ...(current.loop ? { loop: current.loop } : {}),
-        enabled,
-        createdAt: current.createdAt,
-        updatedAt: now(),
-      };
-      return save(definition, current);
+    async updateDefinition(rawId, rawCandidate, rawName, rawTargetSessionId, enabled, controls = {}) {
+      const id = requiredText(rawId, "automation id is required");
+      const current = definitionFor(options, id, controls?.expectedUpdatedAt);
+      return edit(rawCandidate, rawName, rawTargetSessionId, enabled, controls, current);
     },
 
-    async setEnabled(rawId, enabled) {
-      const current = currentForUpdate(rawId, enabled);
+    async setEnabled(rawId, enabled, expectedUpdatedAt) {
+      const id = requiredText(rawId, "automation id is required");
+      if (typeof enabled !== "boolean") throw new Error("automation enabled flag is required");
+      const current = definitionFor(options, id, expectedUpdatedAt);
       const candidate = parseStoredCandidate(current.candidate);
       if (!candidate) throw new Error("invalid automation candidate");
       if (enabled && isTimed(candidate)) requiredText(current.targetSessionId, "automation target session is required");
-      // 只改开关与更新时间，保留原定义中的扩展字段和旧表达式。
-      return save({ ...current, enabled, updatedAt: now() }, current);
+      const definition = { ...current, enabled };
+      if (enabled && options.resolveTarget && current.targetSessionId !== undefined) {
+        definition.target = resolveTarget(options, current.targetSessionId, current.target);
+      }
+      return save(definition, current);
     },
 
-    deleteDefinition(rawId) {
+    deleteDefinition(rawId, expectedUpdatedAt) {
       const id = requiredText(rawId, "automation id is required");
+      if (expectedUpdatedAt !== undefined) definitionFor(options, id, expectedUpdatedAt);
       const active = running.get(id);
       const removed = options.store.remove(id);
       if (removed) active?.controller.abort();
@@ -250,15 +156,19 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
         throw new Error("invalid automation trigger");
       }
       if (typeof input.routeId !== "string" || !input.routeId.trim()) throw new Error("automation route is required");
-      const definition = options.store.list().find((item) => item.id === id);
-      if (!definition) throw new Error("automation not found");
+      const definition = definitionFor(options, id, input.expectedUpdatedAt);
+      if (!options.resolveTarget && (definition.target || definition.independent || definition.maxRuns !== undefined ||
+          definition.history !== undefined || definition.runCount !== undefined)) throw new Error("automation target required");
       const candidate = parseStoredCandidate(definition.candidate);
       if (!candidate) throw new Error("invalid automation candidate");
-      if (!definition.enabled) throw new Error("automation is disabled");
-      if (input.trigger !== "manual" && !isTimed(candidate)) throw new Error("invalid automation trigger");
+      if (definition.enabled !== true) throw new Error("automation is disabled");
+      if (input.trigger !== "manual" &&
+          (!isTimed(candidate) || (options.resolveTarget && candidate.trigger.kind !== input.trigger))) {
+        throw new Error("invalid automation trigger");
+      }
       // 只有未保存目标的手动触发允许临时选择会话。损坏的已存目标不能降级成未绑定。
       const target = definition.targetSessionId;
-      if (target !== undefined || input.trigger !== "manual") {
+      if (target !== undefined || input.trigger !== "manual" || (options.resolveTarget && isTimed(candidate))) {
         if (requiredText(target, "automation target session is required") !== target || target !== input.sessionId) {
           throw new Error("automation target session mismatch");
         }
@@ -274,26 +184,39 @@ export function createAutomationService(options: AutomationServiceOptions): Auto
       running.set(id, active);
       try {
         if (signal?.aborted) return cancelled;
-        const outcome = await options.dispatch.dispatch({
-          automationId: definition.id,
-          candidate,
-          trigger: input.trigger,
-          ...(runOnce ? { runOnce } : {}),
-          sessionId: input.sessionId,
-          ...(input.taskId ? { taskId: input.taskId } : {}),
-          routeId: input.routeId,
-          signal: controller.signal,
-          timeoutMs,
-        });
+        const reserved = options.resolveTarget
+          ? reserveRun(options, definition, input.sessionId, input.trigger, controller.signal) : undefined;
+        if (options.resolveTarget && !reserved) return cancelled;
+        const { execution } = reserved ?? {};
+        const taskId = execution ? execution.target.taskId : input.taskId;
+        let outcome: DispatchOutcome | void = undefined;
+        try {
+          outcome = controller.signal.aborted ? cancelled : await options.dispatch.dispatch({
+            automationId: definition.id,
+            candidate,
+            trigger: input.trigger,
+            ...(runOnce ? { runOnce } : {}),
+            ...(execution ? { execution } : {}),
+            sessionId: input.sessionId,
+            ...(taskId ? { taskId } : {}),
+            routeId: execution?.target.routeId ?? input.routeId,
+            signal: controller.signal,
+            timeoutMs,
+          });
+        } catch (error) {
+          if (!reserved) {
+            if (!runOnce) throw error;
+            return controller.signal.aborted ? cancelled : { status: "failed" };
+          }
+        }
+        const completedLoop = active.disabledLoop && outcome?.status === "completed" &&
+          (input.trigger !== "manual" || !signal?.aborted);
+        if (reserved) return reserved.finish(outcome, controller.signal.aborted && !completedLoop);
         if (!runOnce) return outcome;
         // 循环运行可在确认完成后自行停用。仅有产出或空返回值均不能证明回合成功。
-        const completedLoop = active.disabledLoop && outcome?.status === "completed" && !signal?.aborted;
         if (controller.signal.aborted && !completedLoop) return cancelled;
         const status = outcome?.status === "completed" || outcome?.status === "cancelled" ? outcome.status : "failed";
         return { status, ...(typeof outcome?.productive === "boolean" ? { productive: outcome.productive } : {}) };
-      } catch (error) {
-        if (!runOnce) throw error;
-        return controller.signal.aborted ? cancelled : { status: "failed" };
       } finally {
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);

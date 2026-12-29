@@ -140,6 +140,11 @@ export class HarnessRuntime {
       controller.abort();
       cancelWait();
     });
+    const preflight = signal && request.beforePrompt && !request.pendingInput
+      ? addAbortListener(controller.signal, () => {
+          cancelWait();
+          request.onStoppedBeforePrompt?.();
+        }) : undefined;
     if (signal) this.cancellable.add(key);
     let writer: ReturnType<typeof createTurnWrites> | undefined;
     let routeTrace: ReturnType<NonNullable<RuntimeOptions["telemetry"]>["startSessionRoute"]> | undefined;
@@ -148,6 +153,7 @@ export class HarnessRuntime {
     try {
       request.onDisposition?.("started");
       signal?.throwIfAborted();
+      if (preflight && controller.signal.aborted) return;
       // 构建仍归路由缓存管理。取消只结束本次等待，不拆掉下一条请求可复用的构建。
       const building = this.agentFor(
         request.sessionId,
@@ -158,7 +164,7 @@ export class HarnessRuntime {
         request.signal,
       );
       const agent = await (cancelled ? Promise.race([building, cancelled]) : building);
-      if (!agent || signal?.aborted) return;
+      if (!agent || signal?.aborted || (preflight && controller.signal.aborted)) return;
       const resolving = request.origin ?? this.options.permissionOriginFor?.({
         sessionId: request.sessionId,
         routeId,
@@ -173,6 +179,7 @@ export class HarnessRuntime {
       };
       // 解析来源期间会话可能已释放，迟到的请求不能重新创建转录。
       signal?.throwIfAborted();
+      if (preflight && controller.signal.aborted) return;
       if (this.cache.peek(key)?.session !== agent) throw sessionDisposedError(key);
       const writes = createTurnWrites(this.options, request, routeId, agent.history, {
         workspaceRoot: agent.workspaceRoot, signal: controller.signal,
@@ -189,6 +196,8 @@ export class HarnessRuntime {
       let fatalError: string | undefined;
       let doneCompletion: TurnCompletion | undefined;
       signal?.throwIfAborted();
+      if (preflight && controller.signal.aborted) return;
+      preflight?.[Symbol.dispose]();
       request.beforePrompt?.(agent.workspaceRoot);
       signal?.throwIfAborted();
       const promptWritten = await writes.prompt();
@@ -266,6 +275,7 @@ export class HarnessRuntime {
         error,
       );
     } finally {
+      preflight?.[Symbol.dispose]();
       cancellation?.[Symbol.dispose]();
       if (writer) {
         await writer.finish();

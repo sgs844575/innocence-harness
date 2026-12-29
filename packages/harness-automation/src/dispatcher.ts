@@ -1,8 +1,11 @@
-import type { AutomationDefinition, AutomationLoopPayload, DispatchOutcome } from "./index";
+import type { AutomationDefinition, AutomationLoopPayload, DispatchOutcome } from "./types";
 import { isTimed, parseStoredCandidate, type TimedAutomationCandidate } from "./candidate";
+import { sameExecution } from "./definition";
+import { assertAutomationProgress, automationLimitReached } from "./progress";
 
 export interface AutomaticAutomationTriggerInput {
   trigger: "schedule" | "idle";
+  expectedUpdatedAt?: number;
   sessionId: string;
   routeId: string;
   signal: AbortSignal;
@@ -31,6 +34,7 @@ type AutomaticDefinition = AutomationDefinition & {
 };
 
 interface ActiveDispatch {
+  definition: AutomaticDefinition;
   controller: AbortController;
   settled: Promise<void>;
 }
@@ -78,7 +82,8 @@ function configuredIntervalMs(definition: AutomaticDefinition): number {
 }
 
 function automaticDefinition(definition: AutomationDefinition): AutomaticDefinition | undefined {
-  if (!definition.enabled || typeof definition.targetSessionId !== "string" || !definition.targetSessionId.trim()) return undefined;
+  if (definition.enabled !== true || typeof definition.targetSessionId !== "string" || !definition.targetSessionId.trim()) return undefined;
+  try { assertAutomationProgress(definition); } catch { return undefined; }
   const candidate = parseStoredCandidate(definition.candidate);
   if (!candidate || !isTimed(candidate)) return undefined;
   return { ...definition, candidate, targetSessionId: definition.targetSessionId };
@@ -114,6 +119,44 @@ export function createAutomationDispatcher(options: AutomationDispatcherOptions)
     }
   };
 
+  function reconcile(id: string, replacement?: AutomaticDefinition) {
+    const registration = registrations.get(id);
+    const inFlight = active.get(id);
+    // 次数用完只撤计时器，最后一次仍有独立的信号与停机清理。
+    if (inFlight && (!replacement || !sameExecution(inFlight.definition, replacement))) {
+      inFlight.controller.abort();
+    }
+    if (!replacement || automationLimitReached(replacement)) {
+      if (registration) clearRegistrationTimer(registration);
+      registrations.delete(id);
+      return;
+    }
+    const key = fingerprint(replacement);
+    if (registration?.fingerprint === key) {
+      registration.definition = replacement;
+      return;
+    }
+    if (registration) clearRegistrationTimer(registration);
+    const next: Registration = { definition: replacement, fingerprint: key };
+    registrations.set(id, next);
+    schedule(next);
+  }
+
+  function currentRegistration(registration: Registration) {
+    // 仅使用 sync 注入清单的旧调用方没有可重读的来源。
+    if (!unsubscribeActivity) return true;
+    const { id } = registration.definition;
+    try {
+      const entry = options.list().find((item) => item.id === id);
+      reconcile(id, entry && automaticDefinition(entry));
+    } catch {
+      // 读失败时不按旧额度派发，下个周期重查。
+      schedule(registration);
+      return false;
+    }
+    return registrations.get(id) === registration;
+  }
+
   const schedule = (registration: Registration, remainingMs?: number): void => {
     if (disposed || active.has(registration.definition.id)) return;
     clearRegistrationTimer(registration);
@@ -123,6 +166,7 @@ export function createAutomationDispatcher(options: AutomationDispatcherOptions)
     const timer = setTimer(() => {
       if (disposed || registration.timer !== timer || registrations.get(registration.definition.id) !== registration) return;
       registration.timer = undefined;
+      if (!currentRegistration(registration)) return;
       if (delayMs > chunk) {
         schedule(registration, delayMs - chunk);
         return;
@@ -154,6 +198,7 @@ export function createAutomationDispatcher(options: AutomationDispatcherOptions)
     const controller = new AbortController();
     let resolveSettled: (() => void) | undefined;
     const activeDispatch: ActiveDispatch = {
+      definition,
       controller,
       settled: new Promise<void>((resolve) => { resolveSettled = resolve; }),
     };
@@ -162,8 +207,9 @@ export function createAutomationDispatcher(options: AutomationDispatcherOptions)
     try {
       outcome = await options.trigger(definition.id, {
         trigger,
+        expectedUpdatedAt: definition.updatedAt,
         sessionId: definition.targetSessionId,
-        routeId: "main",
+        routeId: definition.target?.routeId ?? "main",
         signal: controller.signal,
       });
     } catch {
@@ -175,7 +221,7 @@ export function createAutomationDispatcher(options: AutomationDispatcherOptions)
       if (active.get(definition.id) === activeDispatch) active.delete(definition.id);
       resolveSettled?.();
       const current = registrations.get(definition.id);
-      if (!disposed && current) {
+      if (!disposed && current && currentRegistration(current)) {
         // Only the dispatch's own registration may consume its outcome; a rebuilt one restarts from the configured interval.
         if (current === registration) applyPacing(current, outcome);
         schedule(current);
@@ -183,24 +229,16 @@ export function createAutomationDispatcher(options: AutomationDispatcherOptions)
     }
   };
 
-  const remove = (id: string): void => {
-    const registration = registrations.get(id);
-    if (registration) {
-      clearRegistrationTimer(registration);
-      registrations.delete(id);
-    }
-    active.get(id)?.controller.abort();
-  };
-
   return {
     start(): void {
       if (disposed || unsubscribeActivity) return;
+      const definitions = options.list();
       unsubscribeActivity = options.onActivity?.(() => {
         for (const registration of registrations.values()) {
           if (registration.definition.candidate.trigger.kind === "idle") schedule(registration);
         }
       }) ?? (() => undefined);
-      this.sync(options.list());
+      this.sync(definitions);
     },
 
     sync(definitions): void {
@@ -210,19 +248,12 @@ export function createAutomationDispatcher(options: AutomationDispatcherOptions)
         const automatic = automaticDefinition(definition);
         if (automatic) next.set(automatic.id, automatic);
       }
-      for (const [id, registration] of registrations) {
-        const replacement = next.get(id);
-        if (!replacement || fingerprint(replacement) !== registration.fingerprint) remove(id);
-      }
-      for (const definition of next.values()) {
-        if (registrations.has(definition.id)) continue;
-        const registration: Registration = { definition, fingerprint: fingerprint(definition) };
-        registrations.set(definition.id, registration);
-        schedule(registration);
+      for (const id of new Set([...registrations.keys(), ...active.keys(), ...next.keys()])) {
+        reconcile(id, next.get(id));
       }
     },
 
-    remove,
+    remove: (id) => reconcile(id),
 
     async dispose(): Promise<void> {
       if (disposed) return;

@@ -206,10 +206,15 @@ const api: InnocenceCodeApi = {
   generateAutomationCandidate: (prompt) => ipcRenderer.invoke(IPC.automationCandidate, prompt),
   confirmAutomation: (request) => ipcRenderer.invoke(IPC.automationConfirm, request),
   updateAutomation: (request) => ipcRenderer.invoke(IPC.automationUpdate, request),
-  deleteAutomation: (id) => ipcRenderer.invoke(IPC.automationDelete, id),
+  deleteAutomation: (id, updatedAt) => updatedAt === undefined
+    ? ipcRenderer.invoke(IPC.automationDelete, id) : ipcRenderer.invoke(IPC.automationDelete, id, updatedAt),
   listAutomations: () => ipcRenderer.invoke(IPC.automationList),
   triggerAutomation: (request) => ipcRenderer.invoke(IPC.automationTrigger, request),
   runAutomationOnce: (request) => ipcRenderer.invoke(IPC.automationRunOnce, request),
+  saveAutomation: (request) => ipcRenderer.invoke(IPC.automationSave, request),
+  automationHistory: (id) => ipcRenderer.invoke(IPC.automationHistory, id),
+  locateAutomationRun: (id, runId) => ipcRenderer.invoke(IPC.automationLocate, id, runId),
+  onAutomationsChanged: (cb) => subscribe(IPC.automationsChanged, cb as never),
   onPluginsChanged: (cb) => subscribe(IPC.pluginsChanged, cb as never),
   discoverSkills: (): Promise<DiscoveredSkillMirror[]> => ipcRenderer.invoke(IPC.skillsDiscover),
   importSkill: (discovered: DiscoveredSkillMirror) =>

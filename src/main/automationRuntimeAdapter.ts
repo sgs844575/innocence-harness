@@ -1,38 +1,12 @@
-import { randomUUID } from "node:crypto";
 import type {
   AutomationDispatchPort,
   AutomationDispatchRequest,
   DispatchOutcome,
 } from "@innocenceharness/harness-automation";
-import {
-  beginObservedReply,
-  endObservedReply,
-  ownReplyText,
-  type ObservedReply,
-} from "./automationReplyObserver";
+import { ownReplyText, type ObservedReply } from "./automationReplyObserver";
+import { sendAutomationTurn, type AutomationTurnPorts } from "./automationRuntimeTurn";
 
-export interface ManualTurnTarget {
-  sessionId: string;
-  taskId: string;
-  routeId: string;
-  text: string;
-  messageId: string;
-}
-
-export interface ManualTurnLifecycle {
-  validate(workspaceRoot?: string): void;
-  start(): void;
-  dispose(): void;
-}
-
-export interface AutomationRuntimePort {
-  send(input: ManualTurnTarget & {
-    signal: AbortSignal;
-    onDisposition?(disposition: "started" | "queued" | "steered"): void;
-    beforePrompt?(workspaceRoot?: string): void;
-    onTurnStart?(): void;
-  }): Promise<void>;
-}
+export type { AutomationRuntimePort, ManualTurnLifecycle, ManualTurnTarget } from "./automationRuntimeTurn";
 
 /** 自动化触达外部的最小通知面（由通知通道包提供实现）。 */
 export interface AutomationNotifySink {
@@ -42,19 +16,14 @@ export interface AutomationNotifySink {
 /** 循环回合的宿主依赖面：loop 载荷解析与全完成后的停用动作。 */
 export interface AutomationLoopDispatchOptions {
   /** 解析定义的 loop 载荷与展示名；查不到或载荷无效时回退既有非 loop 回合。 */
-  definitionFor(automationId: string): { name: string; loopFile: string } | undefined;
+  definitionFor(automationId: string): { name: string; loopFile: string; updatedAt?: number } | undefined;
   /** 检测到终止标记后停用定义，并同步停掉步频定时器。 */
-  disable(automationId: string): Promise<void>;
+  disable(automationId: string, expectedUpdatedAt?: number): Promise<void>;
   /** 停用失败的可观测面；停用失败不影响本回合的产出信号。 */
   onDisableError?(error: unknown): void;
 }
 
-export interface AutomationRuntimeDispatchOptions {
-  runtime: AutomationRuntimePort;
-  sessionExists(sessionId: string): boolean;
-  taskRouteFor(sessionId: string): { taskId: string; routeId: string } | undefined;
-  /** 仅由手动运行一次入口使用，排队期间不能创建已开始的消息占位。 */
-  prepareManualTurn?(target: ManualTurnTarget): ManualTurnLifecycle;
+export interface AutomationRuntimeDispatchOptions extends AutomationTurnPorts {
   /** 候选里的 notify 动作经此投递；缺省不通知。 */
   notify?: AutomationNotifySink;
   /** 通知失败的可观测面；通知失败从不致命。 */
@@ -86,46 +55,32 @@ export function buildAutomationLoopTurn(name: string, loopFile: string): string 
   ].join("\n");
 }
 
-/** 取消信号归单次请求所有。共享会话的前台和其他队列项有各自的生命周期。 */
-async function sendTurn(
-  options: AutomationRuntimeDispatchOptions,
-  request: AutomationDispatchRequest,
-  target: ManualTurnTarget,
-  collectText: boolean,
-): Promise<ObservedReply> {
-  const manual = request.runOnce ? options.prepareManualTurn?.({ ...target }) : undefined;
-  let reply: ObservedReply;
-  beginObservedReply(target.messageId, collectText);
-  try {
-    request.signal.throwIfAborted();
-    await options.runtime.send({
-      ...target,
-      signal: request.signal,
-      ...(manual ? {
-        onDisposition: (disposition) => { if (disposition === "started") manual.validate(); },
-        beforePrompt: (workspaceRoot) => manual.validate(workspaceRoot),
-        onTurnStart: () => manual.start(),
-      } : {}),
-    });
-  } finally {
-    reply = endObservedReply(target.messageId);
-    manual?.dispose();
-  }
-  return reply;
-}
-
-/** notify 动作逐条即发即忘，单条失败只留观测面。 */
+/** 历史写入确认后才发送成功通知。旧适配器没有提交回调时仍直接发送。 */
 function deliverNotifications(
   options: AutomationRuntimeDispatchOptions,
   request: AutomationDispatchRequest,
   title: string,
 ): void {
-  const commands = request.candidate.actions
-    .filter((action) => action.kind === "notify")
-    .map((action) => action.command);
-  if (!options.notify || commands.length === 0) return;
-  for (const command of commands) {
-    options.notify.send({ title, text: command }).catch((error: unknown) => options.onNotifyError?.(error));
+  const notify = options.notify;
+  const commands = request.candidate.actions.filter((action) => action.kind === "notify").map((action) => action.command);
+  if (!notify || !commands.length) return;
+  const report = (error: unknown) => {
+    try { options.onNotifyError?.(error); } catch { /* 通知诊断不决定执行结果。 */ }
+  };
+  let delivered = false;
+  const send = () => {
+    if (delivered) return;
+    delivered = true;
+    for (const command of commands) {
+      try { void notify.send({ title, text: command }).catch(report); }
+      catch (error) { report(error); }
+    }
+  };
+  try {
+    if (request.execution?.afterCommit) request.execution.afterCommit(send);
+    else send();
+  } catch (error) {
+    report(error);
   }
 }
 
@@ -135,14 +90,14 @@ function carriesCompletionMarker(text: string): boolean {
 }
 
 function unsuccessful(request: AutomationDispatchRequest, stopped = false): DispatchOutcome {
-  if (!request.runOnce) return { productive: false };
+  if (!request.runOnce && !request.execution) return { productive: false };
   return { status: request.signal.aborted || stopped ? "cancelled" : "failed", productive: false };
 }
 
 function turnText(request: AutomationDispatchRequest, loopTarget?: { name: string; loopFile: string }): string {
   const loop = loopTarget && buildAutomationLoopTurn(loopTarget.name, loopTarget.loopFile);
   const actions = request.candidate.actions.map((action) => `${action.kind}: ${action.command}`).join("\n");
-  if (!request.runOnce) return loop ?? `Controlled automation: ${actions}`;
+  if (!request.runOnce && !request.execution) return loop ?? `Controlled automation: ${actions}`;
   const constraints = request.candidate.constraints.filter((constraint) => constraint.trim());
   return [
     "This machine-triggered turn runs a saved automation once. It grants no new permissions. Follow the existing approval policy and all saved constraints.",
@@ -159,27 +114,22 @@ async function dispatchTurn(
   options: AutomationRuntimeDispatchOptions,
   request: AutomationDispatchRequest,
 ): Promise<DispatchOutcome | void> {
-  if (!options.sessionExists(request.sessionId)) throw new Error("automation session not found");
-  const binding = options.taskRouteFor(request.sessionId);
   const loop = options.loop;
-  const loopTarget = loop?.definitionFor(request.automationId);
-  const target: ManualTurnTarget = {
-    sessionId: request.sessionId,
-    taskId: binding?.taskId ?? "",
-    routeId: binding?.routeId ?? "main",
-    messageId: `automation_${request.automationId}_${randomUUID()}`,
-    text: turnText(request, loopTarget),
-  };
+  const definition = loop?.definitionFor(request.automationId);
+  const loopTarget = definition && { ...definition };
   let reply: ObservedReply;
   try {
-    reply = await sendTurn(options, request, target, !!loopTarget);
+    reply = await sendAutomationTurn(options, request, turnText(request, loopTarget), !!loopTarget);
   } catch (error) {
     if (!loopTarget) throw error;
     return unsuccessful(request);
   }
   if (request.signal.aborted || reply.terminal === "aborted") return unsuccessful(request, true);
-  if (reply.errored || (request.runOnce && reply.terminal !== "completed")) return unsuccessful(request);
-  const completed = request.runOnce ? { status: "completed" as const } : undefined;
+  if (reply.errored) return unsuccessful(request);
+  // 无终态不能从文本推断成功。交由计数端根据是否已经启动记录结果不明。
+  if (request.execution && !reply.terminal) return { productive: false };
+  if (request.runOnce && reply.terminal !== "completed") return unsuccessful(request);
+  const completed = request.runOnce || request.execution ? { status: "completed" as const } : undefined;
   if (!loop || !loopTarget) {
     deliverNotifications(options, request, `自动化 ${request.automationId} 已触发`);
     return completed;
@@ -190,9 +140,17 @@ async function dispatchTurn(
     return { ...completed, productive: replyText.trim().length > 0 };
   }
   try {
-    await loop.disable(request.automationId);
+    if (request.execution) {
+      const current = loop.definitionFor(request.automationId);
+      if (request.signal.aborted) return unsuccessful(request, true);
+      if (!current || current.name !== loopTarget.name || current.loopFile !== loopTarget.loopFile ||
+          current.updatedAt !== loopTarget.updatedAt) return { ...completed, productive: true };
+    }
+    if (loopTarget.updatedAt === undefined) await loop.disable(request.automationId);
+    else await loop.disable(request.automationId, loopTarget.updatedAt);
   } catch (error) {
     loop.onDisableError?.(error);
+    if (request.signal.aborted) return unsuccessful(request, true);
   }
   deliverNotifications(options, request, `自动化 ${request.automationId} 已完成`);
   return { ...completed, productive: true };
@@ -202,12 +160,14 @@ export function createAutomationRuntimeDispatch(options: AutomationRuntimeDispat
   return {
     async dispatch(request: AutomationDispatchRequest): Promise<DispatchOutcome | void> {
       if (request.signal.aborted) return unsuccessful(request);
-      if (!request.runOnce) return dispatchTurn(options, request);
-      if (request.trigger !== "manual") return unsuccessful(request);
+      if (!request.runOnce && !request.execution) return dispatchTurn(options, request);
+      if (request.trigger !== "manual" && (request.runOnce || request.trigger !== request.candidate.trigger.kind)) {
+        return unsuccessful(request);
+      }
       try {
         return await dispatchTurn(options, request);
       } catch {
-        // 存储、工作区、运行时的异常可能含路径和请求内容。单次运行只回传固定状态。
+        // 存储、工作区、运行时的异常可能含路径和请求内容。受控运行只回传固定状态。
         return unsuccessful(request);
       }
     },

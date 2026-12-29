@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   handles: new Map<string, (...args: unknown[]) => unknown>(),
+  sender: { isDestroyed: () => false, mainFrame: {} },
   archiveSession: vi.fn(),
   invalidate: vi.fn(),
   pinSession: vi.fn(),
@@ -41,7 +42,7 @@ vi.mock("./theme", () => ({ broadcastTheme: vi.fn(), getTheme: vi.fn(), setTheme
 vi.mock("./mcpImport", () => ({ discoverMcpFile: vi.fn(), importMcpServers: vi.fn(), parseMcpImport: vi.fn() }));
 vi.mock("./mcpAuthorization", () => ({ authorizeWorkspaceRoot: vi.fn() }));
 vi.mock("./skillDiscovery", () => ({ discoverExternalSkills: vi.fn(), importSkill: vi.fn() }));
-vi.mock("./appWindow", () => ({ getMainWindow: vi.fn() }));
+vi.mock("./appWindow", () => ({ getMainWindow: () => ({ webContents: mocks.sender }) }));
 vi.mock("./menu", () => ({ popupMenu: vi.fn() }));
 vi.mock("./logger", () => ({ logger: { info: vi.fn() } }));
 
@@ -138,9 +139,10 @@ describe("sidebar mutation IPC durability", () => {
       expect(mocks.handles.has(channel)).toBe(true);
     }
   });
+  const automationEvent = { sender: mocks.sender, senderFrame: mocks.sender.mainFrame };
   it("启停指令仅转发任务编号和目标状态，不触发完整定义更新", async () => {
     mocks.setAutomationEnabled.mockResolvedValue({ id: "one", enabled: false });
-    const result = await mocks.handles.get(IPC.automationUpdate)?.({}, {
+    const result = await mocks.handles.get(IPC.automationUpdate)?.(automationEvent, {
       op: "setEnabled", id: "one", enabled: false, name: "stale", candidate: {}, targetSessionId: "stale",
     });
     expect(result).toEqual({ id: "one", enabled: false });
@@ -148,10 +150,21 @@ describe("sidebar mutation IPC durability", () => {
     expect(mocks.updateAutomation).not.toHaveBeenCalled();
   });
 
+  it("拒绝其他文档并隔离服务异常，不由界面指定执行来源", async () => {
+    const generate = mocks.handles.get(IPC.automationCandidate)!;
+    await expect(generate({ ...automationEvent, senderFrame: {} }, "test")).rejects.toThrow("Invalid message source");
+    expect(mocks.generateAutomationCandidate).not.toHaveBeenCalled();
+    mocks.generateAutomationCandidate.mockRejectedValueOnce(new Error("secret details"));
+    await expect(generate(automationEvent, "test")).rejects.toThrow(/^Automation request failed$/);
+    for (const channel of [IPC.automationSave, IPC.automationHistory, IPC.automationLocate, IPC.automationRunOnce]) {
+      await expect(mocks.handles.get(channel)!({}, "test")).rejects.toThrow("Invalid message source");
+    }
+  });
+
   it("routes automation candidate, confirmation, list, and trigger through typed handlers", async () => {
     const once = { id: "automation-1", sessionId: "s1", updatedAt: 1 };
     mocks.runAutomationOnce.mockResolvedValueOnce({ status: "cancelled" });
-    await expect(mocks.handles.get(IPC.automationRunOnce)?.({}, once)).resolves.toEqual({ status: "cancelled" });
+    await expect(mocks.handles.get(IPC.automationRunOnce)?.(automationEvent, once)).resolves.toEqual({ status: "cancelled" });
     expect(mocks.runAutomationOnce).toHaveBeenCalledExactlyOnceWith(once);
     mocks.generateAutomationCandidate.mockResolvedValue({ candidate: true });
     mocks.confirmAutomation.mockResolvedValue({ id: "automation-1" });
@@ -160,16 +173,19 @@ describe("sidebar mutation IPC durability", () => {
     mocks.listAutomations.mockResolvedValue([]);
     mocks.triggerAutomation.mockResolvedValue(undefined);
 
-    await mocks.handles.get(IPC.automationCandidate)?.({}, "review tasks");
-    await mocks.handles.get(IPC.automationConfirm)?.({}, { candidate: { ok: true }, name: "Review", targetSessionId: "s1" });
-    await mocks.handles.get(IPC.automationUpdate)?.({}, { id: "automation-1", candidate: { ok: true }, name: "Updated", targetSessionId: "s1", enabled: false });
-    await mocks.handles.get(IPC.automationDelete)?.({}, "automation-1");
-    await mocks.handles.get(IPC.automationList)?.({});
-    await mocks.handles.get(IPC.automationTrigger)?.({}, { id: "automation-1", trigger: "manual", sessionId: "s1", routeId: "main" });
+    await mocks.handles.get(IPC.automationCandidate)?.(automationEvent, "review tasks");
+    await mocks.handles.get(IPC.automationConfirm)?.(automationEvent, { candidate: { ok: true }, name: "Review", targetSessionId: "s1" });
+    const edit = { id: "automation-1", candidate: { ok: true }, name: "Updated", targetSessionId: "s1", enabled: false };
+    await expect(mocks.handles.get(IPC.automationUpdate)?.(automationEvent, edit)).rejects.toThrow();
+    expect(mocks.updateAutomation).not.toHaveBeenCalled();
+    await mocks.handles.get(IPC.automationUpdate)?.(automationEvent, { ...edit, expectedUpdatedAt: 23 });
+    await mocks.handles.get(IPC.automationDelete)?.(automationEvent, "automation-1");
+    await mocks.handles.get(IPC.automationList)?.(automationEvent);
+    await mocks.handles.get(IPC.automationTrigger)?.(automationEvent, { id: "automation-1", trigger: "manual", sessionId: "s1", routeId: "main" });
 
     expect(mocks.generateAutomationCandidate).toHaveBeenCalledWith("review tasks");
     expect(mocks.confirmAutomation).toHaveBeenCalledWith({ ok: true }, "Review", "s1");
-    expect(mocks.updateAutomation).toHaveBeenCalledWith("automation-1", { ok: true }, "Updated", "s1", false);
+    expect(mocks.updateAutomation).toHaveBeenCalledWith("automation-1", { ok: true }, "Updated", "s1", false, 23);
     expect(mocks.deleteAutomation).toHaveBeenCalledWith("automation-1");
     expect(mocks.listAutomations).toHaveBeenCalledOnce();
     expect(mocks.triggerAutomation).toHaveBeenCalledWith({ id: "automation-1", trigger: "manual", sessionId: "s1", routeId: "main" });

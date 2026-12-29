@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeTurnV2 } from "@innocenceharness/harness-electron";
 import { sha256Bytes, type TurnReviewInputFile } from "@innocenceharness/task-workspace";
 import { turnReviewDirectory } from "./turnReviewArchive";
-import { queryTurnReview, saveTurnReview } from "./turnReviewQuery";
+import { queryTurnReview, saveTurnReview, turnReviewSummary } from "./turnReviewQuery";
 import * as sessions from "./sessions";
 
 let dataRoot: string;
@@ -44,6 +44,22 @@ async function turn(turnId: string, files: TurnReviewInputFile[]) {
 }
 
 describe("从会话实际可见的助手消息读取本轮历史", () => {
+  it("运行历史只返回经过过滤的文件数，区分真实空轮次、受限和已移除的证据", async () => {
+    const query = { sessionId, messageId: "automatic" };
+    await turn("automatic", [file("left", "right"), file("old", "new", "other.txt")]);
+    const summary = await turnReviewSummary(query, async (record) => ({
+      ...record, files: record.files.slice(0, 1), issues: ["ignored"],
+    }));
+    expect(summary).toEqual({ fileCount: 1, partial: true });
+    await turn("empty", []);
+    expect(await turnReviewSummary({ sessionId, messageId: "empty" }, async (record) => record))
+      .toEqual({ fileCount: 0, partial: false });
+    expect(await turnReviewSummary(query, async (record) => {
+      sessions.initSessionStore(dataRoot);
+      return record;
+    })).toBeUndefined();
+  });
+
   it("相同回复和路径区分轮次，手改、重开、重发和分叉不改变历史差异", async () => {
     const first = await turn("m1", [file("前\r\n", "中\r\n")]);
     expect(first).toMatchObject({

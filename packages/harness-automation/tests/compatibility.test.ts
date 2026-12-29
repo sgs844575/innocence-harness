@@ -56,8 +56,13 @@ describe("已保存自动化的启停", () => {
       trigger: "manual", candidate: expect.objectContaining({ trigger: legacy.trigger }),
     }));
     await expect(service.confirmCandidate(legacy, "New", "s")).rejects.toThrow("invalid automation candidate");
-    await expect(service.updateDefinition("job", legacy, "Edit", "s", true)).rejects.toThrow("invalid automation candidate");
-    expect(save).toHaveBeenCalledTimes(2);
+    await expect(service.updateDefinition("job", {
+      ...legacy, trigger: { ...legacy.trigger, expression: "Different" },
+    }, "Edit", "s", true)).rejects.toThrow("invalid automation candidate");
+    await expect(service.updateDefinition("job", legacy, "Edit", "s", true)).resolves.toMatchObject({
+      name: "Edit", targetSessionId: "s", candidate: legacy, loop: original.loop, updatedAt: 5,
+    });
+    expect(save).toHaveBeenCalledTimes(3);
   });
 
   it.each([scheduled, idle])("定时 $kind 无有效目标时仍可关闭但不能重新启用", async (trigger) => {

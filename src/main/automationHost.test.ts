@@ -1,0 +1,140 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AutomationSaveRequest } from "../shared/automationIpc";
+import { initAppDataRoot } from "./appDataRoot";
+import { createAutomationHost } from "./automationHost";
+import type { AutomationRuntimePort } from "./automationRuntimeAdapter";
+import { markObservedReplyCompleted } from "./automationReplyObserver";
+import { archiveSession, createSession, getSession, initSessionStore, insertAutomationTurn } from "./sessions";
+
+let dir: string, root: string, id: string;
+let request: AutomationSaveRequest;
+let host: ReturnType<typeof createAutomationHost>;
+const send = vi.fn<AutomationRuntimePort["send"]>();
+const idle = vi.fn(() => true);
+const generate = vi.fn();
+const unsubscribe = vi.fn();
+const changed = vi.fn();
+const build = () => createAutomationHost({
+  runtime: { send }, model: generate, ready: () => true, closing: () => false,
+  resolve: (id) => ({ taskId: "", routeId: "main", recoverable: true, workspaceRoot: getSession(id)!.workspaceRoot! }),
+  binding: () => undefined, route: () => undefined,
+  publish: (event) => {
+    if (event) insertAutomationTurn(event.sessionId, event.index, event.prompt, event.assistant);
+  },
+  review: async () => undefined,
+  changed, isIdle: idle, onActivity: () => unsubscribe, warn: vi.fn(),
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "auto-host-")));
+  initAppDataRoot(path.join(dir, "data"));
+  initSessionStore(path.join(dir, "data"));
+  root = path.join(dir, "work");
+  fs.mkdirSync(root);
+  id = createSession({ workspaceRoot: root }).id;
+  request = {
+    name: "Inspect", enabled: true, target: { kind: "session", sessionId: id }, maxRuns: 1,
+    candidate: { trigger: { kind: "schedule", expression: "Each minute", everyMs: 60_000 },
+      actions: [{ kind: "review", command: "Review files." }], reviewSummary: "Review", constraints: ["Read only."] },
+  };
+  send.mockImplementation(async (input) => {
+    input.onDisposition?.("started");
+    input.beforePrompt?.(root);
+    input.onTurnStart?.();
+    markObservedReplyCompleted(input.messageId, false);
+  });
+  vi.useFakeTimers();
+  host = build();
+  host.startAutomationLifecycle();
+});
+afterEach(async () => {
+  await host.disposeAutomationLifecycle();
+  vi.useRealTimers();
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+});
+
+it.each(["schedule", "idle", "test"] as const)("来源 %s 共用上限、原始会话、转录与约束，重启不自动重跑", async (source) => {
+  if (source === "idle") request.candidate.trigger = { kind: "idle", expression: "Idle", idleForMs: 60_000 };
+  const saved = await host.saveAutomation(request);
+  if (!saved.ok) throw new Error(saved.reason);
+  expect(send).not.toHaveBeenCalled();
+  const job = saved.definition;
+  const once = { sessionId: id, id: job.id, updatedAt: job.updatedAt, testRun: true as const };
+  if (source === "test") expect(await host.runAutomationOnce(once)).toEqual({ status: "completed" });
+  else await vi.advanceTimersByTimeAsync(60_000);
+  expect(send).toHaveBeenCalledOnce();
+  const actual = send.mock.calls[0]![0];
+  expect(actual.text).toContain("Read only.");
+  expect(actual.text).toContain("Review files.");
+  const rows = host.automationHistory(job.id);
+  expect(rows).toMatchObject([{ id: actual.messageId, sessionId: id, status: "completed", trigger: source === "test" ? "manual" : source }]);
+  expect(rows[0]?.startedAt).toBeDefined();
+  expect(getSession(id)?.messages.map((item) => item.id)).toEqual([actual.messageId + "_prompt", actual.messageId]);
+  expect(host.listAutomations()[0]).toMatchObject({ runCount: 1, maxRuns: 1, updatedAt: job.updatedAt });
+  expect(await host.runAutomationOnce(once)).toEqual({ status: "failed" });
+  await vi.advanceTimersByTimeAsync(180_000);
+  expect(send).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+  await host.disposeAutomationLifecycle();
+  expect(unsubscribe).toHaveBeenCalledOnce();
+  host = build();
+  host.startAutomationLifecycle();
+  await vi.advanceTimersByTimeAsync(180_000);
+  expect(host.automationHistory(job.id)).toEqual(rows);
+  expect(send).toHaveBeenCalledOnce();
+  expect(generate).not.toHaveBeenCalled();
+});
+
+it("旧触发入口不能冒称定时来源、改写路由或绕过剩余次数", async () => {
+  const saved = await host.saveAutomation(request);
+  if (!saved.ok) throw new Error(saved.reason);
+  const input = { id: saved.definition.id, sessionId: id, routeId: "main", trigger: "manual" as const };
+  await expect(host.triggerAutomation({ ...input, trigger: "schedule" })).rejects.toThrow();
+  await expect(host.triggerAutomation({ ...input, routeId: "branch" })).rejects.toThrow();
+  await expect(host.triggerAutomation({ ...input, taskId: "spoof" })).rejects.toThrow();
+  expect(send).not.toHaveBeenCalled();
+  await host.triggerAutomation(input);
+  await expect(host.triggerAutomation(input)).rejects.toThrow();
+  expect(send).toHaveBeenCalledOnce();
+  expect(host.automationHistory(input.id)).toMatchObject([{ trigger: "manual", status: "completed" }]);
+});
+
+it("删除或归档目标不能回退到默认项目，停用仍可用，旧版删除请求不能删掉新版本", async () => {
+  const saved = await host.saveAutomation(request);
+  if (!saved.ok) throw new Error(saved.reason);
+  const job = saved.definition;
+  archiveSession(id, true);
+  await vi.advanceTimersByTimeAsync(65_000);
+  expect(send).not.toHaveBeenCalled();
+  expect(host.listAutomations()[0]?.targetUnavailable).toBe(true);
+  const disabled = await host.setAutomationEnabled(job.id, false, job.updatedAt);
+  expect(disabled.enabled).toBe(false);
+  expect(() => host.deleteAutomation(job.id, job.updatedAt)).toThrow();
+  expect(host.deleteAutomation(job.id, disabled.updatedAt)).toBe(true);
+  expect(host.listAutomations()).toEqual([]);
+});
+
+it("旧定义首次可信读取后绑定目录，列表不写盘，同路径替换后调度和试运行都拒绝", async () => {
+  await host.disposeAutomationLifecycle();
+  const file = path.join(dir, "data", "automations.json");
+  const legacy = JSON.stringify({ version: 1, definitions: [{
+    id: "legacy", targetSessionId: id, name: "Existing", enabled: true, candidate: request.candidate,
+    createdAt: 1, updatedAt: 1,
+  }] });
+  fs.writeFileSync(file, legacy, "utf8");
+  host = build();
+  host.startAutomationLifecycle();
+  expect(host.listAutomations()[0]!.targetUnavailable).toBeUndefined();
+  expect(fs.readFileSync(file, "utf8")).toBe(legacy);
+  fs.renameSync(root, root + ".original");
+  fs.mkdirSync(root);
+  expect(host.listAutomations()[0]!.targetUnavailable).toBe(true);
+  await vi.advanceTimersByTimeAsync(65_000);
+  expect(await host.runAutomationOnce({ id: "legacy", updatedAt: 1, sessionId: id, testRun: true })).toEqual({ status: "failed" });
+  expect(send).not.toHaveBeenCalled();
+  expect(fs.readFileSync(file, "utf8")).toBe(legacy);
+});

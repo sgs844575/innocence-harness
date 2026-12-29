@@ -183,6 +183,8 @@ export interface RuntimeSendRequest {
   onDisposition?: (disposition: RuntimeSendDisposition) => void;
   /** 构建完成后、写入提示前重新核验本次请求的目标。拒绝时不写入也不调用模型。 */
   beforePrompt?: (workspaceRoot: string) => void;
+  /** 接收方在写入提示之前被普通停止，投递方可撤销尚未计次的排队记录。 */
+  onStoppedBeforePrompt?: () => void;
   /** 在模型事件之前同步发布本轮。配置了转录时必须先写入提示，失败则不执行。 */
   onTurnStart?: () => void;
 }

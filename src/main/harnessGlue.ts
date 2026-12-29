@@ -7,14 +7,10 @@
 // manifest.json descriptors + resolvePluginSet (local copy) over project
 // .innocence/plugins.yml + user settings toggles. The runtime's UI-bridge
 // hooks live in runtimeHooks.ts.
-import { createAutomationService, type AutomationCandidate, type AutomationService } from "@innocenceharness/harness-automation";
-import { createAutomationLifecycle, type AutomationLifecycle } from "./automationLifecycle";
-import { createAutomationStore } from "./automationStore";
-import { createAutomationRuntimeDispatch } from "./automationRuntimeAdapter";
-import { createManualAutomation } from "./manualAutomation";
+import { createAutomationHost } from "./automationHost";
 import { createLazyNotifySink } from "./notifySink";
-import { createAutomationCandidateService, createCommitMessageService, createStructuredOutputPort, type CommitMessageService } from "@innocenceharness/harness-ai-runtime";
-import { normalizeApiFormat, type ProviderModel } from "@innocenceharness/harness-providers";
+import { createCommitMessageService, createStructuredOutputPort, type CommitMessageService } from "@innocenceharness/harness-ai-runtime";
+import { normalizeApiFormat } from "@innocenceharness/harness-providers";
 import { app, dialog, Notification, powerMonitor, shell } from "electron";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -60,7 +56,8 @@ import { sessionHasFinishedTurn, summarizeSessionUsage } from "./sessionUsage";
 import * as sessions from "./sessions";
 import { ensureSessionScratchDir, sessionScratchDir } from "./sessionScratch";
 import { createTurnReviewCapture } from "./turnReviewCapture";
-import { saveTurnReview } from "./turnReviewQuery";
+import { saveTurnReview, turnReviewSummary } from "./turnReviewQuery";
+import { filterTurnReview } from "./turnReviewBoundary";
 import { createTurnRestoreHost, type TurnRestoreHost } from "./turnRestoreHost";
 import { appDataRoot } from "./appDataRoot";
 import { getMainWindow } from "./appWindow";
@@ -221,27 +218,42 @@ export function listPendingQuestionCards(sessionId: string): ChatQuestionEvent[]
   return pendingQuestionEvents(pendingQuestions, sessionId);
 }
 
-function automationFile(): string {
-  return path.join(appDataRoot(), "automations.json");
-}
-
-let automationService: AutomationService | undefined;
-// undefined 表示尚未启动，null 表示已进入退出流程，迟到的命令不得重建定时器。
-let automationLifecycle: AutomationLifecycle | undefined | null;
-let automationStartupPending = false;
-
-const manualAutomation = createManualAutomation({
-  service: getAutomationService,
-  session(id) {
-    if (automationLifecycle === null) throw new Error("Automation lifecycle disposed");
-    settingsRecovery.assertReady();
-    return sessions.requireSessionHistory(id);
+const automationHost: ReturnType<typeof createAutomationHost> = createAutomationHost({
+  runtime: { send: (request) => runtime.send(request) },
+  async model() {
+    await settingsMutationGate.waitForPending();
+    const provider = await buildProviderFromSettings(await ensureBoot(), committedSettings());
+    if (!("model" in provider)) throw new Error("Configured provider does not expose a model");
+    return provider.model;
   },
+  ready: (id) => taskScanReady && pendingInputHost.available(id),
+  closing: () => hostShutdownGate.isShuttingDown(),
+  resolve: (id) => pendingInputHost.resolve(id),
   binding: (id) => sessionTaskRoutes.get(id),
-  fallbackRoot: () => committedSettings().workspaceRoot,
-  getRoute: (taskId, routeId) => getTaskBridge().getRoute(taskId, routeId),
-  publish: publishChatMessages,
+  route: (taskId, routeId) => getTaskBridge().getRoute(taskId, routeId),
+  publish(event) {
+    if (event) pendingApprovalHost.invalidate(event.sessionId);
+    publishChatMessages(event);
+  },
+  changed(id) {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) win.webContents.send(IPC.automationsChanged, id);
+  },
+  review: (query) => turnReviewSummary(query, (record) => filterTurnReview(reviewRoots, record)),
+  isIdle: (ms) => powerMonitor.getSystemIdleTime() * 1_000 >= ms,
+  onActivity: (listener) => {
+    powerMonitor.on("user-did-become-active", listener);
+    return () => powerMonitor.removeListener("user-did-become-active", listener);
+  },
+  warn: (message, details) => logger.warn(message, details),
 });
+
+export const {
+  startAutomationLifecycle, disposeAutomationLifecycle, generateAutomationCandidate, confirmAutomation,
+  updateAutomation, setAutomationEnabled, deleteAutomation, listAutomations, triggerAutomation, runAutomationOnce,
+  saveAutomation, automationHistory, locateAutomationRun, migrate: migrateAutomations,
+} = automationHost;
+const manualAutomation = automationHost.manual;
 
 function publishChatMessages(event?: ChatAutomationStartedEvent) {
   // 真实启动后才插入一对消息，保留当前输入框与聊天流顺序。
@@ -255,72 +267,6 @@ function publishChatMessages(event?: ChatAutomationStartedEvent) {
   }
   broadcastSessions();
   broadcastSidebar();
-}
-
-export const runAutomationOnce = manualAutomation.run;
-
-/** Loop 载荷解析：服务未建/查无定义/载荷无效都返回 undefined，回合回退非 loop 路径。 */
-function automationLoopTargetOf(id: string): { name: string; loopFile: string } | undefined {
-  const service = automationService ?? getAutomationService();
-  const definition = service.list().find((item) => item.id === id);
-  const loopFile = definition?.loop?.loopFile?.trim();
-  if (!definition || !loopFile) return undefined;
-  return { name: definition.name, loopFile };
-}
-
-function getAutomationService(): AutomationService {
-  if (automationService) return automationService;
-  const store = createAutomationStore(automationFile());
-  automationService = createAutomationService({
-    candidateService: createAutomationCandidateService(createStructuredOutputPort()),
-    candidateModel: async (): Promise<ProviderModel> => {
-      const provider = await buildProviderFromSettings(await ensureBoot(), settings);
-      if (!("model" in provider)) throw new Error("configured provider does not expose a model");
-      return provider.model;
-    },
-    store,
-    timeoutMs: 60_000,
-    dispatch: createAutomationRuntimeDispatch({
-      runtime,
-      prepareManualTurn: manualAutomation.prepare,
-      sessionExists: (sessionId) => {
-        if (!sessions.getSession(sessionId)) return false;
-        sessions.requireSessionHistory(sessionId);
-        return true;
-      },
-      taskRouteFor: (sessionId) => sessionTaskRoutes.get(sessionId),
-      notify: createLazyNotifySink(),
-      onNotifyError: (error) => logger.warn("automation notify failed", error),
-      loop: {
-        definitionFor: automationLoopTargetOf,
-        // 全完成时仅更新启用状态，同步移除调度注册并停掉定时器。宿主已停机
-        // （lifecycle 已释放）时跳过：重建 lifecycle 会复活定时器；定义
-        // 保持 enabled，重启后下一轮 [loop-complete] 会再次触发停用。
-        disable: async (id) => {
-          const lifecycle = automationLifecycle;
-          if (!lifecycle) return;
-          await lifecycle.setEnabled(id, false);
-        },
-        onDisableError: (error) => logger.warn("automation loop disable failed", error),
-      },
-    }),
-  });
-  return automationService;
-}
-
-function getAutomationLifecycle(): AutomationLifecycle {
-  if (automationLifecycle === null) throw new Error("automation lifecycle disposed");
-  if (automationLifecycle) return automationLifecycle;
-  automationLifecycle = createAutomationLifecycle({
-    controlledService: getAutomationService(),
-    isIdle: (minimumIdleMs) => powerMonitor.getSystemIdleTime() * 1_000 >= minimumIdleMs,
-    onActivity: (listener) => {
-      powerMonitor.on("user-did-become-active", listener);
-      return () => powerMonitor.removeListener("user-did-become-active", listener);
-    },
-    log: (message, data) => logger.warn(message, data),
-  });
-  return automationLifecycle;
 }
 
 // S1 后台作业（懒建）：会话走会话存储（blocked 后用户可选中继续对话），
@@ -377,27 +323,6 @@ export function getBackgroundJobs(): BackgroundJobsFacade {
   return backgroundJobsFacade;
 }
 
-/** Restores valid confirmed automatic definitions after host session initialization. */
-export function startAutomationLifecycle(): void {
-  if (automationLifecycle === null) return;
-  automationStartupPending = true;
-  getAutomationLifecycle().start();
-  automationStartupPending = false;
-}
-
-/** Releases automatic timers and awaits aborted controlled dispatch cleanup. */
-export async function disposeAutomationLifecycle(): Promise<void> {
-  automationStartupPending = false;
-  const lifecycle = automationLifecycle;
-  automationLifecycle = null;
-  if (lifecycle) await lifecycle.dispose();
-  else await automationService?.cancelPending?.();
-}
-
-export function generateAutomationCandidate(prompt: string): Promise<AutomationCandidate> {
-  return getAutomationService().generateCandidate(prompt);
-}
-
 let commitMessageService: CommitMessageService | undefined;
 
 /** Git 提交信息生成：活动供应商模型 + 结构化输出端口（同 automation candidate 的惰性解析）。 */
@@ -406,47 +331,6 @@ export async function generateCommitMessage(context: string): Promise<string> {
   if (!("model" in provider)) throw new Error("configured provider does not expose a model");
   commitMessageService ??= createCommitMessageService(createStructuredOutputPort());
   return (await commitMessageService.generate({ model: provider.model, context })).message;
-}
-
-export function confirmAutomation(candidate: AutomationCandidate, name: string, targetSessionId?: string) {
-  if (targetSessionId && !sessions.getSession(targetSessionId)) throw new Error("automation session not found");
-  return getAutomationLifecycle().confirm(candidate, name, targetSessionId);
-}
-
-export function updateAutomation(
-  id: string,
-  candidate: AutomationCandidate,
-  name: string,
-  targetSessionId: string | undefined,
-  enabled: boolean,
-) {
-  if (targetSessionId && !sessions.getSession(targetSessionId)) throw new Error("automation session not found");
-  return getAutomationLifecycle().update(id, candidate, name, targetSessionId, enabled);
-}
-
-export async function setAutomationEnabled(id: string, enabled: boolean) {
-  // 目标会话已删除时仍可停用。重新启用以宿主保存的目标为准。
-  if (enabled === true && typeof id === "string") {
-    const target = getAutomationService().list().find((entry) => entry.id === id.trim())?.targetSessionId;
-    if (target && !sessions.getSession(target)) throw new Error("automation session not found");
-  }
-  return getAutomationLifecycle().setEnabled(id, enabled);
-}
-
-export function deleteAutomation(id: string): boolean {
-  return getAutomationLifecycle().delete(id);
-}
-
-export function listAutomations() {
-  // 启动时读取失败后，列表重试也要恢复计时器。就绪前和退出后仅查看数据。
-  if (automationStartupPending) startAutomationLifecycle();
-  return getAutomationService().list();
-}
-
-export async function triggerAutomation(input: Parameters<AutomationService["trigger"]>[1] & { id: string }) {
-  if (automationLifecycle === null) throw new Error("Automation lifecycle disposed");
-  const { id, runOnce: _runOnce, ...request } = input;
-  return getAutomationService().trigger(id, request);
 }
 
 function settingsFile(): string {
@@ -1094,7 +978,10 @@ export const pendingInputHost: ReturnType<typeof createPendingInputHost> = creat
     const win = getMainWindow();
     if (win && !win.isDestroyed()) win.webContents.send(IPC.chatInputReturned, event);
   },
-  publish: publishChatMessages,
+  publish(event) {
+    if (event) manualAutomation.inserted(event.sessionId, event.index);
+    publishChatMessages(event);
+  },
   changed: pendingChanged,
 });
 

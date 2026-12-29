@@ -1,4 +1,4 @@
-import type { AutomationService } from "@innocenceharness/harness-automation";
+import { automationLimitReached, type AutomationService } from "@innocenceharness/harness-automation";
 import { canRunOnce, type AutomationRunOnceRequest, type AutomationRunOnceResult } from "../shared/automationIpc";
 import type { ChatAutomationStartedEvent, ChatMessage } from "../shared/ipc";
 import type { ManualTurnLifecycle, ManualTurnTarget } from "./automationRuntimeAdapter";
@@ -7,7 +7,7 @@ interface Binding { taskId: string; routeId: string }
 interface ManualPorts {
   service(): Pick<AutomationService, "list" | "trigger">;
   session(id: string): { messages: ChatMessage[]; workspaceRoot?: string; aux?: boolean };
-  fallbackRoot(): string;
+  fallbackRoot(sessionId: string): string;
   binding(id: string): Binding | undefined;
   getRoute(taskId: string, routeId: string): (Binding & { sessionId: string; workspaceRoot: string }) | undefined;
   publish(event: ChatAutomationStartedEvent): void;
@@ -25,7 +25,7 @@ export function createManualAutomation(ports: ManualPorts) {
     const session = ports.session(sessionId);
     if (session.aux) throw new Error("Invalid automation target");
     const binding = ports.binding(sessionId);
-    if (!binding) return { session, taskId: "", routeId: "main", root: session.workspaceRoot || ports.fallbackRoot() };
+    if (!binding) return { session, taskId: "", routeId: "main", root: session.workspaceRoot || ports.fallbackRoot(sessionId) };
     const route = ports.getRoute(binding.taskId, binding.routeId);
     if (!route || route.sessionId !== sessionId || route.taskId !== binding.taskId ||
         route.routeId !== binding.routeId || !route.workspaceRoot) throw new Error("Automation route unavailable");
@@ -35,22 +35,30 @@ export function createManualAutomation(ports: ManualPorts) {
   async function run(input: AutomationRunOnceRequest): Promise<AutomationRunOnceResult> {
     const failed = { status: "failed" } as const;
     try {
-      if (!input || !validId(input.id) || !validId(input.sessionId) || !Number.isFinite(input.updatedAt)
-          || Object.keys(input).some((key) => !["id", "sessionId", "updatedAt"].includes(key))) return failed;
+      if (!input || typeof input !== "object" || Array.isArray(input) ||
+          !["id", "sessionId", "updatedAt"].every((key) => Object.hasOwn(input, key)) ||
+          Object.keys(input).some((key) => !["id", "sessionId", "updatedAt", "testRun"].includes(key))) return failed;
+      const { id, sessionId, updatedAt } = input;
+      const testRun = Object.hasOwn(input, "testRun");
+      if (!validId(id) || !validId(sessionId) || !Number.isSafeInteger(updatedAt) || updatedAt < 0 ||
+          (testRun && input.testRun !== true)) return failed;
       const service = ports.service();
-      const definition = service.list().find((item) => item.id === input.id);
-      if (!definition?.enabled || definition.updatedAt !== input.updatedAt || !canRunOnce(definition.candidate) ||
-          (definition.targetSessionId !== undefined && definition.targetSessionId !== input.sessionId)) return failed;
-      resolve(input.sessionId);
-      const outcome = await service.trigger(input.id, {
-        trigger: "manual", sessionId: input.sessionId, routeId: "main", runOnce: true,
+      const definition = service.list().find((item) => item.id === id);
+      if (!definition?.enabled || definition.updatedAt !== updatedAt || automationLimitReached(definition) ||
+          (definition.targetSessionId !== undefined && definition.targetSessionId !== sessionId)) return failed;
+      if (!canRunOnce(definition.candidate) && (!testRun || definition.targetSessionId !== sessionId)) return failed;
+      resolve(sessionId);
+      const outcome = await service.trigger(id, {
+        trigger: "manual", sessionId, routeId: "main", runOnce: true,
+        ...(testRun && { expectedUpdatedAt: updatedAt }),
       });
       if (outcome?.status === "cancelled") return { status: "cancelled" };
       if (outcome?.status === "completed") {
         if (definition.loop) {
           try {
-            const saved = service.list().find((item) => item.id === input.id);
-            if (saved?.enabled === false && Number.isFinite(saved.updatedAt)) {
+            const saved = service.list().find((item) => item.id === id);
+            if (saved?.enabled === false && saved.createdAt === definition.createdAt &&
+                Number.isSafeInteger(saved.updatedAt) && saved.updatedAt > updatedAt) {
               return { status: "completed", disabledAt: saved.updatedAt };
             }
           } catch { /* 已完成的回合不因刷新开关失败而改判。 */ }
@@ -92,12 +100,16 @@ export function createManualAutomation(ports: ManualPorts) {
           prompt: { id: `${messageId}_prompt`, role: "user", parts: [{ type: "text", text }], createdAt },
           assistant: { id: messageId, role: "assistant", parts: [], createdAt, streaming: true },
         });
-        for (const other of pending) {
-          if (other.sessionId === sessionId && other.index >= slot.index) other.index += 2;
-        }
+        inserted(sessionId, slot.index);
       },
       dispose() { pending.delete(slot); },
     };
+  }
+  /** 先于排队执行的恢复消息也要占据一对位置。只有真实发布后才调整。 */
+  function inserted(sessionId: string, index: number) {
+    for (const other of pending) {
+      if (other.sessionId === sessionId && other.index >= index) other.index += 2;
+    }
   }
   /** 引导输入已在聊天列表中出现，若由前台消费，它应排在所有等待任务之前。
    * 未消费的输入稍后会转入队尾，须同时修正等待期间新加入的任务位置。 */
@@ -112,5 +124,5 @@ export function createManualAutomation(ports: ManualPorts) {
       if (slot.sessionId === sessionId) slot.index -= indices.filter((index) => index < slot.index).length;
     }
   }
-  return { run, prepare, steered, withdrawn };
+  return { run, prepare, steered, withdrawn, inserted };
 }

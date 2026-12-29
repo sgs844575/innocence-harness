@@ -23,6 +23,12 @@ export interface AutomationDefinition {
   enabled: boolean;
   createdAt: number;
   updatedAt: number;
+  independent?: boolean;
+  maxRuns?: number;
+  runCount?: number;
+  latestRun?: AutomationRunView;
+  targetUnavailable?: boolean;
+  loop?: { loopFile: string; pacing?: { minMs?: number; maxMs?: number } };
 }
 
 /** 仅接收宿主已校验的定义。表达式不能代替调度间隔。 */
@@ -36,6 +42,8 @@ export interface AutomationRunOnceRequest {
   id: string;
   sessionId: string;
   updatedAt: number;
+  /** 用户确认实际执行一次，也适用于有调度间隔的定义。 */
+  testRun?: true;
 }
 
 export interface AutomationRunOnceResult {
@@ -43,6 +51,44 @@ export interface AutomationRunOnceResult {
   /** 循环任务完成后自动停用成功，供列表同步原定义的持久化状态。 */
   disabledAt?: number;
 }
+
+export type AutomationRunStatus = "reserved" | "running" | "completed" | "failed" | "cancelled" | "interrupted" | "unknown";
+
+export interface AutomationRunView {
+  id: string;
+  sessionId: string;
+  trigger: "manual" | "schedule" | "idle";
+  status: AutomationRunStatus;
+  reservedAt: number;
+  startedAt?: number;
+  endedAt?: number;
+}
+
+export type AutomationTargetChoice =
+  | { kind: "choose" }
+  | { kind: "session"; sessionId: string }
+  | { kind: "independent"; sessionId?: string };
+
+export interface AutomationSaveRequest {
+  id?: string;
+  expectedUpdatedAt?: number;
+  name: string;
+  candidate: StoredAutomationCandidate;
+  target: AutomationTargetChoice;
+  enabled: boolean;
+  maxRuns: number | null;
+}
+
+export type AutomationSaveResult =
+  | { ok: true; definition: AutomationDefinition }
+  | { ok: false; reason: "invalid" | "target" | "stale" | "unavailable" | "storage" };
+
+/** 产物归属由宿主按原始运行号解析，界面只用当前可见的助手消息编号导航。 */
+export type AutomationRunLocation =
+  | { kind: "turn"; sessionId: string; messageId: string; turn: number; fileCount: number; partial: boolean;
+      changes: "files" | "empty" | "unverified" }
+  | { kind: "task"; sessionId: string; taskId: string; routeId: string }
+  | { kind: "unavailable"; reason: "missing" | "target" | "notStarted" | "active" | "unverified" };
 
 export const AutomationIpcChannels = {
   automationCandidate: "automation:candidate",
@@ -52,6 +98,10 @@ export const AutomationIpcChannels = {
   automationList: "automation:list",
   automationTrigger: "automation:trigger",
   automationRunOnce: "automation:run-once",
+  automationSave: "automation:save",
+  automationHistory: "automation:history",
+  automationLocate: "automation:locate",
+  automationsChanged: "automation:changed",
 } as const;
 
 export interface AutomationCandidateRequest {
@@ -73,15 +123,19 @@ export interface AutomationTriggerRequest {
 }
 
 export type AutomationUpdateRequest =
-  | { op: "setEnabled"; id: string; enabled: boolean }
-  | (AutomationConfirmRequest & { op?: undefined; id: string; enabled: boolean });
+  | { op: "setEnabled"; id: string; enabled: boolean; expectedUpdatedAt?: number }
+  | (AutomationConfirmRequest & { op?: undefined; id: string; enabled: boolean; expectedUpdatedAt: number });
 
 export interface AutomationApi {
   generateAutomationCandidate(prompt: string): Promise<AutomationCandidate>;
   confirmAutomation(request: AutomationConfirmRequest): Promise<AutomationDefinition>;
   updateAutomation(request: AutomationUpdateRequest): Promise<AutomationDefinition>;
-  deleteAutomation(id: string): Promise<boolean>;
+  deleteAutomation(id: string, expectedUpdatedAt?: number): Promise<boolean>;
   listAutomations(): Promise<AutomationDefinition[]>;
   triggerAutomation(request: AutomationTriggerRequest): Promise<void>;
   runAutomationOnce(request: AutomationRunOnceRequest): Promise<AutomationRunOnceResult>;
+  saveAutomation(request: AutomationSaveRequest): Promise<AutomationSaveResult>;
+  automationHistory(id: string): Promise<AutomationRunView[]>;
+  locateAutomationRun(id: string, runId: string): Promise<AutomationRunLocation>;
+  onAutomationsChanged(callback: (id: string) => void): () => void;
 }

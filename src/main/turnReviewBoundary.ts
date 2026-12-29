@@ -12,7 +12,7 @@ export interface TurnReviewRoots {
 type Scope = Pick<TurnReviewScope, "sessionId" | "workspaceRoot">;
 const entries = [
   ...APP_DATA_ENTRIES, ...ELECTRON_OWNED_DEBRIS,
-  "transcripts", "tmp", "workbench", "content", "auth-tokens", "plugin-catalog", "plugin-data",
+  "transcripts", "tmp", "workbench", "content", "auth-tokens", "plugin-catalog", "plugin-data", "automations.json.ownership",
   "plugins", "commands", "skills", "dsh", "cordis.yml", "config.json", "plugins.yml", "data-root.json", "window-state.json",
 ];
 const reserved = new Set(entries.map((name) => name.toLowerCase()));

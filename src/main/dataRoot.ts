@@ -12,6 +12,7 @@ import { APP_DATA_ENTRIES, defaultDataRoot } from "./userDataRoot";
 import { copyTurnReviews } from "./turnReviewMigration";
 import { copyPendingInputStore } from "./pendingInputStore";
 import { copyAttachmentContent } from "./pendingAttachments";
+import { planAutomationMigration } from "./automationMigration";
 
 export interface DataRootInfo {
   path: string;
@@ -70,12 +71,13 @@ export function guardDataRootTarget(parentDir: unknown, currentRoot: string): Da
  * 先比对两端的待处理记录，再复制同名转录，最后转移投递权并发布指针。
  */
 export async function copyAppDataEntries(sourceRoot: string, targetRoot: string, commit?: () => void): Promise<void> {
-  await copyPendingInputStore(sourceRoot, targetRoot, commit, () => copyContents(sourceRoot, targetRoot));
+  const transfer = planAutomationMigration(sourceRoot, targetRoot);
+  await copyPendingInputStore(sourceRoot, targetRoot, () => transfer(commit), () => copyContents(sourceRoot, targetRoot));
 }
 
 async function copyContents(sourceRoot: string, targetRoot: string) {
   for (const entry of APP_DATA_ENTRIES) {
-    if (entry === "pending-inputs") continue;
+    if (entry === "pending-inputs" || entry === "automations.json") continue;
     const source = path.join(sourceRoot, entry);
     if (entry === "content") {
       if (fs.lstatSync(source, { throwIfNoEntry: false })) await copyAttachmentContent(sourceRoot, targetRoot);

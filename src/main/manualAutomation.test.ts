@@ -33,6 +33,38 @@ function setup(definition = legacy) {
 }
 
 describe("手动运行旧自动化", () => {
+  it.each([
+    { kind: "schedule", expression: "Every minute", everyMs: 60_000 },
+    { kind: "idle", expression: "Idle", idleForMs: 60_000 },
+  ] as const)("显式确认后可按当前版本试运行已绑定的 $kind 定义", async (schedule) => {
+    const definition = { ...legacy, targetSessionId: "chat", candidate: { ...legacy.candidate, trigger: schedule } };
+    const { manual, trigger } = setup(definition);
+    await expect(manual.run(request)).resolves.toEqual({ status: "failed" });
+    expect(trigger).not.toHaveBeenCalled();
+    await expect(manual.run({ ...request, testRun: true })).resolves.toEqual({ status: "completed" });
+    expect(trigger).toHaveBeenCalledExactlyOnceWith("job", {
+      sessionId: "chat", routeId: "main", trigger: "manual", runOnce: true, expectedUpdatedAt: 1,
+    });
+  });
+
+  it("试运行不能覆盖额度、接管其他绑定、伪造调度来源或使用过期定义", async () => {
+    const confirmed = { ...request, testRun: true as const };
+    for (const definition of [
+      { ...legacy, runCount: 3, maxRuns: 2 }, { ...legacy, targetSessionId: "other" },
+      { ...legacy, updatedAt: 2 }, { ...legacy, enabled: false },
+    ]) {
+      const { manual, trigger } = setup(definition);
+      await expect(manual.run(confirmed)).resolves.toEqual({ status: "failed" });
+      expect(trigger).not.toHaveBeenCalled();
+    }
+    const { manual, trigger } = setup();
+    await expect(manual.run(Object.create(confirmed))).resolves.toEqual({ status: "failed" });
+    for (const patch of [{ testRun: false }, { testRun: 1 }, { trigger: "idle" }, { routeId: "branch" }, { maxRuns: 3 }]) {
+      await expect(manual.run({ ...confirmed, ...patch } as typeof confirmed)).resolves.toEqual({ status: "failed" });
+    }
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
   it.each(["schedule", "idle", "manual"] as const)("仅向明确选择的会话触发一次 %s，不改写旧定义", async (kind) => {
     const definition = { ...legacy, candidate: parseStoredCandidate({ ...legacy.candidate, trigger: { kind, expression: "old" } })! };
     const { manual, trigger } = setup(definition);
@@ -86,6 +118,18 @@ describe("手动运行旧自动化", () => {
     await expect(manual.run(request)).resolves.toEqual({ status: "completed", disabledAt: 2 });
   });
 
+  it("已出队的恢复消息先发布，后到的自动化在恢复轮之后插入", () => {
+    const { manual, messages } = setup();
+    const queued = manual.prepare(target);
+    messages.push({ id: "restored", createdAt: 1, role: "user", parts: [] },
+      { id: "previous", createdAt: 1, role: "assistant", parts: [] });
+    manual.inserted(target.sessionId, 0);
+    const later = manual.prepare({ ...target, messageId: "later" });
+    queued.start();
+    later.start();
+    expect(messages.map((item) => item.id)).toEqual(["restored", "previous", "reply_prompt", "reply", "later_prompt", "later"]);
+  });
+
   it("排队不写消息，开始时按预留顺序插入，取消和重复通知不追加", () => {
     const { manual, messages, publish } = setup();
     const first = manual.prepare(target);
@@ -133,6 +177,7 @@ describe("手动运行旧自动化", () => {
     fixed.dispose();
     session.workspaceRoot = "";
     const inferred = manual.prepare(target);
+    expect(fallbackRoot).toHaveBeenCalledWith(target.sessionId);
     fallbackRoot.mockReturnValue("moved");
     expect(() => inferred.validate()).toThrow();
     inferred.dispose();

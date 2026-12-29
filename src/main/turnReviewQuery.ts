@@ -69,6 +69,17 @@ type Decorate = (
 ) => Promise<TurnReviewView>;
 type Filter = (record: StoredTurnReview) => Promise<StoredTurnReview>;
 
+/** 自动化历史按需读取原轮清单。完整文件内容和逐行差异留到打开审查时再读取。 */
+export async function turnReviewSummary(request: TurnReviewQuery, filter: Filter) {
+  const { session, message, turnId, inherited, failed } = resolveTurnReview(request);
+  if (!turnId || inherited || failed) return;
+  const result = await turnReviews()?.read(request.sessionId, turnId, async (stored) => {
+    const record = await filter(stored);
+    return { fileCount: record.files.length, partial: record.issues.length > 0 };
+  });
+  if (result && requireSessionHistory(request.sessionId) === session && session.messages.includes(message)) return result;
+}
+
 /** 历史差异只取前后两份快照，当前状态另由可选的主机端口判定。 */
 export async function queryTurnReview(request: TurnReviewQuery, decorate?: Decorate, filter?: Filter): Promise<TurnReviewView> {
   const { session, message, turnId, inherited, failed } = resolveTurnReview(request);

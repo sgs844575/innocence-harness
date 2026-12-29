@@ -219,6 +219,37 @@ describe("按请求取消回合", () => {
     }
   });
 
+  it.each(["build", "origin"])("%s 期间普通停止，受控请求不计次、不写提示、不调用模型", async (stage) => {
+    const ready = gate();
+    const proceed = gate();
+    const wait = async () => { ready.open(); await proceed.pending; };
+    const { runtime, release, calls, completed, errors } = fixture({
+      pluginsForSession: async () => { if (stage === "build") await wait(); return []; },
+      permissionOriginFor: async () => { if (stage === "origin") await wait(); return undefined; },
+    });
+    const source = new AbortController();
+    const beforePrompt = vi.fn();
+    const onStoppedBeforePrompt = vi.fn();
+    const first = send(runtime, "automation_cancelled", { signal: source.signal, beforePrompt, onStoppedBeforePrompt });
+    await ready.pending;
+    runtime.stop("session");
+    try {
+      await first;
+      expect(beforePrompt).not.toHaveBeenCalled();
+      expect(onStoppedBeforePrompt).toHaveBeenCalledOnce();
+      expect(listeners(source)).toBe(0);
+      expect(source.signal.aborted).toBe(false);
+      expect(calls).toEqual([]);
+      expect(completed).toEqual([]);
+      expect(errors).toEqual([]);
+      expect(await fs.readFile(file(), "utf8").catch(() => "")).not.toContain("automation_cancelled");
+    } finally {
+      proceed.open();
+      release.open();
+      await runtime.disposeAll();
+    }
+  });
+
   it.each(["build", "origin"])("%s 期间取消不写入提示，下一请求仍可执行", async (stage) => {
     const ready = gate();
     const proceed = gate();

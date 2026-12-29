@@ -79,7 +79,7 @@ describe("controlled automation service", () => {
       candidate: updatedCandidate,
       enabled: false,
       createdAt: 123,
-      updatedAt: 123,
+      updatedAt: 124,
     }));
     expect(saved.list()).toEqual([updated]);
     expect(service.deleteDefinition("automation-1")).toBe(true);

@@ -14,31 +14,36 @@ export interface ObservedReply {
   terminal?: "completed" | "aborted";
 }
 
-const observedReplies = new Map<string, { reply: ObservedReply; collectText: boolean }>();
+const observedReplies = new Map<string, { reply: ObservedReply; collectText: boolean; started?: () => boolean }>();
 
-/** Starts collecting deltas for one automation message id (resets any stale entry). */
-export function beginObservedReply(messageId: string, collectText = true): void {
-  observedReplies.set(messageId, { reply: { text: "", errored: false }, collectText });
+/** 受控请求在排队时先登记取消与错误，开始后才接收正文和成功回执。 */
+export function beginObservedReply(messageId: string, collectText = true, started?: () => boolean): void {
+  const existing = observedReplies.get(messageId);
+  if (existing && (started || existing.started)) throw new Error("Automation reply already active");
+  observedReplies.set(messageId, { reply: { text: "", errored: false }, collectText, started });
 }
 
 /** Appends one delta; a no-op for ids that were never begun (or already ended). */
 export function appendObservedReplyDelta(messageId: string, delta: string): void {
   const observed = observedReplies.get(messageId);
-  if (observed?.collectText) observed.reply.text += delta;
+  if (!observed?.collectText || (observed.started && (!observed.started() || observed.reply.terminal))) return;
+  observed.reply.text += delta;
 }
 
 export function markObservedReplyCompleted(messageId: string, aborted: boolean): void {
-  const reply = observedReplies.get(messageId)?.reply;
-  if (!reply || reply.terminal === "aborted") return;
-  reply.terminal = aborted ? "aborted" : "completed";
+  const observed = observedReplies.get(messageId);
+  if (!observed || observed.reply.terminal === "aborted") return;
+  if (!aborted && observed.started && !observed.started()) observed.reply.errored = true;
+  else observed.reply.terminal = aborted ? "aborted" : "completed";
 }
 
 /** Flags the turn as errored; a no-op for ids that were never begun (or already ended). */
 export function markObservedReplyError(messageId: string, error: string): void {
-  const reply = observedReplies.get(messageId)?.reply;
-  if (!reply) return;
-  reply.errored = true;
-  reply.error = error;
+  const observed = observedReplies.get(messageId);
+  if (!observed) return;
+  observed.reply.errored = true;
+  // 受控自动化只需失败信号，原始诊断不进入运行历史或通知。
+  if (!observed.started) observed.reply.error = error;
 }
 
 /** Ends collection and returns the reply with its error flag (empty/never-errored for unknown ids). */
