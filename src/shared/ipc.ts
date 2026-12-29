@@ -70,6 +70,7 @@ export const IPC = {
   chatStop: "chat:stop",
   chatDelta: "chat:delta",
   chatAutomationStarted: "chat:automation-started",
+  chatInputReturned: "chat:input-returned",
   chatDone: "chat:done",
   chatError: "chat:error",
   // Harness additions (M3) — additive only, existing channels untouched.
@@ -419,6 +420,14 @@ export interface ChatAutomationStartedEvent {
   messageOrder?: string[];
   prompt: ChatMessage;
   assistant: ChatMessage;
+}
+
+/** 接收记录仍在清单中，仅撤回与本次未投递输入对应的临时气泡。 */
+export interface ChatInputReturnedEvent {
+  sessionId: string;
+  promptId: string;
+  messageId: string;
+  streaming: boolean;
 }
 
 export interface ChatDoneEvent {
@@ -942,6 +951,7 @@ export interface InnocenceCodeApi extends AppUpdateApi, ModelConnectionApi, Perm
   stopMessage(sessionId: string, messageId: string): Promise<void>;
   onChatDelta(cb: (e: ChatDeltaEvent) => void): () => void;
   onChatAutomationStarted(cb: (e: ChatAutomationStartedEvent) => void): () => void;
+  onChatInputReturned(cb: (e: ChatInputReturnedEvent) => void): () => void;
   onChatDone(cb: (e: ChatDoneEvent) => void): () => void;
   /** 上下文容量指示器：主路由计量快照推送（每步一条；切会话回放走查询）。 */
   onChatContextUsage(cb: (e: ChatContextUsageEvent) => void): () => void;

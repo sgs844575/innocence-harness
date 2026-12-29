@@ -141,6 +141,7 @@ const api: InnocenceCodeApi = {
   stopMessage: (sessionId, messageId) => ipcRenderer.invoke(IPC.chatStop, sessionId, messageId),
   onChatDelta: (cb) => subscribe(IPC.chatDelta, cb as never),
   onChatAutomationStarted: (cb) => subscribe(IPC.chatAutomationStarted, cb as never),
+  onChatInputReturned: (cb) => subscribe(IPC.chatInputReturned, cb as never),
   onChatDone: (cb) => subscribe(IPC.chatDone, cb as never),
   onChatContextUsage: (cb) => subscribe(IPC.chatContextUsage, cb as never),
   queryContextUsage: (sessionId) => ipcRenderer.invoke(IPC.contextUsageQuery, sessionId),

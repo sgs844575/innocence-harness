@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch } from "react";
-import type { ChatContextUsageSnapshot, ChatMessage } from "../../../shared/ipc";
+import type { ChatContextUsageSnapshot, ChatInputReturnedEvent, ChatMessage } from "../../../shared/ipc";
+import { omitReturned } from "./withdrawPrompt";
 import { api, hasBridge } from "../lib/ipc";
 import type { TerminalReply } from "./chatAutomation";
 import type { ChatStreamAction } from "./chatStream";
@@ -14,19 +15,22 @@ interface ReadState {
   phase: "loading" | "failed" | "retrying" | "ready";
 }
 
-type ReplyEvent = Extract<ChatStreamAction, { type: "automation-started" | "done" | "error" | "delta" | "thinking" | "tool" }>;
+type ReplyEvent = Extract<ChatStreamAction, { type: "automation-started" | "input-returned" | "done" | "error" | "delta" | "thinking" | "tool" }>;
 
 /** 读取令牌还区分离开再返回同一会话的两次请求。重试只替换消息，不清空审批、问题及其草稿。 */
 export function useChatHistory(activeId: string | null, dispatch: Dispatch<ChatStreamAction>) {
   const current = useRef<ReadState | null>(null);
   const [read, setRead] = useState<ReadState | null>(null);
-  const pending = useRef<{ starts: Set<string>; progress: Set<string>; ended: Map<string, TerminalReply> } | null>(null);
+  const pending = useRef<{
+    starts: Set<string>; progress: Set<string>; ended: Map<string, TerminalReply>; returned: ChatInputReturnedEvent[];
+  } | null>(null);
   const overlaps = useRef(new Map<string, { checking: boolean; error?: string }>());
   const receiveReply = useCallback((event: ReplyEvent) => {
     dispatch(event);
     const waiting = pending.current;
     if (waiting) {
-      if (event.type === "automation-started") waiting.starts.add(event.event.assistant.id);
+      if (event.type === "input-returned") waiting.returned.push(event.event);
+      else if (event.type === "automation-started") waiting.starts.add(event.event.assistant.id);
       else if (event.type === "delta" || event.type === "thinking" || event.type === "tool") waiting.progress.add(event.messageId);
       else if (!waiting.starts.has(event.messageId)) {
         const terminal = waiting.ended.get(event.messageId) ?? {};
@@ -62,7 +66,7 @@ export function useChatHistory(activeId: string | null, dispatch: Dispatch<ChatS
     const usageVersion = liveUsage.current;
     current.current = request;
     const ended = new Map<string, TerminalReply>();
-    const waiting = { starts: new Set<string>(), progress: new Set<string>(), ended };
+    const waiting = { starts: new Set<string>(), progress: new Set<string>(), ended, returned: [] as ChatInputReturnedEvent[] };
     pending.current = waiting;
     overlaps.current.clear();
     if (!beforeResend) setRead(request);
@@ -73,7 +77,7 @@ export function useChatHistory(activeId: string | null, dispatch: Dispatch<ChatS
       if (current.current !== request) return;
       pending.current = null;
       // 编辑重发的回读也可能失败，撤销乐观截断时仍保留最近一次已知历史。
-      if (beforeResend) dispatch({ type: "load-history", messages: beforeResend, ended });
+      if (beforeResend) dispatch({ type: "load-history", messages: omitReturned(beforeResend, waiting.returned), ended });
       current.current = { id: request.id, phase: "failed" };
       setRead(current.current);
       return;
@@ -98,7 +102,7 @@ export function useChatHistory(activeId: string | null, dispatch: Dispatch<ChatS
       if (parts.length) overlaps.current.set(id, { checking: false });
     }
     pending.current = null;
-    dispatch({ type: "load-history", messages, ended, progress });
+    dispatch({ type: "load-history", messages: omitReturned(messages, waiting.returned), ended, progress });
     const ready: ReadState = { id: request.id, phase: "ready" };
     current.current = ready;
     setRead(ready);

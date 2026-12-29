@@ -249,17 +249,19 @@ describe("reduceChatStream", () => {
     expect(opened.permissionDenialOpen).toEqual({});
   });
 
-  it("load/reset/send-failed/done/error 清空全部待处理权限及草稿", () => {
+  it("会话重置和回复终止清空待处理权限，未知的发送失败保留当前审批及草稿", () => {
     const event = permissionEvent("r1");
     const withPermission = (): ReturnType<typeof reduceChatStream> => {
       let state = reduceChatStream(initialChatStreamState, { type: "permission", event });
       state = reduceChatStream(state, { type: "permission-note", requestId: "r1", note: "草稿" });
       return reduceChatStream(state, { type: "permission-denial-open", requestId: "r1", open: true });
     };
+    const active = withPermission();
+    expect(reduceChatStream(active, { type: "send-failed", messageId: "u1" })).toBe(active);
+    expect(active.permissionNotes.r1).toBe("草稿");
     const cleared = [
       reduceChatStream(withPermission(), { type: "load", messages: [] }),
       reduceChatStream(withPermission(), { type: "reset" }),
-      reduceChatStream(withPermission(), { type: "send-failed", messageId: "u1" }),
       reduceChatStream(withPermission(), { type: "done", messageId: "m1" }),
       reduceChatStream(withPermission(), { type: "error", messageId: "m1", error: "boom" }),
     ];

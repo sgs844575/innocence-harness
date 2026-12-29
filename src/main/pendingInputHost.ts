@@ -1,11 +1,12 @@
 import type { RuntimeSendRequest } from "@innocenceharness/harness-electron";
-import type { AttachmentPart, ChatAutomationStartedEvent, ChatMessage } from "../shared/ipc";
+import type { AttachmentPart, ChatAutomationStartedEvent, ChatInputReturnedEvent, ChatMessage } from "../shared/ipc";
 import type {
   PendingInputView, PendingRecoveryCommand, PendingRecoveryList, PendingRecoveryResult,
 } from "../shared/pendingRecoveryIpc";
 import { validateAttachmentsForSend } from "./attachments";
 import { attachmentReason, pendingDelivery, unavailableReason, workspaceIdentity, type InputContext, type InputTarget } from "./pendingInputContext";
 import type { PendingInputRecord, PendingInputStore } from "./pendingInputStore";
+import { createPendingInputTimeline } from "./pendingInputTimeline";
 import { ensureSessionScratchDir, sessionScratchDir } from "./sessionScratch";
 import * as sessions from "./sessions";
 
@@ -15,6 +16,7 @@ interface Ports extends InputContext {
   submit(request: RuntimeSendRequest): Promise<void>;
   publish(event?: ChatAutomationStartedEvent): void;
   changed(sessionId: string): void;
+  returned?(event: ChatInputReturnedEvent): void;
   steered(sessionId: string): () => void;
   withdrawn?(sessionId: string, indices: readonly number[]): void;
 }
@@ -34,7 +36,7 @@ function partsOf(text: string, attachments: readonly AttachmentPart[]) {
 }
 
 export function createPendingInputHost(ports: Ports) {
-  const live = new Map<string, string>();
+  const live = createPendingInputTimeline(ports.returned);
   const waiting = new Map<string, Promise<void>>();
   let moving = false;
   const busy = (id?: string) => moving || (id ? waiting.has(id) : waiting.size > 0);
@@ -57,8 +59,7 @@ export function createPendingInputHost(ports: Ports) {
 
   function track(record: PendingInputRecord, completion: Promise<void>, cleanup?: () => void) {
     const finish = () => {
-      live.delete(record.id);
-      cleanup?.();
+      if (!live.finish(record.id)) cleanup?.();
       ports.changed(record.sessionId);
     };
     void completion.then(finish, finish);
@@ -69,7 +70,6 @@ export function createPendingInputHost(ports: Ports) {
     messageId: string, mode: "queue" | "steer", target: InputTarget, record?: PendingInputRecord, prompt?: ChatMessage,
   ) {
     let placeholder: ChatMessage | undefined;
-    let confirmed = false;
     let promote: (() => void) | undefined;
     let inputId: string | undefined;
     const { taskId, routeId } = target;
@@ -79,7 +79,7 @@ export function createPendingInputHost(ports: Ports) {
       text: attachments.length ? { role: "user", parts: partsOf(text, attachments) } : text,
       ...(record && { pendingInput: pendingDelivery(context, sessions.pendingInputs()!, record, current, false, messageId,
         () => {
-          confirmed = true;
+          live.confirm(record.id);
           if (prompt && sessions.confirmWaitingPrompt(sessionId, prompt)) ports.publish();
         }) }),
       onDisposition(disposition) {
@@ -97,11 +97,12 @@ export function createPendingInputHost(ports: Ports) {
       },
     });
     if (record) track(record, completion, () => {
-      if (confirmed || !prompt) return;
+      if (!prompt) return;
       const positions = sessions.withdrawUnsent(sessionId, prompt, placeholder);
       // 尚在本轮的插话只撤回一次在所有等待任务之前预留的位置。
       if (promote) promote();
       else if (positions.length) ports.withdrawn?.(sessionId, positions);
+      live.withdraw(sessionId, prompt.id, messageId);
       ports.publish();
     });
     return messageId;
@@ -131,13 +132,15 @@ export function createPendingInputHost(ports: Ports) {
       if (vision !== ports.vision()) await validateAttachmentsForSend(attachments, ports.vision());
       if (!original()) throw new Error("Session unavailable");
       const messageId = ports.nextId();
+      const promptId = sessions.adoptMessageId(sessionId, requestedId);
       let record: PendingInputRecord | undefined;
       if (!session.aux && (wasBusy || ports.running(sessionId))) {
         const store = sessions.pendingInputs();
         if (!store) throw new Error("Session storage unavailable");
         // 首轮仍在构建时，暂存工作区可能尚未由运行时建立。
         if (scratch && !identity) {
-          await ensureSessionScratchDir(sessionId);
+          try { await ensureSessionScratchDir(sessionId); }
+          catch { throw new Error("Workspace unavailable"); }
           if (!original()) throw new Error("Session unavailable");
         }
         const workspaceId = workspaceIdentity(workspaceRoot);
@@ -149,13 +152,14 @@ export function createPendingInputHost(ports: Ports) {
         if (!available(sessionId) || sessions.pendingInputs() !== store ||
             unavailableReason(context, record, false, false)) {
           // 已接收但目标已变，交给原会话查看，避免投递给后来绑定的路由。
+          live.withdraw(sessionId, promptId, messageId);
           ports.changed(sessionId);
           return { messageId };
         }
-        live.set(record.id, sessionId);
+        live.begin(record, messageId);
       }
       const prompt: ChatMessage = {
-        id: sessions.adoptMessageId(sessionId, requestedId), role: "user",
+        id: promptId, role: "user",
         parts: partsOf(trimmed, attachments), createdAt: Date.now(),
       };
       if (record) sessions.appendWaitingPrompt(sessionId, prompt);
@@ -201,13 +205,13 @@ export function createPendingInputHost(ports: Ports) {
     if (!current()) return stale;
     const messageId = ports.nextId();
     const parts = partsOf(text, attachments);
-    live.set(record.id, sessionId);
+    live.begin(record, messageId);
     // 仅在真实提示已存入转录之后通知界面。启动失败时不制造新的用户气泡。
     return new Promise((resolve) => {
       const completion = ports.submit({
         sessionId, routeId, taskId, messageId, interactionMode: "queue",
         text: attachments.length ? { role: "user", parts } : text,
-        pendingInput: pendingDelivery(context, store, record, current, true, messageId),
+        pendingInput: pendingDelivery(context, store, record, current, true, messageId, () => live.confirm(record.id)),
         onTurnStart() {
           const createdAt = Date.now();
           const index = sessions.requireSessionHistory(sessionId).messages.length;
@@ -253,7 +257,7 @@ export function createPendingInputHost(ports: Ports) {
 
   return {
     send, command, list, busy, settled,
-    active: (sessionId: string) => [...live.values()].includes(sessionId),
+    active: live.active, provisional: live.provisional,
     resend: (id: string, text: string, attachments: readonly AttachmentPart[]) =>
       dispatch(id, text, attachments, ports.nextId(), "queue", ports.resolve(id)),
     async rewind<T>(id: string, validate: () => void, run: () => T) {
@@ -266,7 +270,7 @@ export function createPendingInputHost(ports: Ports) {
       });
     },
     async migrate(run: () => Promise<{ ok: boolean; error?: string }>) {
-      if (busy() || live.size) return { ok: false, error: "Pending messages are busy" };
+      if (busy() || live.any()) return { ok: false, error: "Pending messages are busy" };
       moving = true;
       let committed = false;
       try {

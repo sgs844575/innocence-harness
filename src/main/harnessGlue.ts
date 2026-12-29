@@ -777,6 +777,7 @@ const runtime = new HarnessRuntime({
       // 拒绝 vs 一直等待），不随会话构建快照冻结。
       () => settings.questionAutoContinue === true,
       permissionRoot,
+      (id, messageId) => pendingInputHost.provisional(id, messageId),
     ),
   },
 });
@@ -1064,6 +1065,10 @@ export const pendingInputHost = createPendingInputHost({
   submit: (request) => runtime.send(request),
   steered: (id) => manualAutomation.steered(id),
   withdrawn: manualAutomation.withdrawn,
+  returned(event) {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) win.webContents.send(IPC.chatInputReturned, event);
+  },
   publish: publishChatMessages,
   changed(id) {
     const win = getMainWindow();

@@ -4,6 +4,7 @@
 import {
   appendText,
   type ChatAutomationStartedEvent,
+  type ChatInputReturnedEvent,
   type ChatCompletionMetadata,
   type ChatContextUsageSnapshot,
   type ChatMessage,
@@ -13,6 +14,7 @@ import {
   type ToolResultPart,
 } from "../../../shared/ipc";
 import { confirmedParts, insertAutomation, mergeLiveReplies, type TerminalReply } from "./chatAutomation";
+import { withdrawPrompt } from "./withdrawPrompt";
 
 interface PermissionDrafts {
   permissionNotes: Record<string, string>;
@@ -27,6 +29,8 @@ export interface ChatStreamMessage extends ChatMessage {
 export interface ChatStreamState extends PermissionDrafts {
   messages: ChatStreamMessage[];
   streaming: boolean;
+  /** 首个回复事件尚未出现时，按提交编号区分同时等待的人工输入。 */
+  localSubmissions?: string[];
   /** 首次回读结束前记录宿主的插入位置，切换会话时随流状态一同清空。 */
   loadingStarts?: ChatAutomationStartedEvent[];
   /** 手动任务开始时宿主已经排入队列，但首个回复事件尚未到达的人工消息。 */
@@ -74,6 +78,7 @@ export type ChatStreamAction =
   | { type: "confirm-reply"; message: ChatMessage; error?: string }
   | { type: "reset" }
   | { type: "automation-started"; event: ChatAutomationStartedEvent }
+  | { type: "input-returned"; event: ChatInputReturnedEvent }
   | { type: "send-local"; message: ChatMessage }
   /** 发送被主进程拒绝（附件门控等）：撤回乐观用户气泡，输入卡恢复草稿。 */
   | { type: "send-failed"; messageId: string }
@@ -179,6 +184,7 @@ export function reduceChatStream(state: ChatStreamState, action: ChatStreamActio
         ...state,
         messages,
         loadingStarts: undefined,
+        localSubmissions: state.localSubmissions?.filter((id) => messages.some((m) => m.id === id && m.role === "user")),
         queuedOrder: starts?.at(-1)?.messageOrder,
         streaming: messages.some((message) => message.role === "assistant" && message.streaming === true)
           || !!(starts?.length && state.streaming && state.messages.at(-1)?.role === "user"),
@@ -207,21 +213,20 @@ export function reduceChatStream(state: ChatStreamState, action: ChatStreamActio
       });
     }
     case "send-local":
-      return streamState({ ...state, messages: [...state.messages, action.message], streaming: true });
-    case "send-failed":
       return streamState({
-        ...state,
-        streaming: false,
-        ...emptyPermissions(),
-        question: null,
-        messages: state.messages.filter((m) => m.id !== action.messageId),
+        ...state, messages: [...state.messages, action.message], streaming: true,
+        localSubmissions: [...(state.localSubmissions ?? []), action.message.id],
       });
+    case "input-returned":
+      return withdrawPrompt(state, action.event.promptId, action.event.streaming, action.event.messageId);
+    case "send-failed":
+      return withdrawPrompt(state, action.messageId, false);
     case "resend-local": {
       // 编辑重发的乐观截断：被编辑消息（含）之后的全部换成新用户消息；
       // 主进程失败时 useChatStream 会从存储重载恢复真态。
       const index = state.messages.findIndex((m) => m.id === action.messageId);
       const kept = index < 0 ? state.messages : state.messages.slice(0, index);
-      return streamState({ ...state, messages: [...kept, action.message], streaming: true });
+      return streamState({ ...state, messages: [...kept, action.message], streaming: true, localSubmissions: [action.message.id] });
     }
     case "delta": {
       const messages = withAssistant(state, action.messageId, action.at);
@@ -262,6 +267,7 @@ export function reduceChatStream(state: ChatStreamState, action: ChatStreamActio
     case "done":
       return streamState({
         ...state,
+        localSubmissions: undefined,
         streaming: false,
         // 回合结束兜底清卡：停止路径下权限/询问卡可能未经渲染层落定
         //（停止先于 done 在主进程取消挂起项，这里保证 UI 不残留死卡）。
@@ -276,6 +282,7 @@ export function reduceChatStream(state: ChatStreamState, action: ChatStreamActio
     case "error":
       return streamState({
         ...state,
+        localSubmissions: undefined,
         streaming: false,
         ...emptyPermissions(),
         question: null,

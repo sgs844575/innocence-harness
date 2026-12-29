@@ -960,3 +960,142 @@ describe("useChatStream 发送路径", () => {
     expect(bridge.resendMessage).toHaveBeenCalledWith("s1", "u-old", "新问题", replacement.id);
   });
 });
+
+
+describe("未投递输入退回恢复清单", () => {
+  const reading: ChatMessage = { role: "assistant", id: "reading", parts: [{ type: "text", text: "Active" }], createdAt: 1, streaming: true };
+  const prompt: ChatMessage = { role: "user", id: "queued", parts: [{ type: "text", text: "Later" }], createdAt: 2 };
+  const placeholder: ChatMessage = { role: "assistant", id: "waiting", parts: [], createdAt: 3, streaming: true };
+  const returned = { sessionId: "s1", promptId: "queued", messageId: "waiting", streaming: true };
+
+  function connected() {
+    const off = vi.fn();
+    const subscribe = vi.fn<InnocenceCodeApi["onChatInputReturned"]>(() => off);
+    window.innocencecode = { ...window.innocencecode, onChatInputReturned: subscribe };
+    const app = mount();
+    const emit = (payload = returned) => act(() => subscribe.mock.calls[0]![0](payload));
+    return { ...app, emit, off };
+  }
+
+  it("保留其他回合和它的审批附注，忽略跨会话及重复通知，卸载移除监听", async () => {
+    bridge.listMessages.mockResolvedValueOnce([reading, prompt, placeholder]);
+    const { result, emit, unmount, off } = connected();
+    await waitFor(() => expect(result.current.messages).toHaveLength(3));
+    emitPermission(permission("current"));
+    act(() => result.current.setPermissionNote("current", "retain"));
+    emit({ ...returned, sessionId: "other" });
+    expect(result.current.messages).toHaveLength(3);
+    emit();
+    emit({ ...returned, streaming: false });
+    expect(result.current.messages).toEqual([reading]);
+    expect(result.current.streaming).toBe(true);
+    expect(result.current.permissionNotes.current).toBe("retain");
+    unmount();
+    expect(off).toHaveBeenCalledOnce();
+  });
+
+  it("历史载入期间收到退回通知，旧回包和占位不会复活", async () => {
+    const delayed = deferred<ChatMessage[]>();
+    bridge.listMessages.mockReturnValueOnce(delayed.promise);
+    const { result, emit } = connected();
+    emit({ ...returned, streaming: false });
+    await act(async () => delayed.resolve([prompt, placeholder]));
+    expect(result.current.messages).toEqual([]);
+    expect(result.current.streaming).toBe(false);
+  });
+
+  it("主机在确认接收前拒绝另一条消息，只退该条，不关闭当前回复与审批", async () => {
+    bridge.listMessages.mockResolvedValueOnce([reading]);
+    const { result } = connected();
+    await waitFor(() => expect(result.current.messages).toEqual([reading]));
+    emitPermission(permission("current"));
+    bridge.sendMessage.mockRejectedValueOnce(new Error("storage unavailable"));
+    await act(async () => { await expect(result.current.send("Second")).rejects.toThrow(); });
+    expect(result.current.messages).toEqual([reading]);
+    expect(result.current.streaming).toBe(true);
+    expect(result.current.permission?.requestId).toBe("current");
+  });
+
+  it("仅有本地乐观气泡时收到退回，后续消息不因旧回执而丢失", async () => {
+    const { result, emit } = connected();
+    await waitFor(() => expect(result.current.historyLoading).toBe(false));
+    bridge.sendMessage.mockResolvedValue({ messageId: "waiting" });
+    await act(async () => result.current.send("One"));
+    const promptId = result.current.messages[0]!.id;
+    await act(async () => result.current.send("Two"));
+    emit({ ...returned, promptId, streaming: false });
+    expect(result.current.streaming).toBe(true);
+    expect(result.current.messages).toHaveLength(1);
+    expect(result.current.messages[0]?.parts).toEqual([{ type: "text", text: "Two" }]);
+    emit({ ...returned, promptId: result.current.messages[0]!.id, streaming: false });
+    expect(result.current.messages).toEqual([]);
+    expect(result.current.streaming).toBe(false);
+  });
+});
+
+
+it.each([true, false])("连续两笔都拒收，不把上一条乐观发送保留为活动回复，顺序拒绝 %s", async (ordered) => {
+  const first = deferred<{ messageId: string }>();
+  const next = deferred<{ messageId: string }>();
+  bridge.sendMessage.mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise);
+  const { result } = mount();
+  await waitFor(() => expect(result.current.historyLoading).toBe(false));
+  let start!: Promise<void>, end!: Promise<void>;
+  await act(async () => { start = result.current.send("one"); });
+  await act(async () => { end = result.current.send("two"); });
+  expect(result.current.messages).toHaveLength(2);
+  await act(async () => {
+    (ordered ? first : next).reject(new Error("refused"));
+    await expect(ordered ? start : end).rejects.toThrow("refused");
+  });
+  expect(result.current.streaming).toBe(true);
+  expect(result.current.messages).toHaveLength(1);
+  await act(async () => {
+    (ordered ? next : first).reject(new Error("refused"));
+    await expect(ordered ? end : start).rejects.toThrow("refused");
+  });
+  expect(result.current.streaming).toBe(false);
+  expect(result.current.messages).toEqual([]);
+});
+
+
+it.each(["Pending input unavailable", "Session unavailable", "Workspace unavailable", "Session storage unavailable"])(
+  "接收失败 %s 走现有本地化通知，不展示桥接诊断", async (reason) => {
+    bridge.sendMessage.mockRejectedValueOnce(new Error("Error invoking remote method 'chat:send': Error: " + reason));
+    const { result, onError } = mount();
+    await waitFor(() => expect(result.current.historyLoading).toBe(false));
+    await act(async () => { await expect(result.current.send("draft")).rejects.toThrow(reason); });
+    expect(onError).toHaveBeenCalledWith("sendMessage", undefined);
+    expect(result.current.streaming).toBe(false);
+  },
+);
+
+
+it("切走再回同一会话，旧发送迟到拒绝不影响新审批、询问和附注", async () => {
+  const sending = deferred<{ messageId: string }>();
+  bridge.sendMessage.mockReturnValueOnce(sending.promise);
+  bridge.chatPendingPermissions.mockImplementation(async (id) => id === "s1" ? [permission("live")] : []);
+  const { result, rerender, onError } = mount("s1");
+  await waitFor(() => expect(result.current.permission?.requestId).toBe("live"));
+  act(() => result.current.setPermissionNote("live", "keep"));
+  let pending!: Promise<void>;
+  await act(async () => { pending = result.current.send("old input"); });
+  rerender({ id: "other" });
+  await waitFor(() => expect(result.current.historyLoading).toBe(false));
+  const reading = deferred<ChatMessage[]>();
+  bridge.listMessages.mockReturnValueOnce(reading.promise);
+  rerender({ id: "s1" });
+  await act(async () => { await Promise.resolve(); });
+  act(() => {
+    bridge.onChatQuestion.mock.calls[0]![0]({ sessionId: "s1", requestId: "new-question" });
+  });
+  await act(async () => {
+    sending.reject(new Error("late failure"));
+    await expect(pending).rejects.toThrow("late failure");
+  });
+  await act(async () => reading.resolve([]));
+  expect(result.current.permission?.requestId).toBe("live");
+  expect(result.current.permissionNotes.live).toBe("keep");
+  expect(result.current.question?.requestId).toBe("new-question");
+  expect(onError).not.toHaveBeenCalled();
+});

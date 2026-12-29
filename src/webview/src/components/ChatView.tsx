@@ -15,6 +15,7 @@ import { SessionCostCard } from "./chat/SessionCostCard";
 import { projectChatCost } from "./chat/costPresentation";
 import { EmptyChat, ForkProgress } from "./chat/ForkNotice";
 import { HistoryRecoveryNotice, useHistoryControls } from "./chat/HistoryRecoveryNotice";
+import { PendingRecovery } from "./pendingRecovery/PendingRecovery";
 import type { HistoryRecovery } from "../state/useChatHistory";
 import type { ComposerDrafts } from "../state/composerDrafts";
 import { streamDisplayFromSettings } from "./chat/toolGrouping";
@@ -344,6 +345,10 @@ export function ChatView({
             onOpenDockTab={onOpenDockTab}
             onCancelRun={onCancelRun}
           />
+          {sessionId && <PendingRecovery
+            key={`recovery:${sessionId}`} t={t} sessionId={sessionId} streaming={streaming} settings={settings}
+            input={history.composer.inputRef} historyBlocked={history.composer.sendUnavailable?.title}
+          />}
           <Composer
             key={sessionId}
             {...history.composer}

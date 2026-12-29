@@ -31,6 +31,7 @@ function launch() {
   const turns: RuntimeSendRequest[] = [];
   const done: (() => void)[] = [];
   const state = { busy: true, vision: true, background: false, beforeAppend: () => {}, taskId: "", routeId: "main", unavailable: false, recoverable: true, steer: false };
+  const returned = vi.fn();
   const publish = vi.fn();
   const withdrawn = vi.fn();
   const promote = vi.fn();
@@ -43,7 +44,7 @@ function launch() {
     vision: () => state.vision,
     nextId: () => "msg_" + ++seq,
     mode: () => state.steer ? "steer" : "queue",
-    publish, changed,
+    publish, changed, returned,
     submit: async (request) => {
       turns.push(request);
       if (state.busy) {
@@ -61,7 +62,7 @@ function launch() {
     },
     steered: () => promote, withdrawn,
   });
-  return { host, turns, done, state, publish, changed, withdrawn, promote };
+  return { host, turns, done, state, publish, changed, withdrawn, promote, returned };
 }
 
 async function restart() {
@@ -363,4 +364,43 @@ it("撤回未入账的用户输入及助手占位时报告实际位置，插话�
   expect(withdrawn).toHaveBeenCalledOnce();
   expect(promote).toHaveBeenCalledOnce();
   expect(sessions.listMessages(sessionId).map((m) => m.id)).toEqual(["q", "a"]);
+});
+
+
+it("投递未开始时仅退回对应输入和占位，已入账消息的运行错误正常处理", async () => {
+  const { host, turns, done, returned } = launch();
+  sessions.appendMessage(sessionId, { id: "active", role: "assistant", createdAt: 1, streaming: true, parts: [] });
+  await host.send(sessionId, "one", "user1");
+  await host.send(sessionId, "two", "user2");
+  const [one, two] = turns;
+  expect(host.provisional(sessionId, one!.messageId)).toBe(true);
+  expect(host.provisional("other", one!.messageId)).toBe(false);
+  done[0]!();
+  await host.settled();
+  expect(host.provisional(sessionId, one!.messageId)).toBe(false);
+  expect(returned).toHaveBeenCalledExactlyOnceWith({ sessionId, promptId: "user1", messageId: one!.messageId, streaming: true });
+  const delivery = two!.pendingInput!;
+  expect(await delivery.claim({ turnId: two!.messageId, workspaceRoot: workspace, kind: "queue" })).toBe(true);
+  await delivery.stored();
+  expect(host.provisional(sessionId, two!.messageId)).toBe(false);
+  done[1]!();
+  await host.settled();
+  expect(returned).toHaveBeenCalledOnce();
+});
+
+it("接收清单原子发布后才切换目标，原输入只在待处理清单保留", async () => {
+  const { host, turns, state, returned } = launch();
+  const store = sessions.pendingInputs()!;
+  const put = store.put;
+  vi.spyOn(store, "put").mockImplementationOnce(async (...args) => {
+    const item = await put(...args);
+    state.taskId = "later";
+    state.busy = false;
+    return item;
+  });
+  const { messageId } = await host.send(sessionId, "queued", "temporary");
+  expect(turns).toHaveLength(0);
+  expect(returned).toHaveBeenCalledExactlyOnceWith({ sessionId, promptId: "temporary", messageId, streaming: false });
+  expect(sessions.listMessages(sessionId)).toEqual([]);
+  expect(await host.list(sessionId)).toMatchObject({ ok: true, items: [{ text: "queued", reason: "route" }] });
 });

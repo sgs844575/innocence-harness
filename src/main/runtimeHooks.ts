@@ -63,6 +63,7 @@ export function createRuntimeHooks(
   notifyTurnEvent?: TurnEventNotify,
   questionAutoContinue?: () => boolean,
   permissionRoot?: (sessionId: string) => string | undefined,
+  provisional?: (sessionId: string, messageId: string) => boolean,
 ): RuntimeHooks {
   const receipts = createToolPermissionReceipts();
   const children = createSubagentPrechecks();
@@ -175,6 +176,8 @@ export function createRuntimeHooks(
       send(IPC.chatContextUsage, { sessionId, snapshot: metered } satisfies ChatContextUsageEvent);
     },
     onError: (sessionId, messageId, error) => {
+      // 入账前的失败由清单接管。此时不存在可终止的回复，不能误关另一轮的审批。
+      if (provisional?.(sessionId, messageId)) return;
       receipts.clear(sessionId, messageId);
       // Automation-injected loop turns record the error so an errored turn is
       // judged unproductive even when the runtime mirrored warning text into

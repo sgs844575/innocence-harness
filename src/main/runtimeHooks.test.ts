@@ -428,3 +428,17 @@ describe("permission ask timeout (questionAutoContinue)", () => {
     }
   });
 });
+
+
+it("尚未投递的发送失败由恢复清单展示，不向当前真实回合发布错误或清理状态", () => {
+  const notify = vi.fn();
+  const hooks = createRuntimeHooks(new Map(), notify, undefined, undefined, (id, reply) => id === "s" && reply === "assistant");
+  state.send.mockClear();
+  state.updateMessage.mockClear();
+  hooks.onError("s", "assistant", "unsent");
+  expect(state.send).not.toHaveBeenCalled();
+  expect(state.updateMessage).not.toHaveBeenCalled();
+  expect(notify).not.toHaveBeenCalled();
+  hooks.onError("other", "assistant", "failure");
+  expect(notify).toHaveBeenCalledWith("failed", "other");
+});

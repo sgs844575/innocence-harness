@@ -44,6 +44,15 @@ export interface ChatStreamController extends ChatStreamState {
 const userMessageId = (): string =>
   `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}_u`;
 
+// 桥接异常可能带方法名和宿主诊断。接收失败交给现有双语提示，附件门控仍展示可操作的具体说明。
+function sendErrorDetail(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return;
+  const message = error.message;
+  const internal = ["Pending input", "Session", "Session history", "Session storage", "Workspace"];
+  if (internal.some((name) => message === name + " unavailable" || message.endsWith(": " + name + " unavailable"))) return;
+  return message;
+}
+
 export function useChatStream({
   activeId,
   ensureSessionForSend,
@@ -65,6 +74,8 @@ export function useChatStream({
   const { historyLoading, historyRecovery, restoreAfterResend, receiveUsage, receiveReply } = useChatHistory(activeId, dispatch);
   const state = historyLoading ? initialChatStreamState : stream;
   const activeIdRef = useRef(activeId);
+  const visit = useRef(0);
+  if (activeIdRef.current !== activeId) visit.current++;
   activeIdRef.current = activeId;
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -117,6 +128,9 @@ export function useChatStream({
       api.onChatAutomationStarted?.((event) => {
         if (forActive(event.sessionId)) receiveReply({ type: "automation-started", event });
       }),
+      api.onChatInputReturned?.((event) => {
+        if (forActive(event.sessionId)) receiveReply({ type: "input-returned", event });
+      }),
       api.onChatDelta((e) => {
         if (forActive(e.sessionId)) receiveReply({ type: "delta", messageId: e.messageId, delta: e.delta, at: Date.now() });
       }),
@@ -157,6 +171,8 @@ export function useChatStream({
       const content = text.trim();
       // 附件-only 轮也是真实用户轮（文本可为空）。
       if (!content && attachments.length === 0) return;
+      const start = visit.current;
+      const landing = activeIdRef.current === null;
       let sessionId: string;
       try {
         sessionId = await ensureSessionForSend();
@@ -164,8 +180,11 @@ export function useChatStream({
         onError("createSession");
         return;
       }
+      // 从落地页进入刚创建的会话属于同次发送。离开再返回则不能接纳旧界面的回执。
+      const visible = () => start === visit.current ||
+        (landing && visit.current === start + 1 && activeIdRef.current === sessionId);
       const id = userMessageId();
-      dispatch({
+      if (visible()) dispatch({
         type: "send-local",
         message: {
           id,
@@ -182,8 +201,10 @@ export function useChatStream({
       } catch (error) {
         // 拒绝（附件门控等）：撤回乐观气泡、透出主进程的可行动文案，并向
         // 调用方重抛——输入卡据此恢复文本与附件草稿（规格 §7 不丢用户选择）。
-        if (activeIdRef.current === sessionId) dispatch({ type: "send-failed", messageId: id });
-        onError("sendMessage", error instanceof Error ? error.message : undefined);
+        if (visible()) {
+          dispatch({ type: "send-failed", messageId: id });
+          onError("sendMessage", sendErrorDetail(error));
+        }
         throw error;
       }
     },

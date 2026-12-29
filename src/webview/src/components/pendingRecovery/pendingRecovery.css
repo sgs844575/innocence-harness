@@ -1,0 +1,248 @@
+@layer components {
+  .pending-reminder, .pending-dialog {
+    --pending-gap: var(--space-5);
+    --pending-border: var(--border-width-hairline) solid var(--color-border);
+    --pending-muted: color-mix(in srgb, var(--color-foreground) 20%, var(--color-muted));
+    --pending-danger: color-mix(in srgb, var(--color-tool-err) 68%, var(--color-foreground));
+    --pending-warning: color-mix(in srgb, var(--color-tool-warn) 84%, var(--color-foreground));
+    color: var(--color-foreground);
+    line-height: var(--line-height-small);
+  }
+  .pending-reminder svg, .pending-dialog svg { flex: none; }
+  .pending-reminder, .pending-dialog button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    gap: var(--layout-capsule-gap);
+    padding: var(--space-1) var(--space-2);
+    min-height: var(--space-7);
+    border: var(--border-width-hairline) solid transparent;
+    border-radius: var(--radius-control-sm);
+    text-align: left;
+    transition: background-color var(--duration-quick) var(--ease-smooth-out);
+  }
+  .pending-dialog button:enabled:hover { background: var(--color-hover); color: var(--color-foreground-strong); }
+  .pending-reminder:active, .pending-dialog button:enabled:active { background: var(--color-selected); }
+  .pending-dialog button:disabled, .pending-reminder[aria-disabled="true"] {
+    opacity: var(--state-disabled-opacity);
+    cursor: not-allowed;
+  }
+  .pending-dialog button[aria-busy="true"] { opacity: 1; }
+  .pending-reminder:focus-visible, .pending-dialog :is(button, [tabindex="0"]):focus-visible {
+    outline: var(--focus-ring-width) solid var(--color-accent);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .pending-reminder {
+    width: 100%;
+    min-height: var(--space-12);
+    margin-bottom: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    justify-content: flex-start;
+    gap: var(--space-3);
+    border: var(--pending-border);
+    background: var(--color-panel);
+    border-radius: var(--radius-pop);
+    font-size: var(--font-size-small);
+  }
+  .pending-reminder:hover { background: var(--color-raised); border-color: var(--color-border-hover); }
+  .pending-summary {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: baseline;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+  }
+  .pending-summary strong { font-weight: var(--font-weight-emphasis); }
+  .pending-summary span, .pending-reminder > svg { color: var(--pending-muted); }
+
+  .pending-dialog {
+    outline: none;
+    width: min(640px, calc(100vw - var(--space-8)));
+    max-height: calc(100dvh - var(--space-8));
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    background: var(--color-popup);
+    border-radius: var(--radius-pop);
+    border: var(--pending-border);
+    box-shadow: var(--shadow-pop);
+    font-size: var(--font-size-ui);
+    overscroll-behavior: contain;
+    animation: pending-open var(--duration-quick) var(--ease-smooth-out);
+  }
+  .pending-dialog[data-compact="true"] { width: min(512px, calc(100vw - var(--space-8))); }
+  .pending-dialog header, .pending-dialog footer {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: var(--space-2);
+    flex: none;
+    padding: var(--space-4) var(--pending-gap) var(--space-3);
+  }
+  .pending-dialog h2 {
+    flex: 1;
+    font-size: var(--font-size-heading);
+    font-weight: var(--font-weight-emphasis);
+    line-height: var(--line-height-heading);
+  }
+  .pending-dialog h2 span {
+    font-size: var(--font-size-small);
+    font-family: var(--font-mono);
+    color: var(--pending-muted);
+    white-space: nowrap;
+  }
+  .pending-dialog .pending-close { flex: none; width: var(--space-7); padding: 0; color: var(--pending-muted); }
+  .pending-dialog header > svg, .pending-entry svg, .pending-attachment svg, .pending-dialog dt { color: var(--pending-muted); }
+  .pending-context { flex: none; padding: 0 var(--pending-gap) var(--space-4); }
+  .pending-meta, .pending-note, .pending-tag { color: var(--pending-muted); font-size: var(--font-size-meta); }
+  .pending-note { font-size: var(--font-size-small); }
+  .pending-dialog code { font-family: var(--font-mono); white-space: pre-wrap; }
+  .pending-dialog code, .pending-note, .pending-dialog dd { overflow-wrap: anywhere; }
+  .pending-list {
+    min-height: 0;
+    overflow: auto;
+    border-top: var(--pending-border);
+    overscroll-behavior: contain;
+  }
+  .pending-list > li { min-width: 0; scroll-margin-block: var(--space-1); }
+  .pending-list > li + li { border-top: var(--pending-border); }
+  .pending-list > li[data-expanded="true"] {
+    background: color-mix(in srgb, var(--color-background) 48%, var(--color-popup));
+  }
+  .pending-dialog .pending-entry {
+    display: flex;
+    width: 100%;
+    justify-content: flex-start;
+    align-items: flex-start;
+    padding: var(--space-4) var(--pending-gap);
+    gap: var(--space-3);
+    border-radius: 0;
+    border: 0;
+  }
+  .pending-dialog .pending-entry:focus-visible, .pending-dialog [tabindex="0"]:focus-visible {
+    outline-offset: calc(-1 * var(--focus-ring-width));
+  }
+  .pending-kind-icon { display: grid; place-items: center; width: var(--space-5); height: var(--space-6); flex: none; }
+  .pending-entry[aria-expanded="true"] .pending-kind-icon svg { color: var(--color-accent); }
+  .pending-identity { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .pending-tag {
+    background: var(--color-surface);
+    border-radius: var(--radius-control-sm);
+    padding: 0 var(--layout-capsule-gap);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.8;
+    white-space: nowrap;
+  }
+  .pending-tag[data-warning="true"], .pending-note-box[data-tone="warning"] svg,
+  .pending-feedback[data-warning="true"] svg { color: var(--pending-warning); }
+  .pending-detail, .pending-confirmation {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: var(--space-3);
+    padding: 0 var(--pending-gap) var(--space-4);
+  }
+  .pending-detail {
+    padding-left: calc(var(--pending-gap) + var(--space-8));
+    animation: pending-detail var(--duration-quick) var(--ease-smooth-out);
+  }
+  .pending-message {
+    max-height: min(180px, 22dvh);
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+    font-size: var(--font-size-body);
+    line-height: 1.65;
+    white-space: pre-wrap;
+  }
+  .pending-attachment {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    max-width: 100%;
+    min-width: 0;
+    font-size: var(--font-size-small);
+    background: var(--color-surface);
+    border: var(--pending-border);
+    border-radius: var(--radius-control-sm);
+  }
+  .pending-note-box, .pending-feedback {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    font-size: var(--font-size-small);
+    padding: var(--space-2) var(--layout-row-padding-inline);
+    background: var(--color-surface);
+    border-radius: var(--radius-row);
+    overflow-wrap: anywhere;
+  }
+  .pending-note-box svg, .pending-feedback svg { margin-top: var(--focus-ring-width); color: var(--pending-muted); }
+  .pending-note-box[data-tone="danger"] svg { color: var(--pending-danger); }
+  .pending-feedback {
+    flex: none;
+    padding: var(--space-3) var(--pending-gap);
+    border-top: var(--pending-border);
+    background: none;
+    border-radius: 0;
+  }
+  .pending-feedback svg { color: color-mix(in srgb, var(--color-diff-add) 72%, var(--color-foreground)); }
+  .pending-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+  .pending-dialog button:not(.pending-close, .pending-entry) {
+    min-height: var(--space-8);
+    font-size: var(--font-size-small);
+    padding-inline: var(--space-3);
+  }
+  .pending-dialog .pending-actions button:not(.pending-send) { padding-inline: var(--space-2); color: var(--pending-muted); }
+  .pending-dialog .pending-send {
+    color: var(--color-inverse);
+    background: var(--color-brand);
+    font-weight: var(--font-weight-medium);
+  }
+  .pending-dialog .pending-send:enabled:hover { background: var(--color-brand-hover); color: var(--color-inverse); }
+  .pending-dialog .pending-cancel { background: var(--color-surface); border: var(--pending-border); }
+  .pending-dialog .pending-confirm { color: var(--pending-danger); border: var(--pending-border); }
+  .pending-dialog .pending-confirm:enabled:hover {
+    color: var(--pending-danger);
+    background: color-mix(in srgb, var(--color-tool-err) 9%, transparent);
+  }
+  .pending-dialog footer { padding-block: var(--space-3); border-top: var(--pending-border); flex-wrap: wrap; }
+  .pending-confirmation { min-height: 0; overflow: auto; }
+  .pending-confirmation > * { flex: none; }
+  .pending-confirmation dl {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: var(--space-2) var(--space-4);
+    font-size: var(--font-size-small);
+  }
+  .pending-spinner { animation: pending-spin var(--duration-slow) linear infinite; }
+  @keyframes pending-spin { to { transform: rotate(360deg); } }
+  @keyframes pending-open { from { opacity: 0; transform: scale(var(--scale-medium)); } }
+  @keyframes pending-detail { from { opacity: 0; transform: translateY(calc(-1 * var(--distance-micro))); } }
+
+  @media (max-width: 760px) {
+    .pending-summary { flex-direction: column; gap: var(--focus-ring-width); }
+  }
+  @media (max-width: 575px) {
+    .pending-dialog { --pending-gap: var(--space-4); }
+    .pending-dialog .pending-entry { gap: var(--space-2); padding-block: var(--space-3); }
+    .pending-detail { padding-left: var(--pending-gap); }
+    .pending-actions { gap: var(--space-1); }
+    .pending-dialog .pending-actions button:not(.pending-entry, .pending-close) { padding-inline: var(--space-2); }
+  }
+  @media (max-width: 425px) {
+    .pending-identity, .pending-dialog footer { gap: var(--space-1); }
+    .pending-reminder { gap: var(--space-2); }
+    .pending-summary span { font-size: var(--font-size-meta); }
+    .pending-dialog footer button:not(.pending-entry, .pending-close) { padding-inline: var(--space-2); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pending-reminder, .pending-dialog button { transition: none; }
+    .pending-dialog, .pending-detail, .pending-spinner { animation: none; }
+  }
+}
