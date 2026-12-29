@@ -3,6 +3,7 @@ import { generateObject, NoObjectGeneratedError, RetryError } from "ai";
 import { JSONParseError, TypeValidationError, UnsupportedFunctionalityError } from "@ai-sdk/provider";
 import { z } from "zod";
 import { toUsageMetadata } from "./metadata";
+import { modelCalls } from "./model-calls";
 import { modelProtocolOf } from "./request-options";
 import { prepareModelInput, supportsText } from "./step-input";
 
@@ -132,12 +133,13 @@ export function createStructuredOutputPort(): StructuredOutputPort {
       }
       const instruction = schemaInstruction(input.schema);
       const system = systemWithInstruction(input.system, instruction);
+      const calls = modelCalls(input.model);
       try {
         const options = await prepareModelInput({
           model: input.model, system,
           messages: messagesWithInstruction(input.messages, instruction),
           signal: input.signal,
-        }, true);
+        }, true, calls);
         input.signal?.throwIfAborted();
         const result = await generateObject({
           ...options,
@@ -162,6 +164,8 @@ export function createStructuredOutputPort(): StructuredOutputPort {
         const classified = classifyStructuredOutputError(error, input.signal);
         // 原因链也可能带请求体，敏感配置只保留枚举错误。
         throw input.model.requestOptions?.customParameters === undefined ? classified : new StructuredOutputError(classified.code);
+      } finally {
+        if (calls) await calls.close();
       }
     },
   };

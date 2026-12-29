@@ -17,7 +17,9 @@ const idle = vi.fn(() => true);
 const generate = vi.fn();
 const unsubscribe = vi.fn();
 const changed = vi.fn();
+const checkRun = vi.fn();
 const build = () => createAutomationHost({
+  checkRun,
   runtime: { send }, model: generate, ready: () => true, closing: () => false,
   resolve: (id) => ({ taskId: "", routeId: "main", recoverable: true, workspaceRoot: getSession(id)!.workspaceRoot! }),
   binding: () => undefined, route: () => undefined,
@@ -30,6 +32,7 @@ const build = () => createAutomationHost({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  checkRun.mockReset();
   dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "auto-host-")));
   initAppDataRoot(path.join(dir, "data"));
   initSessionStore(path.join(dir, "data"));
@@ -101,6 +104,27 @@ it("旧触发入口不能冒称定时来源、改写路由或绕过剩余次数"
   await expect(host.triggerAutomation(input)).rejects.toThrow();
   expect(send).toHaveBeenCalledOnce();
   expect(host.automationHistory(input.id)).toMatchObject([{ trigger: "manual", status: "completed" }]);
+});
+
+it("预算已达限时唤醒与试运行均不增加次数和失败历史，排队后才到限仍在开始前拦截", async () => {
+  const saved = await host.saveAutomation(request);
+  if (!saved.ok) throw new Error(saved.reason);
+  const job = saved.definition;
+  const once = { id: job.id, sessionId: id, updatedAt: job.updatedAt, testRun: true as const };
+  checkRun.mockImplementation(() => { throw new Error("limit"); });
+  await vi.advanceTimersByTimeAsync(180_000);
+  expect(await host.runAutomationOnce(once)).toEqual({ status: "failed" });
+  expect(checkRun).toHaveBeenCalledWith(job.id, job.createdAt, id);
+  expect(host.automationHistory(job.id)).toEqual([]);
+  expect(send).not.toHaveBeenCalled();
+  checkRun.mockImplementationOnce(() => {});
+  expect(await host.runAutomationOnce(once)).toEqual({ status: "failed" });
+  expect(host.automationHistory(job.id)).toMatchObject([{ status: "failed" }]);
+  expect(host.listAutomations()[0]!.runCount).toBe(0);
+  expect(getSession(id)?.messages).toHaveLength(0);
+  checkRun.mockReset();
+  expect(await host.runAutomationOnce(once)).toEqual({ status: "completed" });
+  expect(host.listAutomations()[0]!.runCount).toBe(1);
 });
 
 it("删除或归档目标不能回退到默认项目，停用仍可用，旧版删除请求不能删掉新版本", async () => {

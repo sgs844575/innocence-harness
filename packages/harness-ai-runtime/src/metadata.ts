@@ -52,6 +52,25 @@ export function hasUsage(usage: UsageMetadata): boolean {
   return Object.values(usage).some((value) => value !== undefined);
 }
 
+/** 流式用量在计费和上层事件两处沿用同一判定，起始帧的输出不能当作终值。 */
+export function toStreamUsageMetadata(
+  usage: RuntimeUsage, protocol: ProviderProtocol | undefined, reported: unknown,
+  reason: string, rawReason?: string, controlled = false, uncovered = false,
+): UsageMetadata {
+  const normalized = toUsageMetadata(usage, protocol);
+  if (protocol === "anthropic" && reported === null) return {};
+  // 连接提前结束也可能合成结束事件并带上中途计数。缺少服务端结束证据时输出量仍未知。
+  const missingEnd = (reason === "other" || reason === "error") && !rawReason?.trim();
+  if ((controlled && (uncovered || missingEnd)) || (protocol === "anthropic" && reported && missingEnd)) {
+    delete normalized.outputTokens;
+    if (controlled) {
+      delete normalized.reasoningTokens;
+      delete normalized.totalTokens;
+    }
+  }
+  return normalized;
+}
+
 function sumTokens(inputTokens: number | undefined, outputTokens: number | undefined): number | undefined {
   if (inputTokens === undefined && outputTokens === undefined) return undefined;
   return (inputTokens ?? 0) + (outputTokens ?? 0);

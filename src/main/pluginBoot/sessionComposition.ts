@@ -81,6 +81,8 @@ import type { AgentModeInfo, SkillInfo } from "../../shared/ipc";
 export interface SessionCompositionOptions {
   /** 正式宿主按模型步取已提交设置。未提供此端口的独立调用方继续使用组装快照。 */
   currentSettings?: () => HarnessSettings;
+  /** 调用归属与单价在实际请求的配置快照上绑定。 */
+  callGate?: Parameters<typeof createLiveModelProvider>[3];
   /** 与模型解析器共享的内容存储，供文件工具保存本次读取的预览。 */
   storePreview?: FsPluginConfig["storePreview"];
   /** 由宿主在工具实际执行时解析所属轮次，避免复用会话时固定到首个请求。 */
@@ -1113,7 +1115,7 @@ export function createSessionComposition(
         plugins.push(createWorktreeFencePlugin());
       }
       const provider = options.currentSettings
-        ? createLiveModelProvider(boot, options.currentSettings, options.getSystemLocale)
+        ? createLiveModelProvider(boot, options.currentSettings, options.getSystemLocale, options.callGate)
         : await buildProviderFromSettings(boot, settings ?? DEFAULT_SETTINGS, { systemLocale: options.getSystemLocale?.() });
       plugins.push(createProviderPlugin(provider));
       return plugins;

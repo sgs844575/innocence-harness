@@ -27,6 +27,7 @@ interface Ports {
   route(taskId: string, routeId: string): { sessionId: string; workspaceRoot: string; taskId: string; routeId: string } | undefined;
   publish(event?: ChatAutomationStartedEvent): void;
   changed(id: string): void;
+  checkRun?(automationId: string, createdAt: number, sessionId: string): void;
   review(query: TurnReviewQuery): Promise<AutomationReviewSummary | undefined>;
   isIdle(ms: number): boolean;
   onActivity(callback: () => void): () => void;
@@ -67,7 +68,7 @@ export function createAutomationHost(ports: Ports) {
     const file = path.join(appDataRoot(), "automations.json");
     const store = rememberLegacyTargets(createAutomationStore(file, { recoverInterrupted: true }), targets);
     service = createAutomationService({
-      store, timeoutMs: 60_000, resolveTarget: targets.resolve,
+      store, timeoutMs: 60_000, resolveTarget: targets.resolve, checkRun: ports.checkRun,
       candidateService: createAutomationCandidateService(createStructuredOutputPort()), candidateModel: ports.model,
       changed(id) {
         lifecycle?.sync();
@@ -120,6 +121,7 @@ export function createAutomationHost(ports: Ports) {
       else await service?.cancelPending?.();
     },
     manual, migrate: control.migrate,
+    createdAt: (id: string) => getService().list().find((item) => item.id === id)?.createdAt,
     runAutomationOnce: manual.run,
     saveAutomation: control.save,
     automationHistory: results.history,

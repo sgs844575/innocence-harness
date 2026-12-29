@@ -239,8 +239,9 @@ export class HarnessRuntime {
         request.onTurnStart?.();
         try {
           if (accepted) controller.signal.throwIfAborted();
-          summary = await this.attribution.run(agent, request.messageId, origin, () =>
+          const execute = () => this.attribution.run(agent, request.messageId, origin, () =>
             runAtTurnBoundary(this.options.runWithTurn, agent, request, routeId, controller.signal, origin));
+          summary = await (request.runInScope ? request.runInScope(execute) : execute());
         } catch (error) {
           // 消息处理器可能在模型循环开始前响应取消。已发布的占位也须收到唯一的终态。
           if ((!accepted && !request.onTurnStart) || !controller.signal.aborted) throw error;

@@ -20,6 +20,7 @@ export interface ManualTurnLifecycle {
 export interface AutomationRuntimePort {
   send(input: ManualTurnTarget & {
     signal: AbortSignal;
+    automationId?: string;
     onDisposition?(disposition: "started" | "queued" | "steered"): void;
     beforePrompt?(workspaceRoot?: string): void;
     onStoppedBeforePrompt?(): void;
@@ -97,6 +98,7 @@ export async function sendAutomationTurn(
     await ports.runtime.send({
       ...target, signal,
       ...(execution ? {
+        automationId: request.automationId,
         onDisposition: (disposition) => {
           if (disposition === "steered") unavailable();
           if (disposition === "started") controlled("dequeue");

@@ -23,6 +23,16 @@ export interface ModelRequestOptions {
   customParameters?: ModelParameters;
 }
 
+/** 请求发出后即使没有完整用量也要结清。cancel 仅在尚未发出时撤销登记。 */
+export interface ModelCallReceipt {
+  finish(usage?: UsageMetadata): Promise<void>;
+  cancel(): Promise<void>;
+}
+
+export interface ModelCallGate {
+  begin(signal?: AbortSignal): Promise<ModelCallReceipt | undefined>;
+}
+
 /** Opaque carrier for a model owned by a runtime adapter. */
 export interface ProviderModel {
   readonly value: unknown;
@@ -31,6 +41,7 @@ export interface ProviderModel {
   /** 工厂和调用方可来自不同运行时副本，服务显示名称不用于推断接口格式。 */
   readonly apiFormat?: ApiFormat;
   readonly requestOptions?: ModelRequestOptions;
+  readonly callGate?: ModelCallGate;
   readonly capabilities?: Readonly<Record<string, boolean | "unknown">>;
 }
 

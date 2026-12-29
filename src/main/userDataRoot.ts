@@ -20,6 +20,7 @@ import path from "node:path";
  * - pending-inputs/、content/：未投递输入及附件对象，按归属和内容摘要迁移
  * - background/：后台作业暂存
  * - automations.json / harness-settings.json：自动化与外观/模型设置
+ * - budgets.json / budgets.json.ownership：费用账本和单根资格，只允许显式移交
  * - provider-credentials/：供应商凭据
  * 旧布局的 transcripts/ 不做整目录迁移 —— 会话文件按 id 逐个并入 sessions/
  * 树（见 sessionFiles.migrateLegacyTranscripts），索引由启动扫描重建。
@@ -34,6 +35,8 @@ export const APP_DATA_ENTRIES: readonly string[] = [
   "tasks",
   "background",
   "automations.json",
+  "budgets.json",
+  "budgets.json.ownership",
   "harness-settings.json",
   "provider-credentials",
   "turn-review",
@@ -75,7 +78,8 @@ export function migrateAppData(legacyRoot: string, targetRoot: string): string[]
   if (legacyRoot === targetRoot) return outcomes;
   for (const entry of APP_DATA_ENTRIES) {
     // 快照从引入时就只在统一应用数据根内。旧缓存目录不是可信快照来源。
-    if (entry === "turn-review" || entry === "pending-inputs" || entry === "content") continue;
+    if (entry === "turn-review" || entry === "pending-inputs" || entry === "content" ||
+        entry === "budgets.json" || entry === "budgets.json.ownership") continue;
     const from = path.join(legacyRoot, entry);
     const to = path.join(targetRoot, entry);
     try {

@@ -6,6 +6,7 @@
 // 后续作业生命周期波补清扫；在此明示而非默认静默。
 import fs from "node:fs";
 import path from "node:path";
+import type { BudgetPolicy } from "../shared/budgetIpc";
 import {
   createBackgroundJobService,
   type BackgroundJobOutcome,
@@ -39,7 +40,7 @@ export interface BackgroundJobsOptions {
       messageId: string;
     }): Promise<void>;
   };
-  createSession(title: string, workspaceRoot?: string): { id: string };
+  createSession(title: string, workspaceRoot?: string, budget?: BudgetPolicy): { id: string };
   /** 会话落账面（与正常聊天路径同形）：用户回合与助手占位进存储，
    *  令运行时钩子的 updateMessage 有落点、用户打开会话即可见进度。 */
   appendUserMessage(sessionId: string, text: string): void;
@@ -59,7 +60,7 @@ export interface BackgroundJobStartResult {
 }
 
 export interface BackgroundJobsFacade {
-  start(prompt: string, options?: { workspaceRoot?: string }): Promise<BackgroundJobStartResult>;
+  start(prompt: string, options?: { workspaceRoot?: string; budget?: BudgetPolicy }): Promise<BackgroundJobStartResult>;
 }
 
 export function createBackgroundJobs(options: BackgroundJobsOptions): BackgroundJobsFacade {
@@ -106,7 +107,9 @@ export function createBackgroundJobs(options: BackgroundJobsOptions): Background
       if (!trimmed) throw new Error("background job prompt is required");
       const title = firstLine(trimmed).slice(0, 40) || "后台任务";
       const workspaceRoot = startOptions?.workspaceRoot?.trim() || undefined;
-      const session = options.createSession(`后台：${title}`, workspaceRoot);
+      const session = startOptions?.budget === undefined
+        ? options.createSession(`后台：${title}`, workspaceRoot)
+        : options.createSession(`后台：${title}`, workspaceRoot, startOptions.budget);
       const jobId =
         options.id?.() ?? `bg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       const scratchDir = path.join(options.scratchRoot(), jobId);

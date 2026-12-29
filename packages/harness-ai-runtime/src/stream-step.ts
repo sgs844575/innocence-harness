@@ -7,10 +7,11 @@ import type {
   UsageMetadata,
 } from "@innocenceharness/harness-providers";
 import { generateText, stepCountIs, streamText, type ContentPart, type TextStreamPart } from "ai";
-import { hasUsage, toUsageMetadata } from "./metadata";
+import { hasUsage, toStreamUsageMetadata, toUsageMetadata } from "./metadata";
+import { modelCalls } from "./model-calls";
 import type { AttachmentResolver } from "./message-mapping";
 import { modelProtocolOf } from "./request-options";
-import { hasMediaOutput } from "./model-output";
+import { hasMediaOutput, outputAfterUsage } from "./model-output";
 import { prepareModelInput, ModelInputError } from "./step-input";
 import type { SchemaOnlyTools } from "./tool-mapping";
 import { createTextToolCallGate, textToolCallTable } from "./text-tool-calls";
@@ -135,8 +136,9 @@ export async function* streamOneHarnessStep(
     };
   };
 
+  const calls = modelCalls(model);
   try {
-    const options = { ...(await prepareModelInput(request)), stopWhen: stepCountIs(1) };
+    const options = { ...(await prepareModelInput(request, false, calls)), stopWhen: stepCountIs(1) };
     signal?.throwIfAborted();
     const protocol = modelProtocolOf(model);
     if (model.capabilities?.streaming === false) {
@@ -160,12 +162,14 @@ export async function* streamOneHarnessStep(
     // 异常统一经事件交给调用者，禁用默认的原始异常打印。
     const result = streamText({ ...options, includeRawChunks: true, onError: () => {} });
     let latestUsage: UsageMetadata | undefined;
+    let uncovered = false;
     for await (const event of result.fullStream) {
       if (event.type === "abort" || signal?.aborted) {
         yield* flush();
         yield { type: "abort" };
         return;
       }
+      if (calls) uncovered = outputAfterUsage(protocol, event, uncovered);
       if (event.type === "error") {
         if (failed) continue;
         yield* flush();
@@ -173,19 +177,14 @@ export async function* streamOneHarnessStep(
         yield failure(event.error);
       } else if (event.type === "finish-step") {
         // 空步骤也已核验过，不能在 finish 时再拿补零的合计覆盖。
-        latestUsage = toUsageMetadata(event.usage, protocol);
-        if (protocol === "anthropic") {
-          const reported = event.providerMetadata?.[protocol]?.usage;
-          // 初始帧的输出不是终值，缺末帧时不能拿补零结果计价。
-          if (reported === null) latestUsage = {};
-          else if (reported && event.rawFinishReason === undefined && event.finishReason === "other") {
-            delete latestUsage.outputTokens;
-          }
-        }
+        latestUsage = toStreamUsageMetadata(
+          event.usage, protocol, event.providerMetadata?.anthropic?.usage, event.finishReason, event.rawFinishReason,
+          !!calls, uncovered,
+        );
         if (hasUsage(latestUsage)) yield { type: "usage", usage: latestUsage };
       } else if (event.type === "finish") {
         const response = await result.response;
-        yield* finish(event.finishReason, latestUsage ?? toUsageMetadata(event.totalUsage, protocol), response.id);
+        yield* finish(event.finishReason, latestUsage ?? (calls ? {} : toUsageMetadata(event.totalUsage, protocol)), response.id);
         return;
       } else {
         yield* content(event);
@@ -196,6 +195,8 @@ export async function* streamOneHarnessStep(
     yield* flush();
     if (signal?.aborted) yield { type: "abort" };
     else yield failure(error);
+  } finally {
+    if (calls) await calls.close();
   }
 }
 

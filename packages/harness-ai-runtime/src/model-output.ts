@@ -1,3 +1,5 @@
+import type { ProviderProtocol } from "./model-factory";
+
 type Fields = Record<string, unknown>;
 
 const mediaTypes = new Set([
@@ -38,4 +40,36 @@ export function hasMediaOutput(raw: unknown): boolean {
     some(data.choices, (choice) => mediaMessage(choice.message) || mediaMessage(choice.delta)) ||
     some(data.candidates, (candidate) => mediaMessage(candidate.content)) ||
     some(data.output, mediaMessage) || some(fields(data.response)?.output, mediaMessage);
+}
+
+function present(value: unknown): boolean {
+  if (typeof value === "string" || Array.isArray(value)) return value.length > 0;
+  return value != null;
+}
+
+function chatOutput(value: unknown): boolean {
+  const delta = fields(value);
+  return !!delta && (present(delta.content) || present(delta.reasoning_content) || present(delta.reasoning) ||
+    present(delta.tool_calls) || present(delta.function_call) || present(delta.refusal) || mediaMessage(delta));
+}
+
+/** 仅跟踪原始帧。工具转换后可能在流结束时补发，不能据此判定在用量之后产生了新内容。 */
+export function outputAfterUsage(
+  protocol: ProviderProtocol | undefined, part: { type: string; rawValue?: unknown }, previous: boolean,
+): boolean {
+  if (protocol !== "openai" && protocol !== "openai-compatible" && protocol !== "google") return previous;
+  // 原始帧先于解析结果发出。解析出错时，适配器会丢弃该帧并沿用更早的计数。
+  if (part.type === "error") return true;
+  if (part.type !== "raw") return previous;
+  const frame = fields(part.rawValue);
+  if (!frame) return previous;
+  if (protocol !== "google") {
+    // 同一帧内的统计覆盖本帧内容，也接受终止原因之后的独立用量帧。
+    if (typeof fields(frame.usage)?.completion_tokens === "number") return false;
+    return previous || some(frame.choices, (choice) => chatOutput(choice.delta) || chatOutput(choice.message));
+  }
+  if (typeof fields(frame.usageMetadata)?.candidatesTokenCount === "number") return false;
+  return previous || some(frame.candidates, (candidate) => some(fields(candidate.content)?.parts, (item) =>
+    present(item.text) || item.functionCall != null || item.toolCall != null || item.toolResponse != null ||
+    item.executableCode != null || item.codeExecutionResult != null || mediaPart(item)));
 }

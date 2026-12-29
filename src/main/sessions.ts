@@ -104,6 +104,7 @@ function syncSessionMeta(record: SessionRecord, strict = false): void {
 function hydrate(record: SessionRecord): void {
   const file = fileMap.get(record.id);
   const retry = pendingScan.has(record.id);
+  let repaired = retry;
   if (file && retry) {
     const summary = readTranscriptSummary(file, record.id);
     if (!summary) throw new Error("Session history unavailable");
@@ -113,10 +114,21 @@ function hydrate(record: SessionRecord): void {
   hydrateSessionMessages(record, {
     transcriptFile: file ?? null,
     persistIndex,
+    verifyHeader(header) {
+      if (!file || !record.verified || metaOnDisk.has(record.id)) return;
+      // 缓存命中时复用本次读取。若头部不符，按启动恢复的同一规则查找本会话最后一条有效记录。
+      if (!header || !sameMeta(metaOf(header), metaOf(record))) {
+        const summary = readTranscriptSummary(file, record.id);
+        if (!summary?.meta) throw new Error("Session history unavailable");
+        repaired = !sameMeta(metaOf(summary.meta), metaOf(record));
+        reconcileTranscript(record, summary);
+      }
+      metaOnDisk.set(record.id, metaOf(record));
+    },
   });
   // 旧布局文件没有 session-meta 行：水合后补写一条，令其自此自描述。
   syncSessionMeta(record);
-  if (retry) {
+  if (repaired) {
     pendingScan.delete(record.id);
     persistIndex();
     syncSidebar();
@@ -347,6 +359,17 @@ export function requireSessionHistory(id: string): SessionRecord {
   if (!record || deleting.has(id)) throw new Error("Session history unavailable");
   if (!record.messagesLoaded) hydrate(record);
   return record;
+}
+
+/** 计费归属只采用已确认的自描述身份。启动扫描失败暂用的索引时间不能作为账户键。 */
+export function durableSessionCreatedAt(id: string): number | undefined {
+  if (!sessions.has(id)) return;
+  const record = requireSessionHistory(id);
+  if (metaOnDisk.get(id)?.createdAt !== record.createdAt) syncSessionMeta(record);
+  if (pendingScan.has(id) || metaOnDisk.get(id)?.createdAt !== record.createdAt) {
+    throw new Error("Session identity unavailable");
+  }
+  return record.createdAt;
 }
 
 /** 会话当前上下文计量快照（未水合先惰性水合；无则 null）。 */

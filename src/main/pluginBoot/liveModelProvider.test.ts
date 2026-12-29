@@ -8,7 +8,7 @@ import type { Provider } from "@innocenceharness/harness-providers";
 import type { MessageProcessor } from "@innocenceharness/harness-session";
 import { stagingBootPaths } from "../staging-paths";
 import { createSessionComposition } from "./sessionComposition";
-import { createLiveModelProvider } from "./modelProvider";
+import { buildProviderFromSettings, createLiveModelProvider } from "./modelProvider";
 
 function settings(id: string, window: number): HarnessSettings {
   return {
@@ -28,6 +28,14 @@ type Config = { id: string; model: string; capabilities?: Record<string, boolean
 const model = (v: Config) => ({ value: {}, modelId: v.model, providerId: v.id, capabilities: v.capabilities });
 
 describe("每步动态模型", () => {
+  it.each(["providerId", "modelId"] as const)("预算预审在工厂返回错误的 %s 时不能借用原模型单价", async (key) => {
+    const load = vi.fn(async () => (input: Config) => ({ ...model(input), [key]: "different" }));
+    const callGate = { begin: vi.fn() };
+    await expect(buildProviderFromSettings({ importPlugin: load } as never, settings("a", 8192), { callGate }))
+      .rejects.toThrow(/^Model identity mismatch$/);
+    expect(callGate.begin).not.toHaveBeenCalled();
+  });
+
   it.runIf(existsSync(stagingBootPaths().kernelPath))("分发目录只注册一次，服务和计划提醒按当前请求更新", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "live-model-"));
     let live = settings("a", 8192);

@@ -6,6 +6,8 @@ export type {
   FinishReason,
   JsonSchema,
   Message,
+  ModelCallGate,
+  ModelCallReceipt,
   ModelRequestOptions,
   MessagePart,
   ProviderModel,

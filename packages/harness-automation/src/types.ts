@@ -109,6 +109,8 @@ export interface AutomationServiceOptions {
   id?: () => string;
   now?: () => number;
   resolveTarget?(sessionId: string): AutomationTarget;
+  /** 在预留和实际开始前分别核实外部限制。拒绝预留时不新增历史或消耗次数。 */
+  checkRun?(automationId: string, createdAt: number, sessionId: string): void;
   /** 排队、开始或终态已持久化。 */
   changed?(id: string): void;
 }

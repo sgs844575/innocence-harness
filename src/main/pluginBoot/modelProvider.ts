@@ -2,7 +2,7 @@ import {
   modelRequestSettings, resolveActive, selectMockGreeting, unsupportedModelRequest,
   type HarnessSettings, type ModelInvocationOptions, type ProviderProfile,
 } from "@innocenceharness/harness-electron";
-import type { ApiFormat, Provider, ProviderModel, ProviderStep } from "@innocenceharness/harness-providers";
+import type { ApiFormat, ModelCallGate, Provider, ProviderModel, ProviderStep } from "@innocenceharness/harness-providers";
 import { createMockProvider } from "@innocenceharness/provider-mock";
 import type { PluginBoot } from "./compose";
 
@@ -76,7 +76,7 @@ export async function resolveStagedProvider(
 export async function buildProviderFromSettings(
   boot: Pick<PluginBoot, "importPlugin">,
   settings: HarnessSettings,
-  options?: { systemLocale?: string; signal?: AbortSignal },
+  options?: { systemLocale?: string; signal?: AbortSignal; callGate?: ModelCallGate },
 ): Promise<ModelBackedProvider | Provider> {
   const active = resolveActive(settings);
   const mockProvider = () =>
@@ -91,18 +91,23 @@ export async function buildProviderFromSettings(
   const profiles = settings.profiles.filter((candidate) => candidate.id === settings.activeProfileId);
   if (profiles.length !== 1) throw new Error("Provider selection is ambiguous or unavailable");
   const profile = profiles[0];
+  const providerId = profile.id;
   const selection = modelRequestSettings(profile, active.model, settings.reasoningEffort);
   if (unsupportedModelRequest(profile, selection)) {
     throw new Error("The selected model does not support text chat or the configured reasoning options.");
   }
-  return resolveStagedProvider(boot, {
-    id: profile.id,
+  const provider = await resolveStagedProvider(boot, {
+    id: providerId,
     kind: active.kind,
     ...(profile.apiFormat ? { apiFormat: profile.apiFormat } : {}),
     apiKey: active.apiKey,
     baseURL: active.baseURL,
     model: active.model,
   }, selection, options?.signal);
+  if (!options?.callGate) return provider;
+  const model = { ...provider.model, callGate: options.callGate };
+  if (model.providerId !== providerId || model.modelId !== active.model) throw new Error("Model identity mismatch");
+  return { ...provider, model };
 }
 
 /** 路由只持有解析入口。按步固定已提交的选择，不在注册表缓存具体模型或凭据。 */
@@ -110,6 +115,7 @@ export function createLiveModelProvider(
   boot: Pick<PluginBoot, "importPlugin">,
   current: () => HarnessSettings,
   systemLocale?: () => string,
+  gate?: (settings: HarnessSettings) => ModelCallGate,
 ): Provider & Required<Pick<Provider, "resolveStep">> {
   async function resolveStep(signal?: AbortSignal): Promise<ProviderStep> {
     signal?.throwIfAborted();
@@ -122,7 +128,9 @@ export function createLiveModelProvider(
         contextWindow: selected?.contextWindow, maxInput: selected?.maxInput, maxOutput: selected?.maxOutput,
       };
       // 解析器在首次异步加载前已复制请求选项，包括嵌套参数。工厂落地后不再读取设置。
-      const provider = await buildProviderFromSettings(boot, snapshot, { systemLocale: systemLocale?.(), signal });
+      const provider = await buildProviderFromSettings(boot, snapshot, {
+        systemLocale: systemLocale?.(), signal, callGate: gate?.(snapshot),
+      });
       signal?.throwIfAborted();
       if (!("model" in provider)) return { provider, inputImage: false };
       if (!selected || provider.model.providerId !== activeProfileId || provider.model.modelId !== activeModel) {

@@ -34,6 +34,11 @@ describe("普通会话文件范围", () => {
       expect(await access!.allows("custom/" + item + "/child")).toBe(false);
     }
     expect(await access!.allows("custom/nested/project.ts")).toBe(true);
+    for (const name of ["budgets.json", "budgets.json.ownership"]) {
+      expect(await access!.allows("custom/" + name)).toBe(false);
+      expect(await access!.allows("custom/" + name + ".1e5a06f3-ef34-4173-89af-b99a67f7b645.tmp")).toBe(false);
+      expect(await access!.allows("custom/" + name + "-copy")).toBe(true);
+    }
     expect(await access!.allows("custom/tasks-copy/task.json")).toBe(true);
     expect(await access!.allows("profile-copy/copy")).toBe(true);
     expect(await access!.allows("profile/current")).toBe(false);

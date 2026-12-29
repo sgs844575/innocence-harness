@@ -47,7 +47,7 @@ function within(root: string, target: string): string | undefined {
 function managed(name: string): boolean {
   const entry = name.toLowerCase().replace(/[. ]+$/, "");
   return reserved.has(entry) || entry.startsWith(".session-delete.") ||
-    (entry.endsWith(".tmp") && reserved.has(entry.slice(0, -4)));
+    (entry.endsWith(".tmp") && reserved.has(entry.slice(0, -4).replace(/\.[a-f0-9-]{36}$/, "")));
 }
 
 /** 数据项本身也可能为联接点。仅并行核实已知项，不遍历用户目录。 */

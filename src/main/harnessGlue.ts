@@ -8,6 +8,8 @@
 // .innocence/plugins.yml + user settings toggles. The runtime's UI-bridge
 // hooks live in runtimeHooks.ts.
 import { createAutomationHost } from "./automationHost";
+import { createBudgetHost, type BudgetHost } from "./budgetHost";
+import { createBudgetStore } from "./budgetStore";
 import { createLazyNotifySink } from "./notifySink";
 import { createCommitMessageService, createStructuredOutputPort, type CommitMessageService } from "@innocenceharness/harness-ai-runtime";
 import { normalizeApiFormat } from "@innocenceharness/harness-providers";
@@ -218,8 +220,26 @@ export function listPendingQuestionCards(sessionId: string): ChatQuestionEvent[]
   return pendingQuestionEvents(pendingQuestions, sessionId);
 }
 
+export const budgetHost: BudgetHost = createBudgetHost({
+  storage: () => createBudgetStore(appDataRoot()),
+  sessionCreatedAt: (id) => sessions.durableSessionCreatedAt(id),
+  automationCreatedAt: (id) => automationHost.createdAt(id),
+  settings: committedSettings,
+  closing: () => hostShutdownGate.isShuttingDown(),
+  changed(event) {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) win.webContents.send(IPC.budgetChanged, event);
+  },
+});
+
 const automationHost: ReturnType<typeof createAutomationHost> = createAutomationHost({
-  runtime: { send: (request) => runtime.send(request) },
+  checkRun: budgetHost.checkRun,
+  runtime: {
+    send({ automationId, ...request }) {
+      if (!automationId) throw new Error("Missing automation identity");
+      return runtime.send(budgetHost.bind(request, { automationId }));
+    },
+  },
   async model() {
     await settingsMutationGate.waitForPending();
     const provider = await buildProviderFromSettings(await ensureBoot(), committedSettings());
@@ -281,9 +301,17 @@ const backgroundIsolatedSessions = new Set<string>();
 /** 生产装配的后台作业面（IPC background:start 消费）。 */
 export function getBackgroundJobs(): BackgroundJobsFacade {
   backgroundJobsFacade ??= createBackgroundJobs({
-    runtime,
-    createSession: (title, workspaceRoot) => {
+    runtime: { send: (request) => runtime.send(budgetHost.bind(request, "background")) },
+    createSession: (title, workspaceRoot, budget) => {
+      if (!budgetHost.available()) throw new Error("Background work unavailable");
       const session = sessions.createSession({ title, workspaceRoot });
+      if (budget !== undefined) {
+        const result = budgetHost.update({ target: { kind: "session", id: session.id }, expectedRevision: 0, policy: budget });
+        if (!result.ok) {
+          sessions.deleteSession(session.id);
+          throw new Error("Unable to set background budget");
+        }
+      }
       backgroundIsolatedSessions.add(session.id);
       broadcastSessions();
       broadcastSidebar();
@@ -384,6 +412,7 @@ const reviewRoots = { dataRoot: appDataRoot, cacheRoot: () => app.getPath("userD
 const turnReviewCapture = createTurnReviewCapture(saveTurnReview, reviewRoots);
 const sessionComposition = createSessionComposition({
   currentSettings: committedSettings,
+  callGate: budgetHost.gate,
   observeWrite: turnReviewCapture.observeWrite,
   storePreview: (bytes, mediaType) => attachmentStore().put(bytes, mediaType),
   getMemoryUserRoot: appDataRoot,
@@ -400,7 +429,10 @@ const sessionComposition = createSessionComposition({
   createTeammatePort: (identity) =>
     createSendToTeammate(
       {
-        runtime,
+        runtime: {
+          send: (request) => runtime.send(budgetHost.bind(request, "teammate")),
+          isRouteRunning: (id, route) => runtime.isRouteRunning(id, route),
+        },
         listTeammateRoutes: async (taskId) => [
           ...reduceTask(await getTaskBridge().listEvents(taskId)).routes.keys(),
         ],
@@ -604,7 +636,7 @@ const runtime = new HarnessRuntime({
     }) || isForkWorktreeSession(context.sessionId),
   permissionClassifierFor: (snapshot) => sessionPrecheck(
     snapshot,
-    async (current) => buildProviderFromSettings(await ensureBoot(), current),
+    async (current) => buildProviderFromSettings(await ensureBoot(), current, { callGate: budgetHost.gate(current) }),
     { log: (level, msg, data) => logger[level](msg, data) },
   ),
   // Project traits for the session's effective workspace: reads the root
@@ -785,7 +817,7 @@ export function applyHostSettingsSideEffects(): void {
 
 /** 重启前使用运行时全量状态，不依赖当前活动会话或任务绑定。 */
 export function hasRunningAgentTasks(): boolean {
-  return runtime.hasRunningRoutes() || pendingInputHost.busy() || restoreHost?.busy() === true;
+  return runtime.hasRunningRoutes() || pendingInputHost.busy() || restoreHost?.busy() === true || budgetHost.busy();
 }
 
 /** 会话是否有存活回合（主路由 + 任务绑定路由；自动归档的排除条件）。 */
@@ -970,7 +1002,7 @@ export const pendingInputHost: ReturnType<typeof createPendingInputHost> = creat
   },
   submit: (request) => {
     pendingApprovalHost.invalidate(request.sessionId);
-    return pendingApprovalHost.run(request, () => runtime.send(request));
+    return pendingApprovalHost.run(request, () => runtime.send(budgetHost.bind(request)));
   },
   steered: (id) => manualAutomation.steered(id),
   withdrawn: manualAutomation.withdrawn,
@@ -1094,6 +1126,7 @@ export async function disposeAllRuntime(): Promise<void> {
   pendingApprovalHost.dispose();
   await restoreHost?.dispose();
   await runtime.disposeAll();
+  await budgetHost.dispose().catch(() => logger.warn("Budget settlement unavailable"));
   await pendingInputHost.settled();
 }
 

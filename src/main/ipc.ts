@@ -20,6 +20,7 @@ import { discoverMcpFile, importMcpServers, parseMcpImport } from "./mcpImport";
 import { authorizeWorkspaceRoot } from "./mcpAuthorization";
 import { TaskIpcChannels } from "../shared/taskIpc";
 import { registerAutomationIpc } from "./automationHostIpc";
+import { registerBudgetIpc } from "./budgetHostIpc";
 import { broadcastTheme, getTheme, setTheme } from "./theme";
 import * as sessions from "./sessions";
 import { registerPendingRecoveryIpc } from "./pendingRecoveryHostIpc";
@@ -54,6 +55,7 @@ import {
   updateProviderApiKey,
   deleteChatSession,
   getBackgroundJobs,
+  budgetHost,
 } from "./harnessGlue";
 import type { HarnessSettingsPatch } from "../shared/settingsPatch";
 import { popupMenu } from "./menu";
@@ -201,12 +203,14 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.appSetDataRoot, (_e, parentDir: string) => {
     const review = getTurnRestoreHost();
     if (hasRunningAgentTasks()) return { ok: false, error: "Session busy" };
-    return migrateAutomations(() => pendingInputHost.migrate(() => review.transition(undefined, async () => {
+    const transition = () => review.transition(undefined, async () => {
       pendingApprovalHost.invalidate();
+      if (!budgetHost.canTransfer()) return { ok: false, error: "Budget unavailable" };
       const result = await setDataRoot(parentDir);
       if (result.ok) await review.dispose();
       return result;
-    })));
+    });
+    return budgetHost.migrate(() => migrateAutomations(() => pendingInputHost.migrate(transition)));
   });
 
   // 常规设置「终端字体」：生效字体解析（覆盖/系统终端探测；无 → null）。
@@ -277,11 +281,7 @@ export function registerIpcHandlers(): void {
       return session ?? null;
     },
   );
-  ipcMain.handle(
-    IPC.backgroundStart,
-    (_e, prompt: string, options?: { workspaceRoot?: string }) =>
-      getBackgroundJobs().start(prompt, options),
-  );
+  registerBudgetIpc(() => getMainWindow()?.webContents, () => budgetHost, () => getBackgroundJobs());
   ipcMain.handle(IPC.sessionDelete, async (_e, id: string) => {
     await deleteChatSession(id);
     broadcastSessions();

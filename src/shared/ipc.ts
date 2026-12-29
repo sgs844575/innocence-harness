@@ -1,4 +1,5 @@
 import type { AppUpdateApi } from "./appUpdateIpc";
+import { budgetChannels, type BudgetApi, type BudgetPolicy } from "./budgetIpc";
 import type { McpSettingsApi } from "./mcpSettingsIpc";
 import { modelConnectionChannels, type ModelConnectionApi, type ModelPrices } from "./modelConnectionIpc";
 export type * from "./modelConnectionIpc";
@@ -54,6 +55,7 @@ export const IPC = {
   sessionRename: "session:rename",
   sessionFork: "session:fork",
   backgroundStart: "background:start",
+  ...budgetChannels,
   sessionsChanged: "sessions:changed",
   messagesList: "messages:list",
   turnReview: "messages:turn-review",
@@ -894,7 +896,7 @@ import type { SkillSettingsApi } from "./skillSettingsIpc";
 import type { CommandSettingsApi } from "./commandSettingsIpc";
 import type { HookSettingsApi } from "./hookSettingsIpc";
 import type { WorkbenchApi } from "./workbenchIpc";
-export interface InnocenceCodeApi extends AppUpdateApi, ModelConnectionApi, PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
+export interface InnocenceCodeApi extends AppUpdateApi, BudgetApi, ModelConnectionApi, PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
   getAppInfo(): Promise<AppInfo>;
   /** 进程监视器：当前各进程 CPU/内存快照（顶栏应用菜单）。 */
   getAppMetrics(): Promise<AppProcessMetric[]>;
@@ -931,7 +933,7 @@ export interface InnocenceCodeApi extends AppUpdateApi, ModelConnectionApi, Perm
    *  workspaceRoot 绑定作业会话的项目根（缺省回落全局设置根）。 */
   startBackgroundJob(
     prompt: string,
-    options?: { workspaceRoot?: string },
+    options?: { workspaceRoot?: string; budget?: BudgetPolicy },
   ): Promise<{ jobId: string; sessionId: string; status: "working" }>;
   /** Fired after every session-store mutation (create/delete/append/retitle). */
   onSessionsChanged(cb: (list: Session[]) => void): () => void;

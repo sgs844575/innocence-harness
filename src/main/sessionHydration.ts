@@ -6,7 +6,7 @@
 // Pure record transformation: file placement and index persistence are
 // injected so the module stays free of store wiring.
 import fs from "node:fs";
-import { decodeTranscript } from "@innocenceharness/harness-electron";
+import { decodeTranscript, type SessionMetaRecord } from "@innocenceharness/harness-electron";
 import { isContentRef } from "@innocenceharness/harness-session";
 import type { SessionRecord } from "./sessionIndexStore";
 import { bindPromptTurn, bindSessionTurn } from "./sessionTurnIdentity";
@@ -23,6 +23,8 @@ export interface HydrateOptions {
   transcriptFile: string | null;
   /** Persists the index (called when hydration repairs the stored count). */
   persistIndex(): void;
+  /** 发布首批消息前用已解码的完整头部核实索引，失败时允许原地重试。 */
+  verifyHeader?(header: SessionMetaRecord | undefined): void;
 }
 
 /** Defensive mapping of one untyped transcript part onto the shared
@@ -130,6 +132,15 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
   const decoded = decodeTranscript(raw, { includeUsageOnlyReplies: true });
   // 校验之后发生短读时，完整头部也不能证明后面的消息已经读全。
   if (decoded.validRecords && record.verified && Buffer.byteLength(raw) < record.verified.size) throw unavailable();
+  const history = decoded.history.length > 0 ? decoded.history : null;
+  if (!history && record.messageCount > 0 && decoded.meta &&
+      raw.split("\n").filter((line) => line.trim()).length > decoded.validRecords) {
+    throw unavailable();
+  }
+  if (decoded.validRecords && record.verified && options.verifyHeader) {
+    // 在按标题及创建时间投影消息前核对。末行残缺或编码不明时由存储层重新核读。
+    options.verifyHeader(raw.endsWith("\n") && !raw.includes("\uFFFD") ? decoded.meta : undefined);
+  }
   function publish(messages: ChatMessage[], repairIndex = false): void {
     const dirty = repairIndex || record.messageCount !== messages.length;
     // 即使是没有消息的中断轮次，也要恢复独立的计量快照。
@@ -145,14 +156,10 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
     record.messagesLoaded = true;
     if (dirty) options.persistIndex();
   }
-  const history = decoded.history.length > 0 ? decoded.history : null;
   let at = record.createdAt;
   const parsedAt = Date.parse(decoded.lastAt ?? "");
   if (!Number.isNaN(parsedAt)) at = parsedAt;
   if (!history) {
-    if (record.messageCount > 0 && decoded.meta && raw.split("\n").filter((line) => line.trim()).length > decoded.validRecords) {
-      throw unavailable();
-    }
     // 空文件 = 从未聊过；有可解析记录但没有完整 assistant 轮次 = 中断写入，
     // 保持空消息（不是文件损坏）。只有有内容且零条记录能解析时，才判损坏。
     if (raw.trim().length === 0 || decoded.validRecords > 0) {

@@ -114,8 +114,11 @@ const api: InnocenceCodeApi = {
   renameSession: (id, title) => ipcRenderer.invoke(IPC.sessionRename, id, title),
   forkSession: (id, options?: { upToMessageId?: string; worktree?: boolean }) =>
     ipcRenderer.invoke(IPC.sessionFork, id, options),
-  startBackgroundJob: (prompt: string, options?: { workspaceRoot?: string }) =>
+  startBackgroundJob: (prompt, options) =>
     ipcRenderer.invoke(IPC.backgroundStart, prompt, options),
+  getBudget: (target) => ipcRenderer.invoke(IPC.getBudget, target),
+  updateBudget: (request) => ipcRenderer.invoke(IPC.updateBudget, request),
+  onBudgetChanged: (cb) => subscribe(IPC.budgetChanged, cb as never),
   onSessionsChanged: (cb) => subscribe(IPC.sessionsChanged, cb as never),
   getSidebarState: () => ipcRenderer.invoke(IPC.sidebarGet),
   archiveSession: (id, archived) => ipcRenderer.invoke(IPC.sidebarArchive, id, archived),

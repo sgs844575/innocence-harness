@@ -7,6 +7,7 @@ import { modelProtocolOf, toSdkRequestOptions } from "./request-options";
 import { withCacheBreakpoints } from "./step-cache";
 import { toSdkTools } from "./tool-mapping";
 import { requestModel } from "./step-model";
+import type { ModelCalls } from "./model-calls";
 
 interface ModelInput {
   model: ProviderModel;
@@ -96,7 +97,7 @@ function limitedModel(model: ProviderModel, messages: ModelMessage[], tools: rea
   return { ...model, requestOptions: { ...options, maxTokens } };
 }
 
-export async function prepareModelInput(input: ModelInput, structured = false) {
+export async function prepareModelInput(input: ModelInput, structured = false, calls?: ModelCalls) {
   const { model, resolveAttachment } = input;
   if (!supportsText(model)) throw new ModelInputError("This model does not support text input and output");
   const image = model.capabilities?.inputImage;
@@ -127,7 +128,7 @@ export async function prepareModelInput(input: ModelInput, structured = false) {
   const cache: SharedV3ProviderOptions = { anthropic: { cacheControl: { type: "ephemeral" } } };
   const cacheEnabled = !structured && modelProtocolOf(model) === "anthropic";
   return {
-    model: requestModel(model, structured),
+    model: requestModel(model, structured, calls),
     ...toSdkRequestOptions(current),
     ...(system !== undefined ? {
       system: cacheEnabled ? [{ role: "system" as const, content: system, providerOptions: cache }] : system,

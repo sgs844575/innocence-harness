@@ -54,14 +54,15 @@ export function restoreSessionRecords(base: string) {
     if (found && stamp && found.size !== undefined && found.size === stamp.size &&
         found.mtimeMs === stamp.mtimeMs && record.file === entry.file) {
       record.verified = stamp;
-      restored.set(entry.id, { record, file, meta: metaOf(record) });
+      // 时间与尺寸只允许跳过启动扫描。索引里的头部还需等首次读取原件时确认。
+      restored.set(entry.id, { record, file });
       continue;
     }
     restored.set(entry.id, { record, file, retry: Boolean(file) });
   }
   for (const [id, { file, mtimeMs }] of scanned) {
     const prior = restored.get(id);
-    if (prior?.meta) continue;
+    if (prior?.record.verified) continue;
     const record = prior?.record ?? sessionRecordFromEntry({
       id, title: "新会话", createdAt: Math.round(mtimeMs), updatedAt: 0,
       file: path.relative(sessionsRoot(base), file), messageCount: 0,

@@ -149,6 +149,8 @@ export interface PluginFactoryContext {
 /** One agent turn: route/task identity plus the user input and host message id. */
 export interface RuntimeSendRequest {
   sessionId: string;
+  /** 每次实际出队时由本请求建立宿主上下文，队列后继不继承前一个请求的归属。 */
+  runInScope?<T>(run: () => Promise<T>): Promise<T>;
   /** Owning task id; "" for plain (non-task) chat turns. */
   taskId: string;
   routeId: string;
