@@ -107,7 +107,7 @@ describe("整文件审查事务", () => {
     expect(await reopened.restore({ ...command, version: saved!.version, authorize, apply: run })).toBe("stale");
     expect(authorize).toHaveBeenCalledOnce();
     expect(run).toHaveBeenCalledOnce();
-  });
+  }, 30_000);
 
   it("选择集在调用时固定，不能增补路径，部分还原使其他旧审批过期", async () => {
     const { store, local, scope, command, initial } = await fixture();

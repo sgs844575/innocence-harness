@@ -1,10 +1,11 @@
 import { ChevronRight, FileBox, FileCode2, FileImage, FilePenLine, FilePlus2, Search, X } from "lucide-react";
 import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
-import type { TurnReviewFile } from "../../../../shared/turnReviewIpc";
+import type { TurnReviewFile, TurnReviewHunk } from "../../../../shared/turnReviewIpc";
 import { ChangeCounts } from "../ChangeCounts";
-import { FileChoice, FileCondition, FileMark } from "./TurnRestoreActions";
+import { FileCondition, FileMark, ReviewChoice, ReviewDecision } from "./TurnRestoreActions";
 import type { TurnRestore } from "./useTurnRestore";
 import { reviewFile, sourceLabel, type ReviewedFile, type Translate } from "./turnReviewModel";
+import { fileDecision, hasHunkActions } from "./turnReviewSelection";
 
 const HunkRows = memo(function HunkRows({ rows, start, addition }: { rows: string[]; start: number; addition: boolean }) {
   return rows.map((text, index) => (
@@ -16,14 +17,22 @@ const HunkRows = memo(function HunkRows({ rows, start, addition }: { rows: strin
   ));
 });
 
-export function ReviewDiff({ t, hunk }: { t: Translate; hunk: ReviewedFile["hunks"][number] }) {
+export function ReviewDiff({ t, hunk, controls }: {
+  t: Translate;
+  hunk: ReviewedFile["hunks"][number];
+  controls?: { file: TurnReviewFile; hunk: TurnReviewHunk; restore: TurnRestore };
+}) {
   const { removed, added, oldStart, newStart } = hunk;
-  const label = t("turnReview.line").replace("{n}", String(removed.length ? oldStart : newStart));
+  const label = t("turnReview.line").replace("{n}", String(newStart));
+  const covered = controls?.restore.selected.has(controls.file) && hasHunkActions(controls.file);
   return (
     <div className="turn-review-hunk">
-      <div className="turn-review-meta mb-1 flex min-h-6 items-center justify-between gap-1">
+      <div className="turn-review-meta mb-1 flex min-h-6 flex-wrap items-center gap-1">
+        {controls && !covered && <ReviewChoice t={t} {...controls} />}
         <span>{label}</span>
-        <ChangeCounts t={t} additions={added.length} deletions={removed.length} className="turn-review-count" />
+        {covered && <span className="turn-review-tag">{t("turnReview.covered")}</span>}
+        {controls && <ReviewDecision t={t} {...controls} />}
+        <ChangeCounts t={t} additions={added.length} deletions={removed.length} className="turn-review-count ml-auto" />
       </div>
       <div className="turn-review-diff scrollbar-thin" role="group" tabIndex={0} aria-label={label}>
         <div className="min-w-full w-max">
@@ -50,7 +59,7 @@ function FileRow({ t, row, open, toggle, focusRef, restore }: {
   return (
     <li className="min-w-0">
       <div className="flex min-h-10 items-center gap-1">
-        <FileChoice t={t} file={file} restore={restore} />
+        <ReviewChoice t={t} file={file} restore={restore} />
         <button
           type="button" ref={focusRef} onClick={toggle} className="turn-review-button turn-review-file flex-1"
           aria-expanded={open} aria-controls={detailId} title={file.path} aria-label={file.path}
@@ -58,7 +67,7 @@ function FileRow({ t, row, open, toggle, focusRef, restore }: {
           <Icon size={15} strokeWidth={1.5} aria-hidden className={file.kind === "text" ? "text-(--color-accent)" : "text-(--turn-review-muted)"} />
           <span className="min-w-0 flex-1 truncate font-mono">{file.path}</span>
           {!open && <FileMark t={t} file={file} />}
-          {!open && file.status === "restored" ? null : hunks.length > 0
+          {!open && fileDecision(file) ? null : hunks.length > 0
             ? <ChangeCounts t={t} additions={row.additions} deletions={row.deletions} className="turn-review-count" />
             : <span className="turn-review-tag">{t(`turnReview.${file.kind === "text" ? file.change : file.kind}`)}</span>}
           <ChevronRight
@@ -74,10 +83,12 @@ function FileRow({ t, row, open, toggle, focusRef, restore }: {
             <FilePenLine size={14} strokeWidth={1.5} aria-hidden />
             <span>{sourceLabel(file, t)}</span>
             <span className="turn-review-tag">{t(`turnReview.${file.change}`)}</span>
-            {file.status === "restored" && <span>{t("turnReview.restored")}</span>}
+            <ReviewDecision t={t} file={file} restore={restore} />
           </div>
           <FileCondition t={t} file={file} restore={restore} />
-          {hunks.length ? hunks.map((hunk) => <ReviewDiff t={t} hunk={hunk} key={hunk.ref} />) : (
+          {hunks.length ? hunks.map((hunk, index) => (
+            <ReviewDiff t={t} hunk={hunk} key={hunk.ref} controls={{ file, hunk: file.hunks[index]!, restore }} />
+          )) : (
             <div role="note" className="turn-review-notice">
               <FileBox size={15} strokeWidth={1.5} aria-hidden />
               <span>{t("turnReview.noPreview")}{restore.enabled && file.status === "pending" && ` ${t("turnReview.fileOnly")}`}</span>

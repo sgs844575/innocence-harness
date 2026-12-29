@@ -78,8 +78,8 @@ export interface SecureStorage {
   createTempDir(prefix?: string): Promise<string>;
   /** Writes a 0600 file in place (fsync'd). Parent directory is created if needed. */
   writeFile(relativePath: string, content: string | Uint8Array): Promise<string>;
-  /** Atomically installs a 0600 file via temp-write + fsync + rename. */
-  writeFileAtomic(relativePath: string, content: string | Uint8Array): Promise<string>;
+  /** 临时文件写稳后执行可选核验，抛错则放弃原子替换，保留原件。 */
+  writeFileAtomic(relativePath: string, content: string | Uint8Array, beforePublish?: () => Promise<void>): Promise<string>;
   /** Appends to a 0600 file (fsync'd), creating it when missing. */
   appendFile(relativePath: string, content: string | Uint8Array): Promise<string>;
   /**
@@ -291,13 +291,15 @@ export async function openSecureStorage(rootDir: string, options: SecureStorageO
       return absolute;
     },
 
-    async writeFileAtomic(relativePath, content) {
+    async writeFileAtomic(relativePath, content, beforePublish) {
       const absolute = await ensureParent(relativePath);
       const tempRoot = resolveEntry("temp");
       await ensureDirAbsolute(context, tempRoot);
       const tempPath = path.join(tempRoot, `${randomUUID()}.tmp`);
       await openSecureFile(tempPath, "wx", content);
       try {
+        // 临时文件写稳后才做最终核验。核验未通过时只清理本次临时文件。
+        if (beforePublish) await beforePublish();
         await fs.rename(tempPath, absolute);
       } catch (error) {
         await fs.unlink(tempPath).catch(() => undefined);

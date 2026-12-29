@@ -1,5 +1,5 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { FileBox, FileDiff, ShieldCheck, TriangleAlert, X } from "lucide-react";
+import { CodeXml, FileBox, FileDiff, ShieldCheck, TriangleAlert, X } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 import { ReviewDiff } from "./TurnReviewFiles";
 import { reviewHunk, type Translate } from "./turnReviewModel";
@@ -30,13 +30,20 @@ function Approval({ t, title, detail }: {
       {detail.files.map((file) => (
         <li key={file.path}>
           <code dir="ltr" className="font-mono whitespace-pre-wrap">{file.path}</code>
-          <span className="turn-review-note">{t(actions[file.change])}</span>
+          {file.hunks ? file.hunks.map(({ index, line }) => (
+            <span className="turn-review-note" key={index}>
+              {t("turnReview.restorePart")} · {t("turnReview.region").replace("{n}", String(index))} · {t("turnReview.line").replace("{n}", String(line))}
+            </span>
+          )) : <span className="turn-review-note">{t(actions[file.change])}</span>}
         </li>
       ))}
     </ul>
-    <div className="turn-review-notice" role="note">
+    {detail.files.some((file) => !file.hunks) && <div className="turn-review-notice" role="note">
       <FileDiff size={15} strokeWidth={1.5} aria-hidden />{t("turnReview.fileWarn")}
-    </div>
+    </div>}
+    {detail.files.some((file) => file.hunks) && <div className="turn-review-notice" role="note">
+      <CodeXml size={15} strokeWidth={1.5} aria-hidden />{t("turnReview.partWarn")}
+    </div>}
     <Dialog.Description className="turn-review-note">{t("turnReview.keep")}</Dialog.Description>
     <p className="turn-review-note">{t("turnReview.recheck")}</p>
   </>;
@@ -45,14 +52,17 @@ function Approval({ t, title, detail }: {
 function Comparison({ t, detail }: { t: Translate; detail: Extract<Detail, { state: "comparison" }> }) {
   return <>
     <code dir="ltr" className="min-w-0 font-mono whitespace-pre-wrap">{detail.path}</code>
-    <Dialog.Description className="turn-review-note">{t("turnReview.currentNote")}</Dialog.Description>
+    <Dialog.Description className="turn-review-note">
+      {t(detail.partial ? "turnReview.partialNote" : "turnReview.currentNote")}
+    </Dialog.Description>
     {detail.kind === "text" && detail.hunks.length > 0
       ? detail.hunks.map((hunk) => <ReviewDiff key={hunk.ref} t={t} hunk={reviewHunk(hunk)} />)
       : <div role="note" className="turn-review-notice">
           <FileBox size={15} strokeWidth={1.5} aria-hidden />{t("turnReview.noPreview")}
         </div>}
     <div role="note" className="turn-review-notice turn-review-warning">
-      <TriangleAlert size={15} strokeWidth={1.5} aria-hidden />{t("turnReview.overlap")}
+      <TriangleAlert size={15} strokeWidth={1.5} aria-hidden />
+      {t(detail.partial ? "turnReview.partialOverlap" : "turnReview.overlap")}
     </div>
   </>;
 }
@@ -86,7 +96,7 @@ export function TurnRestoreDialog({ t, title, restore, dialog }: {
           <header className="flex shrink-0 items-center gap-2">
             <Icon size={19} strokeWidth={1.5} aria-hidden />
             <Dialog.Title className="min-w-0 flex-1 text-(length:--font-size-heading) font-semibold">
-              {t(approval ? "turnReview.approveQ" : "turnReview.compare")}
+              {t(approval ? "turnReview.approveQ" : dialog.partial ? "turnReview.comparePartial" : "turnReview.compare")}
             </Dialog.Title>
             <Dialog.Close
               className="turn-review-button turn-review-icon" aria-label={t("turnReview.close")}

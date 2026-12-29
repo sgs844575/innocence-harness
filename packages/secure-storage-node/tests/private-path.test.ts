@@ -26,6 +26,20 @@ afterAll(async () => {
 const uniqueRoot = () => path.join(base, `root-${Math.random().toString(36).slice(2)}`);
 
 describe("secure storage paths", () => {
+  it("临时文件写稳后确认是否仍可安装，撤销时原件保持且临时文件清理", async () => {
+    const storage = await openSecureStorage(uniqueRoot(), { dirs: ["temp"] });
+    await storage.writeFileAtomic("record", "old");
+    let staged = false;
+    await expect(storage.writeFileAtomic("record", "new", async () => {
+      const [name] = await storage.listDir("temp");
+      staged = await storage.readTextFile("temp/" + name) === "new" && await storage.readTextFile("record") === "old";
+      throw new Error("Cancelled");
+    })).rejects.toThrow("Cancelled");
+    expect(staged).toBe(true);
+    expect(await storage.listDir("temp")).toEqual([]);
+    expect(await storage.readTextFile("record")).toBe("old");
+  });
+
   it("creates the root and every canonical subpath under the given base dir", async () => {
     const storage = await openSecureStorage(uniqueRoot());
     for (const dir of SECURE_SUBDIRS) {

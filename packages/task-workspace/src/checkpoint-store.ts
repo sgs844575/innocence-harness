@@ -19,7 +19,7 @@ export function assertSafeCheckpointId(checkpointId: string): string {
 
 export interface CheckpointStore {
   /** Atomically persists a checkpoint and returns its absolute path. */
-  write(checkpoint: Checkpoint): Promise<string>;
+  write(checkpoint: Checkpoint, beforePublish?: () => Promise<void>): Promise<string>;
   /** Reads a checkpoint; null when it does not exist. */
   read(checkpointId: string): Promise<Checkpoint | null>;
   /** Checkpoint ids currently on disk, sorted. */
@@ -32,8 +32,9 @@ function checkpointRelativePath(checkpointId: string): string {
 
 export function createCheckpointStore(storage: SecureStorage): CheckpointStore {
   return {
-    async write(checkpoint: Checkpoint): Promise<string> {
-      return storage.writeFileAtomic(checkpointRelativePath(checkpoint.checkpointId), JSON.stringify(checkpoint, null, 2));
+    async write(checkpoint, beforePublish) {
+      const file = checkpointRelativePath(checkpoint.checkpointId);
+      return storage.writeFileAtomic(file, JSON.stringify(checkpoint, null, 2), beforePublish);
     },
 
     async read(checkpointId: string): Promise<Checkpoint | null> {

@@ -162,12 +162,15 @@ function HistoryView({
 }) {
   const [view, setView] = useState<TurnReviewView | null>();
   const [attempt, setAttempt] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
   const loader = useRef(load);
-  function reload() {
-    setView(undefined);
+  function reload(preserve = false) {
+    // 决定生效后保留历史滚动位置和已展开文件。取得新引用之前，旧操作全部锁定。
+    if (preserve) setRefreshing(true);
+    else setView(undefined);
     setAttempt((value) => value + 1);
   }
-  const restore = useTurnRestore({ sessionId, messageId, view, command, onApplied, reload, escape, focusChooser });
+  const restore = useTurnRestore({ sessionId, messageId, view, command, onApplied, refreshing, reload, escape, focusChooser });
   useLayoutEffect(() => { loader.current = load; }, [load]);
   useEffect(() => {
     let current = true;
@@ -177,6 +180,8 @@ function HistoryView({
         if (current) setView(snapshot);
       } catch {
         if (current) setView(null);
+      } finally {
+        if (current) setRefreshing(false);
       }
     }
     void read();

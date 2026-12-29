@@ -14,6 +14,6 @@ export * from "./task-repository.ts";
 export * from "./turn-commit-coordinator.ts";
 export * from "./turn-review-types.ts";
 export { readTurnReviewBytes, TurnReviewReadError } from "./turn-review-bytes.ts";
-export { turnReviewDiff } from "./turn-review-diff.ts";
+export { projectTurnReview, turnReviewDiff } from "./turn-review-diff.ts";
 export { createTurnReviewStore } from "./turn-review-store.ts";
 export { copyTurnReviewArchive } from "./turn-review-transfer.ts";

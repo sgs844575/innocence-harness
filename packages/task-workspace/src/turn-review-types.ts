@@ -13,6 +13,7 @@ export type TurnReviewIdentity = Pick<TurnReviewScope, "sessionId" | "routeId" |
 export const TURN_REVIEW_MAX_FILE_BYTES = 4 * 1024 * 1024;
 export const TURN_REVIEW_MAX_TURN_BYTES = 16 * 1024 * 1024;
 export const TURN_REVIEW_MAX_FILES = 100;
+export const TURN_REVIEW_MAX_HUNKS = 128;
 
 /** 允许调用方将容量和历史保留范围收紧，不放宽存储的固定上限。 */
 export interface TurnReviewLimits {
@@ -45,6 +46,8 @@ export type TurnReviewFile = {
   beforeHash: string | null;
   afterHash: string | null;
   restoration?: "restored" | "uncertain";
+  accepted?: true;
+  hunkDecisions?: { ref: string; state: "accepted" | "restored" }[];
 };
 
 export type StoredTurnReview = TurnReviewScope & {
@@ -67,20 +70,33 @@ export type TurnReviewDiff = {
   hunks: TurnReviewHunk[];
 };
 
+export interface TurnReviewTarget {
+  path: string;
+  refs: readonly string[];
+}
+
 export interface TurnRestoreInput {
   scope: TurnReviewScope;
   version: string;
   paths: readonly string[];
+  parts?: readonly TurnReviewTarget[];
   /** 宿主在发布锁内最后复核一次本次审批、会话和权限。 */
   authorize: () => Promise<boolean>;
   apply: TaskCommandGit["applyAccepted"];
 }
 
 export type TurnRestoreOutcome = "applied" | "stale" | "conflict" | "denied" | "failed" | "uncertain";
+export type TurnDecisionInput = Omit<TurnRestoreInput, "apply"> & {
+  action: "accept" | "reopen";
+  /** 耗时校验和临时文件写入后复核当前读权限与会话状态，不可再申请任何权限。 */
+  revalidate?: () => Promise<boolean>;
+};
+export type TurnDecisionOutcome = "accepted" | "reopened" | "denied" | "stale" | "failed" | "uncertain";
 
 export interface TurnReviewStore {
   save(record: TurnReviewRecord): Promise<void>;
   restore(input: TurnRestoreInput): Promise<TurnRestoreOutcome>;
+  decide(input: TurnDecisionInput): Promise<TurnDecisionOutcome>;
   read(scope: TurnReviewScope): Promise<StoredTurnReview | null>;
   /** 仅查看历史；不能用此身份替代写入前的工作区校验。 */
   get(identity: TurnReviewIdentity): Promise<StoredTurnReview | null>;

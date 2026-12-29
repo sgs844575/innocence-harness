@@ -16,7 +16,8 @@
     border: var(--border-width-hairline) solid var(--color-faint);
     border-radius: calc(var(--radius-control-sm) - var(--focus-ring-width));
   }
-  .turn-review-check[aria-checked="true"] > span {
+  .turn-review-check[aria-checked="true"] > span,
+  .turn-review-check[aria-checked="mixed"] > span {
     background: var(--color-brand);
     border-color: var(--color-brand);
     color: var(--color-inverse);
@@ -41,6 +42,12 @@
   .turn-review-actions .turn-review-notice {
     max-height: 17dvh;
     overflow-y: auto;
+  }
+  .turn-review-controls button {
+    flex: 1;
+    min-height: var(--space-8);
+    padding-inline: var(--space-1);
+    gap: var(--layout-capsule-gap-narrow);
   }
   .turn-review-notice.turn-review-warning svg { color: var(--turn-review-del); }
   .turn-review-notice.turn-review-success svg { color: var(--turn-review-add); }

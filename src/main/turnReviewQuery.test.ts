@@ -221,4 +221,26 @@ describe("从会话实际可见的助手消息读取本轮历史", () => {
     expect(view.files[0]?.hunks[0]?.after).toBe("答".repeat(81000));
     expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThanOrEqual(1024 * 1024);
   }, 30_000);
+
+  it("为区块动作和决定预留空间，先前已选择的文件保持可见且列表顺序不变", async () => {
+    const text = (word: string) => Array.from({ length: 110 }, (_, i) => word + i + "\nkeep " + i + "\n").join("");
+    const changes = Array.from({ length: 72 }, (_, i) => file(text("a"), text("b"), i + ".txt"));
+    const history = await turn("many", changes);
+    expect(history.files[0].hunks).toHaveLength(110);
+    expect(history.files.at(-1)?.kind).toBe("large");
+    const view = await queryTurnReview({ sessionId, messageId: "many" }, async (_query, record, raw) => ({
+      ...raw, version: record.version,
+      files: raw.files.map((item) => ({
+        ...item, id: "x".repeat(43), status: "pending",
+        hunks: item.hunks.map((hunk) => ({ ...hunk, id: "y".repeat(43), status: "accepted" })),
+      })),
+    }), async (record) => ({
+      ...record, files: record.files.map((item, i) => i === changes.length - 1
+        ? { ...item, hunkDecisions: [{ state: "accepted", ref: "prior" }] } : item),
+    }));
+    expect(view.files.map((item) => item.path)).toEqual(changes.map((item) => item.path));
+    expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThanOrEqual(1024 * 1024);
+    expect(view.files.at(-1)?.hunks).toHaveLength(110);
+    expect(view.issues).toEqual([]);
+  }, 30_000);
 });

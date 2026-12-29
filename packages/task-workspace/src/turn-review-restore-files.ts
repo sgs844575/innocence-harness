@@ -70,11 +70,14 @@ export async function workspaceGuard(root: string, files: readonly ReviewEntry[]
   }
   await checkParents();
 
-  return async function matches(target: "original" | "end", report?: ConflictReport): Promise<boolean> {
+  return async function matches(
+    projected: readonly ReviewEntry[], target: "original" | "end", report?: ConflictReport,
+  ): Promise<boolean> {
     try {
+      requireValid(projected.length === files.length && projected.every((item, index) => item.path === files[index].path));
       await checkParents();
       let remaining = LIMITS.maxTurnBytes;
-      for (const file of files) {
+      for (const file of projected) {
         const bytes = await readTurnReviewBytes(root, file.path, remaining);
         remaining -= bytes?.byteLength ?? 0;
         const actual = bytes === null ? null : sha256Bytes(bytes);

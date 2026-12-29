@@ -241,3 +241,17 @@ it("异步任务绑定与数据根迁移期间拒绝批准，未完成的还原�
   expect(ran).toBe(false);
   expect(await applying).toEqual({ state: "applied" });
 }, 30_000);
+
+it("接受与重新审查写入本轮记录期间互斥，结束后释放且工作区始终不变", async () => {
+  for (const action of ["accept", "reopen"] as const) {
+    const view = await host.query(query());
+    const command = { ...query(), action, version: view.version!, fileIds: [view.files[0].id!] };
+    const updating = host.command(1, command);
+    expect(host.busy(sessionId)).toBe(true);
+    await expect(host.transition(sessionId, async () => {})).rejects.toThrow();
+    expect(await host.command(2, command)).toEqual({ state: "error", reason: "stale" });
+    expect(await updating).toEqual({ state: action === "accept" ? "accepted" : "reopened" });
+    expect(host.busy(sessionId)).toBe(false);
+    expect(await read()).toBe("new\n");
+  }
+}, 30_000);

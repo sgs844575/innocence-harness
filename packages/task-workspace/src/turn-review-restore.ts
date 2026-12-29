@@ -1,22 +1,17 @@
 import type { SecureStorage } from "@innocenceharness/secure-storage-node";
 import type { TaskApplyConflict, TaskApplyJournalHook } from "@innocenceharness/task-core";
 import { sha256Bytes } from "./content-store.ts";
+import { requireValid, revised, validHash, type ReviewEntry } from "./turn-review-manifest.ts";
 import {
-  LIMITS, requireValid, restorationState, validHash, type ReviewCheckpoint, type ReviewEntry,
-} from "./turn-review-manifest.ts";
+  authorized, copySelection, projectRestore, reviewPlan, type ReviewPorts, type Selection,
+} from "./turn-review-decisions.ts";
 import { restoreGuard, workspaceGuard } from "./turn-review-restore-files.ts";
 import { mutate } from "./turn-review-storage.ts";
-import type { TurnRestoreInput, TurnRestoreOutcome, TurnReviewScope } from "./turn-review-types.ts";
-
-interface RestorePorts {
-  read(scope: TurnReviewScope): Promise<ReviewCheckpoint | null>;
-  publish(snapshot: ReviewCheckpoint): Promise<void>;
-  content(hash: string): Promise<Uint8Array>;
-}
+import type { TurnRestoreInput, TurnRestoreOutcome } from "./turn-review-types.ts";
 
 /** 轮末对象本身就是这次事务的备份。先核对精确字节，不能用同名对象的存在代替验证。 */
 function restoreJournal(
-  root: string, files: readonly ReviewEntry[], ports: RestorePorts, verifyPending: () => Promise<boolean>,
+  root: string, files: readonly ReviewEntry[], content: ReviewPorts["content"], verifyPending: () => Promise<boolean>,
 ) {
   const backups = new Set<string>();
   const touched = new Set<string>();
@@ -26,7 +21,7 @@ function restoreJournal(
     async backup(name, data) {
       const file = files.find((item) => item.path === name);
       requireValid(file?.afterHash && file.afterHash === sha256Bytes(data));
-      requireValid(Buffer.compare(await ports.content(file.afterHash), data) === 0);
+      requireValid(Buffer.compare(await content(file.afterHash), data) === 0);
       backups.add(name);
       return file.afterHash;
     },
@@ -53,41 +48,26 @@ function restoreJournal(
   return { hook, touched, completed: () => completed };
 }
 
-async function authorized(authorize: TurnRestoreInput["authorize"]): Promise<boolean> {
-  try {
-    return typeof authorize === "function" && await authorize() === true;
-  } catch {
-    return false;
-  }
-}
-
 async function restoreLocked(
-  input: TurnRestoreInput, privateRoot: string, ports: RestorePorts,
+  input: Selection & Pick<TurnRestoreInput, "apply">, privateRoot: string, ports: ReviewPorts,
 ): Promise<TurnRestoreOutcome> {
   const { scope, paths, version } = input;
-  const selected = new Set(paths);
-  if (scope.routeId !== "main" || scope.turnId.startsWith("fork_") || !validHash(version) ||
-      !paths.length || paths.length !== selected.size) return "stale";
-  const original = await ports.read(scope);
-  if (!original || original.version !== version || original.expired ||
-      original.issues.some((issue) => issue === "interrupted" || issue === "limit" || issue === "storage")) return "stale";
-  if (original.files.some((file) => file.restoration === "uncertain")) return "uncertain";
-  const files: ReviewEntry[] = [];
-  for (const name of selected) {
-    const file = original.files.find((item) => item.path === name);
-    if (!file || file.restoration) return "stale";
-    files.push(file);
-  }
+  const plan = await reviewPlan(input, "restore", ports);
+  if (typeof plan === "string") return plan;
+  const { original } = plan;
   const root = original.workspaceRoot;
-  const matches = await workspaceGuard(root, files, privateRoot).catch(() => null);
-  if (!matches) return "conflict";
+  const check = await workspaceGuard(root, plan.selected, privateRoot).catch(() => null);
+  if (!check) return "conflict";
   if (!await authorized(input.authorize)) return "denied";
   if ((await ports.read(scope))?.version !== version) return "stale";
+  const { files, content } = await projectRestore(plan, input, ports);
+  const matches = check.bind(undefined, files);
   if (!await matches("end")) return "conflict";
 
-  const pending = restorationState(original, selected, "uncertain");
+  const pending = revised(original, original.files.map((file) =>
+    paths.includes(file.path) ? { ...file, restoration: "uncertain" } : file));
   const isPending = async () => (await ports.read(scope))?.version === pending.version;
-  const journal = restoreJournal(root, files, ports, async () => await isPending() && await matches("end"));
+  const journal = restoreJournal(root, files, content, async () => await isPending() && await matches("end"));
   const available = new Set(files.map((file) => file.hash).filter(validHash));
   let conflicts: TaskApplyConflict[] = [];
   let success = false;
@@ -106,7 +86,7 @@ async function restoreLocked(
       files: files.map(({ path, hash, afterHash }) => ({ path, expectedHash: afterHash, restoreHash: hash })),
       readContent: (hash) => {
         requireValid(available.has(hash));
-        return ports.content(hash);
+        return content(hash);
       },
       journal: journal.hook,
     });
@@ -123,7 +103,7 @@ async function restoreLocked(
     if (current?.version !== pending.version) return "uncertain";
     if (success) {
       if (!await matches("original")) return "uncertain";
-      await ports.publish(restorationState(original, selected, "restored"));
+      await ports.publish(plan.next);
       return "applied";
     }
     if (!await matches("end", { conflicts, touched: journal.touched })) return "uncertain";
@@ -136,16 +116,13 @@ async function restoreLocked(
 }
 
 export async function restoreTurn(
-  storage: SecureStorage, input: TurnRestoreInput, ports: RestorePorts,
+  storage: SecureStorage, input: TurnRestoreInput, ports: ReviewPorts,
 ): Promise<TurnRestoreOutcome> {
   let outcome: TurnRestoreOutcome | undefined;
   try {
-    if (!Array.isArray(input.paths) || input.paths.length > LIMITS.maxFiles) return "stale";
-    const { sessionId, routeId, turnId, workspaceRoot } = input.scope;
-    const request = {
-      scope: { sessionId, routeId, turnId, workspaceRoot }, version: input.version, paths: [...input.paths],
-      authorize: input.authorize, apply: input.apply,
-    };
+    const selection = copySelection(input);
+    if (!selection) return "stale";
+    const request = { ...selection, apply: input.apply };
     return await mutate(storage, async () => {
       outcome = await restoreLocked(request, storage.root, ports);
       return outcome;

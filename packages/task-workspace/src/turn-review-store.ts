@@ -10,6 +10,7 @@ import {
 import { checkedReviewStorage, mutate } from "./turn-review-storage.ts";
 import { references, retentionPlan } from "./turn-review-retention.ts";
 import { restoreTurn } from "./turn-review-restore.ts";
+import { decideTurn, verifyDecisions, type ReviewPorts } from "./turn-review-decisions.ts";
 import type { TurnReviewIdentity, TurnReviewLimits, TurnReviewStore } from "./turn-review-types.ts";
 
 async function guarded<T>(action: () => Promise<T>): Promise<T> {
@@ -66,15 +67,16 @@ export function createTurnReviewStore(privateRoot: SecureStorage, options: Parti
   }
 
   async function verify(snapshot: ReviewCheckpoint) {
-    const binary = new Map<string, boolean>();
+    const values = new Map<string, Uint8Array>();
     for (const [hash, size] of references([snapshot])) {
       const data = await content(hash);
       requireValid(data.byteLength === size);
-      binary.set(hash, looksBinary(data));
+      values.set(hash, data);
     }
     for (const file of snapshot.files) {
-      requireValid(file.binary === (file.hash ? binary.get(file.hash) : false));
+      requireValid(file.binary === (file.hash ? looksBinary(values.get(file.hash)!) : false));
     }
+    await verifyDecisions(snapshot, async (hash) => values.get(hash)!);
   }
 
   async function verified(identity: TurnReviewIdentity, root?: string) {
@@ -92,8 +94,8 @@ export function createTurnReviewStore(privateRoot: SecureStorage, options: Parti
     return snapshot && publicReview(snapshot);
   }
 
-  async function publish(snapshot: ReviewCheckpoint) {
-    await checkpoints.write(snapshot);
+  async function publish(snapshot: ReviewCheckpoint, beforePublish?: () => Promise<void>) {
+    await checkpoints.write(snapshot, beforePublish);
     const saved = await load(snapshot.checkpointId, snapshot.taskId);
     requireValid(saved?.version === snapshot.version);
   }
@@ -140,12 +142,14 @@ export function createTurnReviewStore(privateRoot: SecureStorage, options: Parti
     });
   }
 
+  const ports: ReviewPorts = {
+    read: (scope) => verified(scope, rootOf(scope.workspaceRoot)), publish, content,
+  };
   return {
     get: (identity) => guarded(() => lookup(identity)),
     read: (scope) => guarded(() => lookup(scope, rootOf(scope.workspaceRoot))),
-    restore: (input) => restoreTurn(storage, input, {
-      read: (scope) => verified(scope, rootOf(scope.workspaceRoot)), publish, content,
-    }),
+    restore: (input) => restoreTurn(storage, input, ports),
+    decide: (input) => decideTurn(storage, input, ports),
     content: (hash) => guarded(() => content(hash)),
     save: (record) => guarded(() => {
       // 在首次异步操作前复制调用方提供的可变字节及身份。

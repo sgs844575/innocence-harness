@@ -80,7 +80,8 @@ export function createTurnRestoreHost(options: Options) {
   const service = createTurnRestoreService(ports);
   return {
     query: (query: TurnReviewQuery) => queryTurnReview(
-      query, (scope, record, view) => service.decorate(scope, record, view), (record) => filterTurnReview(options, record),
+      query, (scope, record, view, store) => service.decorate(scope, record, view, store),
+      (record) => filterTurnReview(options, record),
     ),
     busy,
     /** 任务查找与数据根迁移均为异步操作，从进入到完成期间都不能启动新的还原。 */
@@ -98,16 +99,18 @@ export function createTurnRestoreHost(options: Options) {
     async command(owner: number, request: TurnReviewCommand): Promise<TurnReviewResult> {
       if (closing.signal.aborted) return { state: "error", reason: "unavailable" };
       const approving = request?.action === "answer" && request.approve === true;
+      // 接受和重新审查只更新私有记录，也需要与删除、重发、切根以及同轮的其他提交互斥。
+      const mutating = approving || request?.action === "accept" || request?.action === "reopen";
       const session = request?.sessionId;
-      if (approving && writes.has(session)) return { state: "error", reason: "stale" };
+      if (mutating && writes.has(session)) return { state: "error", reason: "stale" };
       try {
         const operation = service.command(owner, request);
-        if (approving) writes.set(session, operation);
+        if (mutating) writes.set(session, operation);
         return await operation;
       } catch {
         return { state: "error", reason: approving ? "uncertain" : "unavailable" };
       } finally {
-        if (approving) writes.delete(session);
+        if (mutating) writes.delete(session);
       }
     },
     async dispose() {

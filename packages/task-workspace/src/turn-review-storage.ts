@@ -2,9 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { checkedFilePath, type SecureStorage } from "@innocenceharness/secure-storage-node";
 import { acquireFileLock } from "./workspace-lock.ts";
-import { LIMITS, requireValid } from "./turn-review-manifest.ts";
-
-const MAX_MANIFEST_BYTES = 1024 * 1024;
+import { LIMITS, MAX_MANIFEST_BYTES, requireValid } from "./turn-review-manifest.ts";
 
 /** 受管根由宿主负责，目录内仍逐段核对，不经链接读写、删除或跟随特殊文件。 */
 export function checkedReviewStorage(storage: SecureStorage): SecureStorage {
@@ -60,12 +58,12 @@ export function checkedReviewStorage(storage: SecureStorage): SecureStorage {
       }
       return raw;
     },
-    async writeFileAtomic(relative, content) {
+    async writeFileAtomic(relative, content, beforePublish) {
       const limit = relative.startsWith("checkpoints/") ? MAX_MANIFEST_BYTES : LIMITS.maxFileBytes;
       requireValid(Buffer.byteLength(content) <= limit);
       await regular(relative, limit);
       await directory("temp");
-      return storage.writeFileAtomic(relative, content);
+      return storage.writeFileAtomic(relative, content, beforePublish);
     },
     async createFileExclusive(relative, content) {
       await checkedFilePath(storage.root, relative);

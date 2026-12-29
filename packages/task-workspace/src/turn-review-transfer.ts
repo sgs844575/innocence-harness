@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { checkedFilePath, type SecureStorage } from "@innocenceharness/secure-storage-node";
 import { sha256Bytes } from "./content-store.ts";
-import { LIMITS, requireValid, validHash, validateCheckpoint } from "./turn-review-manifest.ts";
+import { verifyDecisions } from "./turn-review-decisions.ts";
+import { LIMITS, MAX_MANIFEST_BYTES, requireValid, validHash, validateCheckpoint } from "./turn-review-manifest.ts";
 import { references } from "./turn-review-retention.ts";
 import { sha256Hex } from "./workspace-lock.ts";
 
@@ -29,7 +30,7 @@ async function inventory(root: string, key: string) {
   const sequences = new Set<number>();
   for (const name of names) {
     requireValid(/^[a-f0-9]{64}\.json$/.test(name));
-    const input = (await bytes(root, key + "/checkpoints/" + name, 1024 * 1024)).toString();
+    const input = (await bytes(root, key + "/checkpoints/" + name, MAX_MANIFEST_BYTES)).toString();
     const data = JSON.parse(input);
     requireValid(sha256Hex(data.taskId) === key && JSON.stringify(data, null, 2) === input);
     const snapshot = validateCheckpoint(data, name.slice(0, -5), data.taskId);
@@ -57,7 +58,10 @@ async function inspectTarget(root: string, key: string) {
   for (const dir of ["temp", "locks"]) {
     if (names.includes(dir)) requireValid(!(await entries(root, key + "/" + dir)).length);
   }
-  const { objects } = await inventory(root, key);
+  const { objects, snapshots } = await inventory(root, key);
+  for (const snapshot of snapshots) {
+    await verifyDecisions(snapshot, (hash) => bytes(root, key + "/objects/" + hash, objects.get(hash)!));
+  }
   for (const name of await entries(root, key + "/objects")) {
     requireValid(validHash(name) && objects.has(name));
     requireValid(sha256Bytes(await bytes(root, key + "/objects/" + name, objects.get(name)!)) === name);
@@ -87,6 +91,8 @@ export async function copyTurnReviewArchive(source: string, target: SecureStorag
       await target.writeFileAtomic(relative + "/objects/" + hash, content);
     }
     for (const item of snapshot.snapshots) {
+      // 迁移的是原始两侧字节，不持久化中间投影。安装前还须能从副本复算已决定的区块。
+      await verifyDecisions(item, (hash) => bytes(staged, "objects/" + hash, snapshot.objects.get(hash)!));
       await target.writeFileAtomic(relative + "/checkpoints/" + item.checkpointId + ".json", JSON.stringify(item, null, 2));
     }
     const existing = await inspectTarget(target.root, key);

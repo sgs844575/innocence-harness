@@ -43,8 +43,8 @@ export function TurnReviewSources({ t, title, files, writable, busy }: {
                 </li>
               ))}
             </ul>}
-            <p className="turn-review-note">{t(writable ? "turnReview.keep" : "turnReview.readNote")}</p>
-            {writable && <p className="turn-review-note">{t("turnReview.restoreGuard")}</p>}
+            <p className="turn-review-note">{t(writable ? "turnReview.keepHistory" : "turnReview.readNote")}</p>
+            {writable && <p className="turn-review-note">{t("turnReview.acceptHint")} {t("turnReview.restoreGuard")}</p>}
           </div>
           <footer className="flex shrink-0 justify-end">
             <Dialog.Close ref={done} className="turn-review-button turn-review-primary">{t("turnReview.done")}</Dialog.Close>

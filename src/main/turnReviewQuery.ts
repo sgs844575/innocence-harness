@@ -5,6 +5,8 @@ import { sessionTurnId } from "./sessionTurnIdentity";
 import { getSession, requireSessionHistory, turnReviews } from "./sessions";
 
 const MAX_VIEW_BYTES = 1024 * 1024;
+// 每个已选或可选区块最多增加一个 43 字符的操作标识和一条决定。
+const HUNK_ACTION_BYTES = 84;
 const saveFailed = new WeakSet<ChatMessage>();
 
 /** 限定已由宿主登记的主路由。取消、删除或已移除的历史不能迟到落盘。 */
@@ -28,12 +30,16 @@ async function viewOf(record: StoredTurnReview, store: TurnReviewStore): Promise
   }));
   // 预留响应头、提示以及每条路径，超出预算只省略预览，保留完整的文件清单。
   let remaining = MAX_VIEW_BYTES - Buffer.byteLength(JSON.stringify(files)) - (files.length + 1) * 256;
-  for (const [index, file] of record.files.entries()) {
+  // 优先为先前已处理的区块留出预览空间。即使其他路径的可见性改变，也不打乱原始文件列表。
+  const order = [...record.files.entries()].sort(([, a], [, b]) =>
+    Number(!!b.hunkDecisions?.length) - Number(!!a.hunkDecisions?.length));
+  for (const [index, file] of order) {
     const { path, beforeHash, afterHash } = file;
     const before = beforeHash === null ? null : await store.content(beforeHash);
     const after = afterHash === null ? null : await store.content(afterHash);
     const diff = turnReviewDiff(path, before, after);
-    const size = Buffer.byteLength(JSON.stringify(diff));
+    const actions = before && after && diff.hunks.length > 1 ? HUNK_ACTION_BYTES * diff.hunks.length : 0;
+    const size = Buffer.byteLength(JSON.stringify(diff)) + actions;
     if (size <= remaining) {
       remaining -= size;
       files[index] = { ...files[index]!, kind: diff.kind, hunks: diff.hunks };
@@ -58,7 +64,9 @@ export function resolveTurnReview(request: TurnReviewQuery) {
   return { session, message, turnId, inherited, failed: saveFailed.has(message) };
 }
 
-type Decorate = (query: TurnReviewQuery, record: StoredTurnReview, view: TurnReviewView) => Promise<TurnReviewView>;
+type Decorate = (
+  query: TurnReviewQuery, record: StoredTurnReview, view: TurnReviewView, store: TurnReviewStore,
+) => Promise<TurnReviewView>;
 type Filter = (record: StoredTurnReview) => Promise<StoredTurnReview>;
 
 /** 历史差异只取前后两份快照，当前状态另由可选的主机端口判定。 */
@@ -74,7 +82,7 @@ export async function queryTurnReview(request: TurnReviewQuery, decorate?: Decor
       const original = await viewOf(record, store);
       if (!decorate || inherited) return original;
       // 工作区离线或当前权限不可核实时，历史仍可回看。
-      return decorate(request, record, original).catch(() => original);
+      return decorate(request, record, original, store).catch(() => original);
     });
     if (!view) return empty;
     if (requireSessionHistory(sessionId) !== session || !session.messages.includes(message)) throw new Error();

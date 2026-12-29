@@ -58,12 +58,12 @@ describe("整文件审查", () => {
     const panel = render(<TurnReviewPanel {...props} />);
     await screen.findByText("later");
     expect(screen.getByText("只读")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "还原文件…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /还原|接受|重新审查/ })).toBeNull();
     const files: TurnReviewFile[] = [{ ...modified, id: undefined, status: "unavailable" }];
     panel.rerender(<TurnReviewPanel {...props} command={commandPort()} load={async () => ({ ...snapshot, files })} />);
     await screen.findByText("later");
     expect(screen.getByText("只读")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "还原文件…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /还原|接受|重新审查/ })).toBeNull();
   });
 
   it.each<Partial<TurnReviewView>>([
@@ -74,7 +74,7 @@ describe("整文件审查", () => {
     await screen.findByText("later");
     expect(screen.getByText("只读")).toBeVisible();
     expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(screen.queryByRole("button", { name: /还原文件|查看当前差异/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /还原|查看当前差异|接受|重新审查/ })).toBeNull();
   });
 
   it("按文件选择，筛选隐藏选择后停止整组提交，显示所选及逐级清除", async () => {
@@ -85,8 +85,9 @@ describe("整文件审查", () => {
     await screen.findByText("later");
     expect(screen.queryByText("只读")).toBeNull();
     expect(screen.getAllByRole("checkbox")).toHaveLength(3);
-    expect(restore()).toBeDisabled();
-    expect(screen.queryByRole("button", { name: /接受|重新审查|还原区块/ })).toBeNull();
+    expect(button("还原所选…")).toBeDisabled();
+    expect(button("接受所选")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /重新审查|还原区块/ })).toBeNull();
     fireEvent.click(checkbox());
     fireEvent.click(checkbox(created.path));
     expect(screen.getByText("已选 2 个文件")).toBeVisible();
@@ -94,6 +95,7 @@ describe("整文件审查", () => {
     fireEvent.change(field, { target: { value: "SRC/" } });
     expect(screen.getByText("包含 1 个隐藏项")).toBeVisible();
     expect(restore()).toBeDisabled();
+    expect(button("接受所选")).toBeDisabled();
     fireEvent.click(restore());
     expect(command).not.toHaveBeenCalled();
     fireEvent.click(button("显示所选"));
@@ -111,7 +113,7 @@ describe("整文件审查", () => {
     expect(outer).toHaveBeenCalledOnce();
   });
 
-  it.each(["清空选择", "还原文件…"])("在操作栏的%s上按 Esc 清除选择后仍可继续退出", async (label) => {
+  it.each(["清空选择", "还原文件…", "接受所选"])("在操作栏的%s上按 Esc 清除选择后仍可继续退出", async (label) => {
     const outer = vi.fn();
     render(<div onKeyDown={outer}><TurnReviewPanel {...props} command={commandPort()} /></div>);
     await screen.findByText("later");
@@ -181,7 +183,8 @@ describe("整文件审查", () => {
     expect(screen.getByText("later")).toBeVisible();
     expect(screen.getByText(/已更新工作区/)).toBeVisible();
     expect(screen.getAllByRole("checkbox")).toHaveLength(1);
-    expect(restore()).toBeDisabled();
+    expect(button("还原所选…")).toBeDisabled();
+    expect(button("接受所选")).toBeDisabled();
   });
 
   it("冲突明确阻止所选组，按需对照轮末与当前，仅传目标标识，不展示写入口", async () => {
