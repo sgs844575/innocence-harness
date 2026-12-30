@@ -8,12 +8,14 @@ import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-met
 import { createMockProvider, type MockTurn } from "@innocenceharness/provider-mock";
 import { FsPlugin } from "@innocenceharness/tools-fs";
 import { ShellPlugin } from "@innocenceharness/tools-shell";
+import { checkMissingMeterRows } from "./helpers/meterRows";
 import {
   BUILTIN_FALLBACK_PROMPT,
   DEFAULT_SETTINGS,
   HarnessRuntime,
   IN_FLIGHT_BUILD_DISPOSE_TIMEOUT_MS,
   decodeTranscript,
+  encodeContextUsage,
   encodeTurnV2,
   staticSpineSuite,
   type AskResponse,
@@ -214,7 +216,7 @@ describe("HarnessRuntime", () => {
     expect(recorded.errors).toEqual([]);
 
     const file = path.join(persistDir, "sess-1.jsonl");
-    const rows = await readRows(file);
+    const rows = checkMissingMeterRows(await readRows(file), 1);
     expect(rows).toHaveLength(2);
     // 先行快照：仅用户消息、无 completion（轮仍在进行，提示词已落盘）。
     expect(rows[0]).toMatchObject({ type: "turn-v2", turnId: "msg_t1" });
@@ -247,7 +249,7 @@ describe("HarnessRuntime", () => {
     await chatTurn(runtime, "sess-realtime", "读一下", "msg_rt");
 
     const file = path.join(persistDir, "sess-realtime.jsonl");
-    const rows = await readRows(file);
+    const rows = checkMissingMeterRows(await readRows(file), 2, "tools");
     // 用户快照行 + 工具事件边界快照（≥1）+ 终稿行；全部同 turnId。
     expect(rows.length).toBeGreaterThanOrEqual(3);
     expect(new Set(rows.map((r) => r.turnId))).toEqual(new Set(["msg_rt"]));
@@ -277,7 +279,7 @@ describe("HarnessRuntime", () => {
     await chatTurn(runtime, "sess-delta", "读一下", "msg_delta");
 
     const file = path.join(persistDir, "sess-delta.jsonl");
-    const rows = await readRows(file);
+    const rows = checkMissingMeterRows(await readRows(file), 4, "tools");
     // 先行用户快照 + 首个历史边界整轮快照（reset）+ 其后每轮新增的增量行
     // （含收尾行；空边界不落行，IO 交错只会改变增量行的切分，不减内容）。
     expect(rows[0]!.messages).toEqual([
@@ -310,10 +312,17 @@ describe("HarnessRuntime", () => {
     const recorded: Recorded = emptyRecorded();
     const treeRoot = await fs.mkdtemp(path.join(os.tmpdir(), "innocence-heal-"));
     const goodFile = path.join(treeRoot, "sess-heal.jsonl");
-    // 首次解析用于读取新会话。随后两次写入（提示快照和首个边界快照）才故障，
-    // 游标不推进，恢复后下一边界以整轮快照补齐。
+    // 只让提示快照和首个边界快照故障。按行类型区分，不能把新增的计量行当成历史边界。
     await fs.writeFile(path.join(treeRoot, "blocked"), "not a dir", "utf8");
-    let resolves = 0;
+    const append = fs.appendFile;
+    let failures = 0;
+    const spy = vi.spyOn(fs, "appendFile").mockImplementation((...args: Parameters<typeof fs.appendFile>) => {
+      if (args[0] === goodFile && failures < 2 && JSON.parse(String(args[1])).type === "turn-v2") {
+        failures++;
+        args[0] = path.join(treeRoot, "blocked", "sess-heal.jsonl");
+      }
+      return append(...args);
+    });
     const runtime = new HarnessRuntime({
       ...runtimeOptions(
         [
@@ -325,15 +334,17 @@ describe("HarnessRuntime", () => {
         recorded,
       ),
       persistDir: undefined,
-      transcriptFileFor: (_sessionId, _routeId) => {
-        resolves += 1;
-        return resolves === 2 || resolves === 3 ? path.join(treeRoot, "blocked", "sess-heal.jsonl") : goodFile;
-      },
+      transcriptFileFor: () => goodFile,
     });
 
-    await chatTurn(runtime, "sess-heal", "读一下", "msg_heal");
+    try {
+      await chatTurn(runtime, "sess-heal", "读一下", "msg_heal");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(failures).toBe(2);
 
-    const rows = await readRows(goodFile);
+    const rows = checkMissingMeterRows(await readRows(goodFile), 3, "repair");
     // 自愈路径：首行即整轮快照（含提示词），其后的新增走增量（切分随 IO
     // 交错而变，但内容无损）。
     expect(rows[0]!.type).toBe("turn-v2");
@@ -366,7 +377,7 @@ describe("HarnessRuntime", () => {
       await runtime.send({ sessionId: "sess-tree", routeId: "main", taskId: "", text: "问", messageId: "t-tree-main" });
       await runtime.send({ sessionId: "sess-tree", routeId: "child", taskId: "", text: "子问", messageId: "t-tree-child" });
 
-      const mainRows = await readRows(mainFile);
+      const mainRows = checkMissingMeterRows(await readRows(mainFile), 1);
       expect(mainRows.map((r) => r.turnId)).toEqual(["t-tree-main", "t-tree-main"]);
       const childRows = await readRows(path.join(path.dirname(mainFile), "sess-tree_child.jsonl"));
       expect(childRows.map((r) => r.type)).toEqual(["turn-v3", "turn-v3"]);
@@ -600,7 +611,7 @@ describe("HarnessRuntime", () => {
 
     expect(seenRequests[0]).toEqual(["第一问", "第一答", "第二问"]); // 模型拿到完整上下文且本轮仅一次
     const raw = await fs.readFile(path.join(persistDir, "sess-restart.jsonl"), "utf8");
-    const records = raw.trim().split("\n").map((line) => JSON.parse(line));
+    const records = checkMissingMeterRows(raw.trim().split("\n").map((line) => JSON.parse(line)), 2);
     // 实时契约：每轮先落用户快照行，终稿行同 turnId 替换（解码不重复）。
     expect(records.map((r) => r.turnId)).toEqual(["turn-1", "turn-1", "turn-2", "turn-2"]);
     expect(records.map((r) => r.messages.length)).toEqual([1, 2, 1, 2]); // 快照仅用户，终稿整轮
@@ -1450,7 +1461,7 @@ describe("HarnessRuntime route cache", () => {
     // Main transcript carries ONLY the main route's rows (user snapshot +
     // final turn-v2, same turnId — realtime contract).
     const mainRaw = await fs.readFile(path.join(persistDir, "routes-1.jsonl"), "utf8");
-    const mainRows = await readRows(path.join(persistDir, "routes-1.jsonl"));
+    const mainRows = checkMissingMeterRows(await readRows(path.join(persistDir, "routes-1.jsonl")), 1);
     expect(mainRows.map((r) => r.type)).toEqual(["turn-v2", "turn-v2"]);
     expect(mainRows.map((r) => r.turnId)).toEqual(["turn-main", "turn-main"]);
     expect(mainRows.at(-1)!.completion).toBeDefined();
@@ -1511,7 +1522,7 @@ describe("HarnessRuntime route cache", () => {
     await runtime.send({ sessionId: "task-main-1", routeId: "main", taskId: "t8", text: "主路由任务轮", messageId: "turn-task-main" });
 
     const file = path.join(persistDir, "task-main-1.jsonl");
-    const rows = await readRows(file);
+    const rows = checkMissingMeterRows(await readRows(file), 1);
     expect(rows).toHaveLength(2);
     const record = rows.at(-1)!;
     expect(record.type).toBe("turn-v2");
@@ -1707,13 +1718,18 @@ describe("HarnessRuntime context usage metering", () => {
     },
   };
 
-  it.each([true, false])("主路由压缩后重启仍保留原文和本轮完成记录（摘要有用量 %s）", async (metered) => {
-    const sessionId = `sess-compaction-${metered}`;
+  const scenarios = [[true, false], [false, false], [true, true], [false, true]];
+  it.each(scenarios)("压缩后重启保留原文和本轮记录（摘要有用量 %s，历史计量完整 %s）", async (metered, known) => {
+    const sessionId = "sess-compaction-" + metered + "-" + known;
     const file = path.join(persistDir, `${sessionId}.jsonl`);
+    const previous = known ? encodeContextUsage({
+      inputTokens: 1000, breakdown: { systemPrompt: 100, skills: 0, systemTools: 0, mcpTools: 0, messages: 900, other: 0 },
+      cache: { inputTokens: 6000, cachedInputTokens: 600, coverage: { version: 1, reported: 6, requests: 6 } },
+    }, "initial") : "";
     const seed = Array.from({ length: 6 }, (_, index) => encodeTurnV2(`seed-${index}`, "initial", [
       { role: "user", parts: [{ type: "text", text: `Prompt ${index}` }] },
       { role: "assistant", parts: [{ type: "text", text: "Long reply. ".repeat(100) }] },
-    ])).join("");
+    ])).join("") + previous;
     await fs.writeFile(file, seed, "utf8");
     const recorded = emptyRecorded();
     const step = (delta: string, finish: MockStreamPart): MockStreamPart[] => [
@@ -1730,6 +1746,17 @@ describe("HarnessRuntime context usage metering", () => {
     try {
       await chatTurn(runtime, sessionId, "Next prompt.", "shortened");
       expect(recorded.errors).toEqual([]);
+      expect(recorded.contextUsages).toHaveLength(1);
+      expect(recorded.contextUsages[0]!.snapshot).toMatchObject({
+        inputTokens: 500, contextWindow: 1000,
+        cache: {
+          inputTokens: (known ? 6000 : 0) + (metered ? 1000 : 500),
+          cachedInputTokens: (known ? 600 : 0) + (metered ? 500 : 250),
+        },
+      });
+      expect(recorded.contextUsages[0]!.snapshot.cache.coverage).toEqual(known
+        ? { version: 1, reported: metered ? 8 : 7, requests: 8 }
+        : { version: 1, reported: metered ? 2 : 1, legacy: true });
       const memory = built.sessions.get(`${sessionId}:main`)!.history;
       expect(memory.length).toBeLessThan(12);
       expect(memory[0]?.parts[0]).toMatchObject({ text: expect.stringContaining("Compact summary.") });
@@ -1792,8 +1819,14 @@ describe("HarnessRuntime context usage metering", () => {
       }]);
       const file = path.join(persistDir, `${sessionId}.jsonl`);
       expect((await lastRow(file)).completion).toEqual(recorded.completions[0]);
-      const { history } = decodeTranscript(await fs.readFile(file, "utf8"));
+      const { history, contextUsage } = decodeTranscript(await fs.readFile(file, "utf8"));
       expect(history.filter((message) => message.completion).map((message) => message.completion)).toEqual(recorded.completions);
+      expect(recorded.contextUsages).toHaveLength(2);
+      expect(contextUsage).toEqual({
+        ...recorded.contextUsages[0]!.snapshot,
+        cache: { inputTokens: 500, cachedInputTokens: 250, coverage: { version: 1, reported: 1, requests: 2 } },
+      });
+      expect(recorded.contextUsages[1]!.snapshot).toEqual(contextUsage);
     } finally {
       await runtime.disposeAll();
     }
@@ -1824,31 +1857,29 @@ describe("HarnessRuntime context usage metering", () => {
 
     expect(recorded.completed).toBe(1);
     expect(recorded.errors).toEqual([]);
-    // 两次模型步 → 两个富化后的钩子事件：会话级缓存累计跨事件递增
-    //（步级 100/50 与 200/50，基数 10/10 → 首事件 110/60，末事件 310/110）。
+    // 两个真实模型步进入累计。旧基数 10/10 未区分缺报与零，既不参与计算也不推测总次数。
+    const first = { inputTokens: 100, cachedInputTokens: 50, coverage: { version: 1, reported: 1, legacy: true } };
+    const total = { inputTokens: 300, cachedInputTokens: 100, coverage: { version: 1, reported: 2, legacy: true } };
     expect(recorded.contextUsages).toHaveLength(2);
     expect(recorded.contextUsages[0]!.sessionId).toBe("sess-meter");
-    expect(recorded.contextUsages[0]!.snapshot.cache).toEqual({ inputTokens: 110, cachedInputTokens: 60 });
-    expect(recorded.contextUsages[1]!.snapshot.cache).toEqual({ inputTokens: 310, cachedInputTokens: 110 });
+    expect(recorded.contextUsages[0]!.snapshot.cache).toEqual(first);
+    expect(recorded.contextUsages[1]!.snapshot.cache).toEqual(total);
     // contextWindow 从模型目录按步的 modelId 解析附加。
     expect(recorded.contextUsages[1]!.snapshot.contextWindow).toBe(1000);
     expect(recorded.contextUsages[1]!.snapshot.modelId).toBe("meter-model");
     // 步级真实输入不被累计值覆盖。
     expect(recorded.contextUsages[1]!.snapshot.inputTokens).toBe(200);
-    expect(contextUsageBaseFor).toHaveBeenCalledWith("sess-meter");
+    expect(contextUsageBaseFor).toHaveBeenCalledExactlyOnceWith("sess-meter");
     // 会话转录末行为 context-usage 行，snapshot 与钩子一致（last-wins 折叠同值）。
     const file = path.join(persistDir, "sess-meter.jsonl");
     const rows = await readRows(file);
     const meterRows = rows.filter((r) => r.type === "context-usage");
     expect(meterRows).toHaveLength(2);
     const lastMeter = meterRows.at(-1)!.snapshot as EnrichedContextUsageSnapshot;
-    expect(lastMeter.cache).toEqual({ inputTokens: 310, cachedInputTokens: 110 });
+    expect(lastMeter.cache).toEqual(total);
     expect(lastMeter.contextWindow).toBe(1000);
     expect(lastMeter.inputTokens).toBe(200);
-    expect(decodeTranscript(await fs.readFile(file, "utf8")).contextUsage?.cache).toEqual({
-      inputTokens: 310,
-      cachedInputTokens: 110,
-    });
+    expect(decodeTranscript(await fs.readFile(file, "utf8")).contextUsage?.cache).toEqual(total);
   });
 
   it("非 main 路由的 contextUsage 不落钩子不落盘", async () => {

@@ -38,7 +38,9 @@ describe("calibrate", () => {
     expect(sum).toBe(900);
     expect(snap.inputTokens).toBe(900);
     expect(snap.modelId).toBe("m-1");
-    expect(snap.cache).toEqual({ inputTokens: 900, cachedInputTokens: 300 });
+    expect(snap.cache).toEqual({
+      inputTokens: 900, cachedInputTokens: 300, coverage: { version: 1, reported: 1, requests: 1 },
+    });
   });
 
   it("残差进 other 且不为负；比例缩放保持占比形状", () => {

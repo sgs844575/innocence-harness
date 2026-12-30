@@ -1,6 +1,9 @@
+import { cacheFromCounts, cacheUsageFor, mergeCacheUsage, type CacheReport, type CacheUsage } from "@innocenceharness/harness-context-meter";
 import type { TurnCompletion, TurnMetadata, UsageMetadata } from "@innocenceharness/harness-providers";
 
 export interface StepUsage {
+  cache?: CacheUsage;
+  onCacheReport: (report: CacheReport) => void;
   reported?: UsageMetadata;
   metadata?: TurnMetadata;
 }
@@ -19,11 +22,29 @@ function hasIdentity(metadata?: TurnMetadata): metadata is TurnMetadata {
 /** 每次发起请求即登记。未到达完成事件的请求也占一步，不能被其他步骤的用量补齐。 */
 export class TurnUsage {
   private readonly steps: StepUsage[] = [];
+  private counted = 0;
 
   beginStep(): StepUsage {
-    const step: StepUsage = {};
+    const step: StepUsage = {
+      onCacheReport(report) { step.cache = mergeCacheUsage(step.cache, cacheUsageFor(report)); },
+    };
     this.steps.push(step);
     return step;
+  }
+
+  /** 主请求及本步实际发生的摘要、重试。先发的用量与末帧不能各算一次。 */
+  takeCache(): CacheUsage | undefined {
+    let cache: CacheUsage | undefined;
+    while (this.counted < this.steps.length) {
+      const step = this.steps[this.counted++]!;
+      if (step.cache) cache = mergeCacheUsage(cache, step.cache);
+      else if (step.metadata || step.reported) {
+        // 未提供逐次观察端口的旧调用方，最多接受最终单个回报，不拼接不同帧的数字。
+        const usage = step.metadata?.usage;
+        cache = mergeCacheUsage(cache, cacheFromCounts(usage?.inputTokens, usage?.cachedInputTokens));
+      }
+    }
+    return cache;
   }
 
   summary(primary?: TurnMetadata): Pick<TurnCompletion, "providerId" | "modelId" | "usage" | "usageIncomplete"> {

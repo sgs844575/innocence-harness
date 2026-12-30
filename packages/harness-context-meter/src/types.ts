@@ -17,11 +17,32 @@ export interface MessageLike {
   parts: { type: string; text?: string; toolName?: string; args?: unknown; content?: string }[];
 }
 
+/** 单次实际请求的缓存读取证据。协议原始字段不跨出提供方边界。 */
+export type CacheReport =
+  | { status: "reported"; inputTokens: number; cachedInputTokens: number }
+  | { status: "invalid" }
+  | { status: "missing" };
+
+/** 只有两种计数都可信的请求才进入分子、分母。无 coverage 的旧记录不可推断。 */
+export interface CacheUsage {
+  inputTokens: number;
+  cachedInputTokens: number;
+  coverage?: {
+    version: 1;
+    reported?: number;
+    requests?: number;
+    invalid?: number;
+    legacy?: true;
+  };
+}
+
 export interface ContextUsageSnapshot {
   /** 最后一步真实输入 token（服务商 usage）。 */
   inputTokens: number;
   breakdown: ContextBreakdown;
   /** cache 语义分层：loop 事件内 = 步级；宿主转发/持久化内 = 会话级累计。 */
-  cache: { inputTokens: number; cachedInputTokens: number };
+  cache: CacheUsage;
+  /** 尚无真实容量，只为重启后接续请求覆盖数而存储。 */
+  cacheOnly?: true;
   modelId?: string;
 }

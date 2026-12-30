@@ -99,14 +99,14 @@ async function perform(
     telemetry,
     resolveAttachment: dynamic && resolveAttachment ? (part) => resolveAttachment(part, inputImage) : resolveAttachment,
   });
-  if (step.metadata?.usage?.inputTokens !== undefined) {
+  const actual = step.metadata?.usage?.inputTokens;
+  if (actual !== undefined && Number.isSafeInteger(actual) && actual >= 0) {
+    const snapshot = calibrate(breakdown, actual, { modelId: model?.modelId });
+    snapshot.cache = usage.takeCache() ?? snapshot.cache;
     onEvent({
       type: "contextUsage",
       ...(model && { providerId: model.providerId, contextWindow: policy.limits?.contextWindow }),
-      snapshot: calibrate(breakdown, step.metadata.usage.inputTokens, {
-        modelId: model?.modelId,
-        cachedInputTokens: step.metadata.usage.cachedInputTokens,
-      }),
+      snapshot,
     });
   }
   if (!step.aborted && !step.error && compacted && messages !== history) {
@@ -125,19 +125,20 @@ export function createStepRunner(opts: LoopOptions, usage: TurnUsage) {
   } catch {
     return async () => { throw unavailable(); };
   }
-  if (!resolve) {
-    const policy = requestPolicy(provider, opts.compactor);
-    return (history: Message[]) => perform(opts, usage, history, provider, policy, false);
-  }
+  const fixed = !resolve && requestPolicy(provider, opts.compactor);
   return async (history: Message[]) => {
-    const handle = await acquire(resolve, signal);
-    if (!handle) return;
+    let handle: ProviderStep | undefined;
     try {
-      if (signal?.aborted) return;
+      if (fixed) return await perform(opts, usage, history, provider, fixed, false);
+      handle = await acquire(resolve!, signal);
+      if (!handle || signal?.aborted) return;
       const current = snapshot(handle);
       return await perform(opts, usage, history, current.provider, current.policy, true);
     } finally {
-      await release(handle);
+      if (handle) await release(handle);
+      // 摘要之后本步可能未发出，或实际调用没有可用输入数，均不可替换上次容量。
+      const cache = usage.takeCache();
+      if (cache) opts.onEvent({ type: "cacheUsage", cache });
     }
   };
 }

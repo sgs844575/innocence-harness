@@ -1,5 +1,5 @@
 import type { ChatContextUsageSnapshot } from "../../../../shared/ipc";
-import { ContextMeter } from "../composer/ContextMeter";
+import { ContextMeter, contextPercent } from "../composer/ContextMeter";
 
 interface Props {
   t: (key: string) => string;
@@ -9,7 +9,7 @@ interface Props {
 
 /** 落地页输入卡下方状态行：左侧路径/快捷键提示，右侧上下文容量。 */
 export function LandingStatusRow({ t, workspaceRoot = "", contextUsage }: Props): React.JSX.Element {
-  const percent = Math.min(100, Math.max(0, Math.round((contextUsage?.contextWindow ? contextUsage.inputTokens / contextUsage.contextWindow : 0) * 100)));
+  const percent = contextPercent(contextUsage);
   return (
     <div
       data-testid="landing-status-row"

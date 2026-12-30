@@ -1,3 +1,4 @@
+import type { CacheReport } from "@innocenceharness/harness-context-meter";
 import type {
   FinishReason,
   Message,
@@ -24,6 +25,8 @@ export interface StreamOneHarnessStepRequest {
   signal?: AbortSignal;
   /** 单次请求的重试上限；缺省保留运行时默认值。 */
   maxRetries?: number;
+  /** 每次实际派发完成时唯一通知，包含没有用量的重试。 */
+  onCacheReport?: (report: CacheReport) => void;
   /** 由调用方在内存中处理原始错误；提供后不记录原始异常，错误事件仅保留通用提示。 */
   onError?: (error: unknown) => void;
   /** 附件解析器（宿主注入：CAS 读取 + 视觉能力门控）；缺省时附件以省略注记送达。 */
@@ -136,7 +139,8 @@ export async function* streamOneHarnessStep(
     };
   };
 
-  const calls = modelCalls(model);
+  const calls = modelCalls(model, request.onCacheReport);
+  const controlled = model.callGate !== undefined;
   try {
     const options = { ...(await prepareModelInput(request, false, calls)), stopWhen: stepCountIs(1) };
     signal?.throwIfAborted();
@@ -169,7 +173,7 @@ export async function* streamOneHarnessStep(
         yield { type: "abort" };
         return;
       }
-      if (calls) uncovered = outputAfterUsage(protocol, event, uncovered);
+      if (controlled) uncovered = outputAfterUsage(protocol, event, uncovered);
       if (event.type === "error") {
         if (failed) continue;
         yield* flush();
@@ -179,12 +183,12 @@ export async function* streamOneHarnessStep(
         // 空步骤也已核验过，不能在 finish 时再拿补零的合计覆盖。
         latestUsage = toStreamUsageMetadata(
           event.usage, protocol, event.providerMetadata?.anthropic?.usage, event.finishReason, event.rawFinishReason,
-          !!calls, uncovered,
+          controlled, uncovered,
         );
         if (hasUsage(latestUsage)) yield { type: "usage", usage: latestUsage };
       } else if (event.type === "finish") {
         const response = await result.response;
-        yield* finish(event.finishReason, latestUsage ?? (calls ? {} : toUsageMetadata(event.totalUsage, protocol)), response.id);
+        yield* finish(event.finishReason, latestUsage ?? (controlled ? {} : toUsageMetadata(event.totalUsage, protocol)), response.id);
         return;
       } else {
         yield* content(event);

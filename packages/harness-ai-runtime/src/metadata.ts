@@ -1,5 +1,6 @@
 import type { UsageMetadata } from "@innocenceharness/harness-providers";
 import type { ProviderProtocol } from "./model-factory";
+import { usageCacheRead } from "./cache-report";
 
 export interface RuntimeUsage {
   raw?: unknown;
@@ -12,6 +13,7 @@ export interface RuntimeUsage {
 
 export function toUsageMetadata(usage: RuntimeUsage, protocol?: ProviderProtocol): UsageMetadata {
   let { inputTokens, outputTokens } = usage;
+  const cachedInputTokens = usageCacheRead(usage, protocol);
   let totalTokens = usage.totalTokens;
   // 部分协议的适配器会给缺失的字段补零。只在协议边界核对字段是否存在，
   // 数值仍取标准化结果（例如输出含思考用量），原始数据不进入事件或转录。
@@ -42,9 +44,7 @@ export function toUsageMetadata(usage: RuntimeUsage, protocol?: ProviderProtocol
     ...(usage.outputTokenDetails.reasoningTokens !== undefined
       ? { reasoningTokens: usage.outputTokenDetails.reasoningTokens }
       : {}),
-    ...(usage.inputTokenDetails.cacheReadTokens !== undefined
-      ? { cachedInputTokens: usage.inputTokenDetails.cacheReadTokens }
-      : {}),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
   };
 }
 

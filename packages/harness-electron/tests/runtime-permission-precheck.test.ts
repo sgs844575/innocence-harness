@@ -20,6 +20,7 @@ import {
   type RuntimePermissionEvent,
 } from "../src";
 import type { HarnessPlugin } from "../src/registry";
+import { checkMissingMeterRows } from "./helpers/meterRows";
 
 const SESSION_ID = "session-precheck";
 const PRECHECK_REASON = "A reversible file read needs no approval.";
@@ -146,7 +147,8 @@ describe("G-09a runtime precheck", () => {
       }]);
       expect(JSON.stringify(recorded.receipts)).toContain(PRECHECK_REASON);
 
-      const rows = await transcriptRows(path.join(persistDir, `${SESSION_ID}.jsonl`));
+      const allRows = await transcriptRows(path.join(persistDir, `${SESSION_ID}.jsonl`));
+      const rows = checkMissingMeterRows(allRows, 2, "tools");
       expect(rows.map((row) => row.type)).toEqual(["turn-v2", "turn-v2", "turn-delta", "turn-delta"]);
       expect(rows.map((row) => row.turnId)).toEqual([
         "message-precheck",
@@ -154,7 +156,7 @@ describe("G-09a runtime precheck", () => {
         "message-precheck",
         "message-precheck",
       ]);
-      expect(JSON.stringify(rows)).not.toContain(PRECHECK_REASON);
+      expect(JSON.stringify(allRows)).not.toContain(PRECHECK_REASON);
       const decoded = decodeTranscript((await fs.readFile(
         path.join(persistDir, `${SESSION_ID}.jsonl`),
         "utf8",
@@ -347,7 +349,8 @@ describe("G-09a runtime precheck", () => {
       ]);
 
       const file = path.join(persistDir, `${SESSION_ID}.jsonl`);
-      const rows = await transcriptRows(file);
+      const allRows = await transcriptRows(file);
+      const rows = checkMissingMeterRows(allRows, 4);
       expect(rows).toHaveLength(8);
       expect(rows.map((row) => row.type)).toEqual([
         "turn-v2", "turn-v2", "turn-v2", "turn-v2", "turn-v2", "turn-v2", "turn-v2", "turn-v2",
@@ -366,8 +369,8 @@ describe("G-09a runtime precheck", () => {
         row.completion === undefined || row.turnId !== rows.at(-1)?.turnId
       ))).toBe(true);
       expect(rows.at(-1)?.completion).toBeDefined();
-      expect(JSON.stringify(rows)).not.toContain("precheck");
-      expect(JSON.stringify(rows)).not.toContain("permissionClassifier");
+      expect(JSON.stringify(allRows)).not.toContain("precheck");
+      expect(JSON.stringify(allRows)).not.toContain("permissionClassifier");
       const decoded = decodeTranscript(await fs.readFile(file, "utf8"));
       expect(historyTexts(decoded.history)).toEqual([
         "off one prompt",

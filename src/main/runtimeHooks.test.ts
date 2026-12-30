@@ -313,7 +313,7 @@ describe("runtime completion bridge", () => {
     const enriched: ContextUsageSnapshot & { contextWindow?: number } = {
       inputTokens: 200,
       breakdown: { systemPrompt: 60, skills: 10, systemTools: 20, mcpTools: 10, messages: 90, other: 10 },
-      cache: { inputTokens: 300, cachedInputTokens: 150 },
+      cache: { inputTokens: 300, cachedInputTokens: 150, coverage: { version: 1, reported: 2, requests: 3 } },
       contextWindow: 1000,
     };
     const hooks = createRuntimeHooks(new Map());
@@ -323,8 +323,23 @@ describe("runtime completion bridge", () => {
     expect(state.updateContextUsage).toHaveBeenCalledWith("session", enriched);
     expect(state.send).toHaveBeenCalledWith(IPC.chatContextUsage, {
       sessionId: "session",
-      snapshot: expect.objectContaining({ inputTokens: 200, contextWindow: 1000 }),
+      snapshot: enriched,
     });
+    enriched.cache.coverage!.reported = 99;
+    expect(state.updateContextUsage.mock.calls.at(-1)?.[1].cache.coverage.reported).toBe(2);
+  });
+
+  it("内部请求覆盖存入会话，没有容量时不广播虚构读数", () => {
+    const hooks = createRuntimeHooks(new Map());
+    const snapshot: ContextUsageSnapshot = {
+      cacheOnly: true, inputTokens: 0,
+      breakdown: { systemPrompt: 0, skills: 0, systemTools: 0, mcpTools: 0, messages: 0, other: 0 },
+      cache: { inputTokens: 0, cachedInputTokens: 0, coverage: { version: 1, reported: 0, requests: 1 } },
+    };
+    state.send.mockClear();
+    hooks.onContextUsage!("without-capacity", snapshot);
+    expect(state.updateContextUsage).toHaveBeenCalledWith("without-capacity", snapshot);
+    expect(state.send).not.toHaveBeenCalled();
   });
 
   it("forwards turn events to the desktop-notify port on the same flow", () => {

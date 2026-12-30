@@ -1,3 +1,5 @@
+import type { CacheReport } from "@innocenceharness/harness-context-meter";
+import { cacheReport } from "./cache-report";
 import { addAbortListener } from "node:events";
 import type {
   LanguageModelV3GenerateResult, LanguageModelV3StreamPart, LanguageModelV3StreamResult, LanguageModelV3Usage,
@@ -8,14 +10,14 @@ import { hasUsage, toStreamUsageMetadata, toUsageMetadata } from "./metadata";
 import { outputAfterUsage } from "./model-output";
 import { modelProtocolOf } from "./request-options";
 
-type Finish = ModelCallReceipt["finish"];
+type Finish = (result?: { usage?: UsageMetadata; cache: CacheReport }) => Promise<void>;
 type FinalPart = Extract<LanguageModelV3StreamPart, { type: "finish" }>;
 type Send<T> = () => PromiseLike<T>;
 const unavailable = () => new Error("Model request unavailable");
 const stopped = () => new DOMException("Model request stopped", "AbortError");
 
 /** 只交付规范用量。即使底层接口补零，也按协议核验是否有实际报告。 */
-function counts(usage: LanguageModelV3Usage, protocol?: ProviderProtocol, part?: FinalPart, uncovered = false) {
+function counts(usage: LanguageModelV3Usage, protocol?: ProviderProtocol, part?: FinalPart, uncovered = false, cacheUncovered = false) {
   const normalized = {
     inputTokens: usage?.inputTokens?.total,
     outputTokens: usage?.outputTokens?.total,
@@ -28,9 +30,12 @@ function counts(usage: LanguageModelV3Usage, protocol?: ProviderProtocol, part?:
     normalized, protocol, part.providerMetadata?.anthropic?.usage, part.finishReason.unified, part.finishReason.raw,
     true, uncovered,
   ) : toUsageMetadata(normalized, protocol);
-  if (hasUsage(result) && Object.values(result).every((n) => n === undefined || (Number.isSafeInteger(n) && n >= 0))) {
-    return result;
-  }
+  const cache = cacheReport(normalized, protocol, part && {
+    reported: part.providerMetadata?.anthropic?.usage, reason: part.finishReason.unified,
+    rawReason: part.finishReason.raw, uncovered: cacheUncovered,
+  });
+  const valid = hasUsage(result) && Object.values(result).every(n => n === undefined || (Number.isSafeInteger(n) && n >= 0));
+  return { cache, usage: valid ? result : undefined };
 }
 
 /** 端口可能忽略中止。调用者可立即退出，迟到的许可或尚未读取的响应由本次调用收回。 */
@@ -59,6 +64,7 @@ function observeStream(
   const reader = source.getReader();
   let ended = false;
   let uncovered = false;
+  let cacheUncovered = false;
   let listener: ReturnType<typeof addAbortListener>;
   function release() {
     if (ended) return;
@@ -86,13 +92,14 @@ function observeStream(
           await finish();
           controller.close();
         } else if (value.type === "finish") {
-          const usage = counts(value.usage, protocol, value, uncovered);
+          const usage = counts(value.usage, protocol, value, uncovered, cacheUncovered);
           release();
           await finish(usage);
           controller.enqueue(value);
           controller.close();
         } else {
           uncovered = outputAfterUsage(protocol, value, uncovered);
+          cacheUncovered = outputAfterUsage(protocol, value, cacheUncovered, "cache");
           controller.enqueue(value);
         }
       } catch (error) {
@@ -111,10 +118,9 @@ function observeStream(
 export type ModelCalls = NonNullable<ReturnType<typeof modelCalls>>;
 
 /** 每次请求独占生命周期，每次底层尝试单独领取回执，重试前必须结清上一次。 */
-export function modelCalls(model: ProviderModel) {
+export function modelCalls(model: ProviderModel, onCacheReport?: (report: CacheReport) => void) {
   const gate = model.callGate;
-  if (gate === undefined) return;
-  const begin = (signal: AbortSignal) => gate.begin(signal);
+  if (gate === undefined && (!onCacheReport || (model.value as { specificationVersion?: string } | null)?.specificationVersion !== "v3")) return;
   const protocol = modelProtocolOf(model);
   const lifetime = new AbortController();
   const open = new Set<Finish>();
@@ -128,7 +134,7 @@ export function modelCalls(model: ProviderModel) {
     let receipt: ModelCallReceipt | undefined;
     try {
       signal.throwIfAborted();
-      receipt = await waitFor(begin(signal), signal, (late) => late?.cancel());
+      if (gate !== undefined) receipt = await waitFor(gate.begin(signal), signal, (late) => late?.cancel());
       if (signal.aborted) {
         await receipt?.cancel();
         throw stopped();
@@ -140,12 +146,17 @@ export function modelCalls(model: ProviderModel) {
     } catch {
       throw signal.aborted ? stopped() : unavailable();
     }
-    if (!receipt) return send();
+    if (!receipt && !onCacheReport) return send();
 
     const claim = receipt;
     let settlement: Promise<void> | undefined;
-    function finish(usage?: UsageMetadata): Promise<void> {
-      return settlement ??= Promise.resolve().then(() => claim.finish(usage))
+    function finish(result?: { usage?: UsageMetadata; cache: CacheReport }): Promise<void> {
+      // 同一次派发只结清一次，未派发的准入拒绝和预先取消不会到达此处。
+      return settlement ??= Promise.resolve().then(() => {
+        try { onCacheReport?.(result?.cache ?? { status: "missing" }); }
+        catch { /* 统计失败不能触发重试或阻止已有预算回执结清。 */ }
+        return claim?.finish(result?.usage);
+      })
         .catch(() => { throw unavailable(); })
         .finally(() => open.delete(finish));
     }

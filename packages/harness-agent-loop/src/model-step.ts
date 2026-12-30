@@ -82,9 +82,13 @@ export async function runModelStep(request: ModelStepRequest): Promise<ModelStep
 
   if (!model) {
     try {
+      const messages = legacyProviderHistory(request.messages, request.inputImage);
+      request.signal?.throwIfAborted();
+      // 旧式调用没有能核实缓存读取的终帧，实际派发仍按缺报计入覆盖。
+      request.usage.onCacheReport({ status: "missing" });
       for await (const delta of request.provider.chat({
         system: request.system,
-        messages: legacyProviderHistory(request.messages, request.inputImage),
+        messages,
         tools: request.tools,
         signal: request.signal,
       })) {
@@ -127,6 +131,7 @@ export async function runModelStep(request: ModelStepRequest): Promise<ModelStep
     tools: request.tools,
     signal: request.signal,
     resolveAttachment: request.resolveAttachment,
+    onCacheReport: request.usage.onCacheReport,
   })) {
     switch (event.type) {
       case "text":
@@ -187,6 +192,8 @@ export function providerForCompaction(provider: Provider, policy: RequestPolicy,
       const model = modelForStep(policy, request.messages, requestOverhead(request.system, request.tools));
       const observed = usage.beginStep();
       if (!model) {
+        request.signal?.throwIfAborted();
+        observed.onCacheReport({ status: "missing" });
         for await (const delta of provider.chat(request)) {
           if (delta.type === "usage") observed.reported = delta;
           yield delta;

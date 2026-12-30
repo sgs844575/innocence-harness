@@ -1,4 +1,5 @@
 import type { ContextUsageSnapshot, MessageLike, RawBreakdown } from "./types";
+import { cacheFromCounts } from "./cache-usage";
 import { estimateTokens } from "./estimate";
 
 export interface MeterRequest {
@@ -67,10 +68,7 @@ export function calibrate(
   return {
     inputTokens: actualInputTokens,
     breakdown: { ...scaled, other },
-    cache: {
-      inputTokens: actualInputTokens,
-      cachedInputTokens: meta?.cachedInputTokens ?? 0,
-    },
+    cache: cacheFromCounts(actualInputTokens, meta?.cachedInputTokens),
     ...(meta?.modelId ? { modelId: meta.modelId } : {}),
   };
 }

@@ -305,6 +305,49 @@ describe("context-usage rows", () => {
     const decoded = decodeTranscript(`{"type":"context-usage","snapshot":{"inputTokens":"x"}}\n`);
     expect(decoded.contextUsage).toBeUndefined();
   });
+
+  const sample = {
+    inputTokens: 100, breakdown: { systemPrompt: 60, skills: 0, systemTools: 20, mcpTools: 0, messages: 20, other: 0 },
+    cache: { inputTokens: 100, cachedInputTokens: 50, coverage: { version: 1, reported: 1, requests: 2 } },
+    contextWindow: 1000, modelId: "model",
+  };
+  const row = (snapshot: unknown) => JSON.stringify({ type: "context-usage", snapshot }) + "\n";
+
+  it.each([
+    { version: 2, reported: 1, requests: 1 },
+    { version: 1, reported: 2, requests: 1 },
+    { version: 1, reported: 1, requests: 1, invalid: 1 },
+    { version: 1, reported: 1, requests: 1, legacy: true },
+    { version: 1, reported: -1 }, { version: 1, reported: 0 }, { version: 1, requests: "1" },
+  ])("损坏的覆盖元数据 %j 降级到没有覆盖证据的旧数字，仍可还原容量", coverage => {
+    const snapshot = { ...sample, cache: { ...sample.cache, coverage } };
+    expect(decodeTranscript(row(snapshot)).contextUsage).toEqual({
+      ...sample, cache: { inputTokens: 100, cachedInputTokens: 50 },
+    });
+  });
+
+  it("超出输入的缓存数字不能成为可信分母，未知字段不能通过转录进入快照", () => {
+    const snapshot = { ...sample, cache: { ...sample.cache, cachedInputTokens: 101 } };
+    expect(decodeTranscript(row(snapshot)).contextUsage).toEqual({
+      ...sample, cache: { inputTokens: 100, cachedInputTokens: 101 },
+    });
+    const extra = { privateValue: "unused" };
+    const noisy = {
+      ...sample, ...extra, breakdown: { ...sample.breakdown, ...extra },
+      cache: { ...sample.cache, ...extra, coverage: { ...sample.cache.coverage, ...extra } },
+    };
+    expect(decodeTranscript(row(noisy)).contextUsage).toEqual(sample);
+  });
+
+  it.each([
+    { cacheOnly: "yes" }, { cacheOnly: true }, { inputTokens: -1 },
+    { inputTokens: Number.MAX_SAFE_INTEGER + 1 }, { breakdown: [] },
+    { breakdown: { ...sample.breakdown, messages: -1 } },
+  ])("损坏的容量或内部标记 %j 不覆盖上一次有效快照", invalid => {
+    const decoded = decodeTranscript(row(sample) + row({ ...sample, ...invalid }));
+    expect(decoded.contextUsage).toEqual(sample);
+    expect(decoded.validRecords).toBe(1);
+  });
 });
 
 describe("unknown part preservation", () => {

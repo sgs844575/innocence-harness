@@ -484,8 +484,20 @@ export interface ChatContextUsageSnapshot {
   inputTokens: number;
   breakdown: ChatContextBreakdown;
   /** cache 语义分层：钩子/持久化载荷内 = 会话级累计。 */
-  cache: { inputTokens: number; cachedInputTokens: number };
+  cache: {
+    inputTokens: number;
+    cachedInputTokens: number;
+    coverage?: {
+      version: 1;
+      reported?: number;
+      requests?: number;
+      invalid?: number;
+      legacy?: true;
+    };
+  };
   modelId?: string;
+  /** 仅供主进程保存首次尚无真实容量的计量。 */
+  cacheOnly?: true;
   /** 宿主富化字段：该步模型的上下文窗口；未知省略。 */
   contextWindow?: number;
 }

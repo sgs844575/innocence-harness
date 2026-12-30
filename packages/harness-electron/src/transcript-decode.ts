@@ -3,7 +3,7 @@
 // message/part shapes and folds JSONL rows into history + the route map.
 import type { TurnCompletion } from "@innocenceharness/harness-providers";
 import { DOCUMENT_PREVIEW_TYPE, isContentRef, type Message, type MessagePart, type ToolResultPart } from "@innocenceharness/harness-session";
-import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
+import { cacheWithoutCapacity, decodeContextUsage, hasRequestEvidence, type MeteredSnapshot } from "./context-usage";
 import type { LegacyTurnRecord, SessionMetaRecord, TranscriptRoute, TurnDeltaRecord, TurnRecordV2, TurnRecordV3 } from "./transcript";
 import { orderEmbeddedResults } from "./transcript-tool-order";
 
@@ -273,7 +273,7 @@ export interface DecodedTranscript {
   /** Last `session-meta` row of the file (self-describing header), if any. */
   meta?: SessionMetaRecord;
   /** Last valid `context-usage` row's snapshot (meter rows fold last-wins). */
-  contextUsage?: ContextUsageSnapshot;
+  contextUsage?: MeteredSnapshot;
   lastAt?: string;
   validRecords: number;
 }
@@ -335,23 +335,6 @@ function validMetaRecord(raw: unknown): SessionMetaRecord | null {
   };
 }
 
-/** Only meter-shaped snapshots hydrate; anything else ignores the row (no throw). */
-function validContextUsageSnapshot(raw: unknown): ContextUsageSnapshot | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const snapshot = raw as Partial<ContextUsageSnapshot>;
-  if (
-    typeof snapshot.inputTokens === "number" &&
-    snapshot.breakdown &&
-    typeof snapshot.breakdown === "object" &&
-    snapshot.cache &&
-    typeof snapshot.cache === "object" &&
-    typeof snapshot.cache.cachedInputTokens === "number"
-  ) {
-    return snapshot as ContextUsageSnapshot;
-  }
-  return null;
-}
-
 /**
  * Decodes transcript JSONL text. turn-v2 rows and legacy snapshots feed the
  * "main" route history (old lines are read, never rewritten); turn-v3 rows
@@ -362,7 +345,12 @@ function validContextUsageSnapshot(raw: unknown): ContextUsageSnapshot | null {
  * the turn they precede; `session-meta` header rows are collected the same
  * way (the file describes its own session — the index is a rebuildable cache).
  */
-export function decodeTranscript(raw: string, options: { includeUsageOnlyReplies?: boolean; routeMessageTurns?: boolean } = {}): DecodedTranscript {
+export function decodeTranscript(raw: string, options: {
+  includeUsageOnlyReplies?: boolean;
+  routeMessageTurns?: boolean;
+  /** 恢复计量时为没有用量行的既往主会话保留历史缺口。 */
+  includeCacheHistory?: boolean;
+} = {}): DecodedTranscript {
   const history: DecodedMessage[] = [];
   const mainTurnStarts = new Set<number>();
   const mainMessageTurns = new Map<number, string>();
@@ -374,7 +362,7 @@ export function decodeTranscript(raw: string, options: { includeUsageOnlyReplies
   const timeline: Array<{ turn: string } | { legacy: DecodedMessage[] }> = [];
   let seededLegacy = false;
   let meta: SessionMetaRecord | undefined;
-  let contextUsage: ContextUsageSnapshot | undefined;
+  let contextUsage: MeteredSnapshot | undefined;
   let lastAt: string | undefined;
   let validRecords = 0;
   let order = 0;
@@ -476,7 +464,7 @@ export function decodeTranscript(raw: string, options: { includeUsageOnlyReplies
     // shapes are ignored (never thrown) per the codec's defensive contract.
     const meterRecord = parsed as unknown as Record<string, unknown>;
     if (meterRecord.type === "context-usage") {
-      const snapshot = validContextUsageSnapshot(meterRecord.snapshot);
+      const snapshot = decodeContextUsage(meterRecord.snapshot);
       if (snapshot) {
         validRecords += 1;
         contextUsage = snapshot; // last-wins：后行覆盖前行
@@ -505,8 +493,10 @@ export function decodeTranscript(raw: string, options: { includeUsageOnlyReplies
     if (current.length > 0) timeline.push({ legacy: current });
   }
 
+  let previousCalls = false;
   for (const entry of timeline) {
     if ("legacy" in entry) {
+      if (options.includeCacheHistory && !contextUsage && !previousCalls) previousCalls = hasRequestEvidence(entry.legacy);
       history.push(...entry.legacy);
       continue;
     }
@@ -522,6 +512,11 @@ export function decodeTranscript(raw: string, options: { includeUsageOnlyReplies
       for (let i = 0; i < messages.length; i++) ids.push(turnId);
     }
     if (slot.routeId === MAIN_ROUTE) {
+      // 分叉复制的正文不属于新会话的请求，尚未回复的输入也不能证明已经派发。
+      const inherited = meta?.forkedFrom && slotKeyTurnId(entry.turn).startsWith("fork_");
+      if (!inherited && options.includeCacheHistory && !contextUsage && !previousCalls) {
+        previousCalls = hasRequestEvidence(messages, slot.completion);
+      }
       const start = history.length;
       history.push(...messages);
       // 有用量却没有生成内容的轮次仍需计费。仅在回放请求中还原空回复，
@@ -537,6 +532,9 @@ export function decodeTranscript(raw: string, options: { includeUsageOnlyReplies
         }
       }
     }
+  }
+  if (options.includeCacheHistory && !contextUsage && previousCalls) {
+    contextUsage = cacheWithoutCapacity({ inputTokens: 0, cachedInputTokens: 0 });
   }
   return { history, mainTurnStarts, mainMessageTurns, routes, ...(meta ? { meta } : {}), ...(contextUsage ? { contextUsage } : {}), lastAt, validRecords };
 }

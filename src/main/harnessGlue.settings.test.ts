@@ -23,6 +23,7 @@ const host = vi.hoisted(() => ({
   refresh: vi.fn(),
   currentSettings: undefined as RuntimeOptions["settings"] | undefined,
   runtime: undefined as RuntimeOptions | undefined,
+  contextUsage: vi.fn(),
   append: vi.fn(),
   truncate: vi.fn(),
 }));
@@ -72,7 +73,7 @@ vi.mock("./sessions", () => ({
   createdInCurrentStore: (id: string) => id === "chat",
   readableSession: (id: string) => id === "chat" ? { id, createdAt: 1, workspaceRoot: "saved" } : undefined,
   runtimeTranscriptFileFor: vi.fn(), sessionSubagentHistoryFile: vi.fn(), listMessages: vi.fn(() => []),
-  getSession: vi.fn(), listSessions: vi.fn(() => []), getContextUsage: vi.fn(), updateContextUsage: vi.fn(),
+  getSession: vi.fn(), listSessions: vi.fn(() => []), getContextUsage: host.contextUsage, updateContextUsage: vi.fn(),
   createSession: vi.fn(), deleteSession: vi.fn(), appendMessage: host.append, updateMessage: vi.fn(),
   adoptMessageId: vi.fn(), truncateMessagesFrom: host.truncate,
 }));
@@ -102,6 +103,18 @@ beforeEach(() => {
 });
 
 describe("宿主设置恢复", () => {
+  it("按完整会话计量快照播种，内部累计不经查询接口暴露", async () => {
+    const snapshot = {
+      inputTokens: 0, cacheOnly: true,
+      breakdown: { systemPrompt: 0, skills: 0, systemTools: 0, mcpTools: 0, messages: 0, other: 0 },
+      cache: { inputTokens: 0, cachedInputTokens: 0, coverage: { version: 1, requests: 1, reported: 0 } },
+    };
+    host.contextUsage.mockImplementation((_id, options) => options?.includeCacheOnly ? snapshot : null);
+    expect(host.runtime!.contextUsageBaseFor!("chat")).toEqual(snapshot);
+    await expect(invoke(IPC.contextUsageQuery, "chat", { includeCacheOnly: true })).resolves.toBeNull();
+    expect(host.contextUsage).toHaveBeenLastCalledWith("chat");
+  });
+
   it("已提交的预检与插件设置变更会撤回旧核对，保存失败和纯显示修改不影响许可", async () => {
     host.read.mockResolvedValue(JSON.stringify({ ...saved, permissionClassifier: false }));
     await initHarness();

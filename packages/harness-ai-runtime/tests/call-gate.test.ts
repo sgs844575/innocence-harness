@@ -254,3 +254,58 @@ describe("流式结算", () => {
     expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
   });
 });
+
+describe.each([false, true])("独立缓存计量（流式 %s）", streaming => {
+  it.each(["controlled", "free", "absent"])("临时失败后重试和重复的终帧按实际派发次数记录（%s）", async variant => {
+    const gate = meter();
+    if (variant === "free") gate.begin.mockResolvedValue(undefined);
+    let attempt = 0;
+    const send = () => { if (++attempt === 1) throw retryable(); };
+    const value = new MockLanguageModelV3({
+      doGenerate: async () => { send(); return reply; },
+      doStream: async () => { send(); return makeStream([...text, finish, finish]); },
+    });
+    const model = { ...carrier(value, gate, streaming), ...(variant === "absent" && { callGate: undefined }) };
+    const observer = vi.fn();
+    const events: HarnessStepEvent[] = [];
+    for await (const event of streamOneHarnessStep({ ...prompt, model, onCacheReport: observer })) events.push(event);
+    expect(attempt).toBe(2);
+    expect(observer.mock.calls).toEqual([
+      [{ status: "missing" }],
+      [{ status: "reported", inputTokens: 12, cachedInputTokens: 3 }],
+    ]);
+    expect(events.at(-1)).toMatchObject({ type: "finish", metadata: { usage: counts } });
+    expect(gate.finish).toHaveBeenCalledTimes(variant === "controlled" ? 2 : 0);
+  });
+
+  it("预先拒绝不计入次数，观察方异常不能更改结算", async () => {
+    const gate = meter();
+    gate.begin.mockRejectedValueOnce(unavailable());
+    const value = new MockLanguageModelV3({ doGenerate: reply, doStream: makeStream() });
+    const model = carrier(value, gate, streaming);
+    const observer = vi.fn(() => { throw new Error("ignore"); });
+    const events: HarnessStepEvent[] = [];
+    const ask = async () => {
+      for await (const event of streamOneHarnessStep({ ...prompt, model, onCacheReport: observer })) events.push(event);
+    };
+    await ask();
+    expect(observer).not.toHaveBeenCalled();
+    expect(gate.finish).not.toHaveBeenCalled();
+    await ask();
+    expect(observer).toHaveBeenCalledTimes(1);
+    expect(gate.finish).toHaveBeenCalledExactlyOnceWith(counts);
+    expect(events.at(-1)?.type).toBe("finish");
+  });
+});
+
+it("无预算回执的流式请求实际已发出但没有终帧，单次计入缺报", async () => {
+  const gate = meter();
+  gate.begin.mockResolvedValue(undefined);
+  const value = new MockLanguageModelV3({ doStream: makeStream(text) });
+  const model = carrier(value, gate);
+  const observer = vi.fn();
+  const events: HarnessStepEvent[] = [];
+  for await (const event of streamOneHarnessStep({ ...prompt, model, onCacheReport: observer })) events.push(event);
+  expect(observer).toHaveBeenCalledExactlyOnceWith({ status: "missing" });
+  expect(gate.finish).not.toHaveBeenCalled();
+});

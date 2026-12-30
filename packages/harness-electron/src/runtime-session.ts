@@ -8,6 +8,7 @@ import type { Message } from "@innocenceharness/harness-session";
 import { AgentSession } from "./session";
 import type { PermissionAttribution } from "./permission-attribution";
 import { decodeTranscript } from "./transcript";
+import type { MeteredSnapshot } from "./context-usage";
 import { routeTranscriptFile } from "./turn-persistence";
 import { BUILTIN_FALLBACK_PROMPT } from "./agents";
 import { RouteSessionCache, sessionDisposedError } from "./route-cache";
@@ -55,7 +56,9 @@ export function hasRouteHistory(history: readonly Message[]) {
 }
 
 /** 先恢复本路由的历史，再分配作用域、激活插件。首次使用的路由可以没有转录。 */
-async function readHistory(options: RuntimeOptions, sessionId: string, routeId: string) {
+async function readHistory(
+  options: RuntimeOptions, sessionId: string, routeId: string,
+): Promise<{ history: readonly Message[]; contextUsage?: MeteredSnapshot }> {
   const file = options.transcriptFileFor
     ? options.transcriptFileFor(sessionId, routeId)
     : options.persistDir
@@ -63,15 +66,15 @@ async function readHistory(options: RuntimeOptions, sessionId: string, routeId: 
         ? path.join(options.persistDir, `${sessionId}.jsonl`)
         : routeTranscriptFile(options.persistDir, sessionId, routeId)
       : null;
-  if (!file) return [];
+  if (!file) return { history: [] };
   let raw: string;
   try {
     raw = await fs.readFile(file, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return { history: [] };
     throw new Error("Session history unavailable");
   }
-  const decoded = decodeTranscript(raw);
+  const decoded = decodeTranscript(raw, { includeCacheHistory: routeId === DEFAULT_ROUTE_ID });
   if (!decoded.validRecords && raw.trim()) throw new Error("Session history unavailable");
   if (routeId === DEFAULT_ROUTE_ID && decoded.meta?.id === sessionId && decoded.meta.forkedFrom) {
     for (const [i, message] of decoded.history.entries()) {
@@ -79,7 +82,10 @@ async function readHistory(options: RuntimeOptions, sessionId: string, routeId: 
       inherited.add(message);
     }
   }
-  return routeId === DEFAULT_ROUTE_ID ? decoded.history : decoded.routes.get(routeId)?.messages ?? [];
+  if (routeId !== DEFAULT_ROUTE_ID) return { history: decoded.routes.get(routeId)?.messages ?? [] };
+  // 有宿主端口时由它提供最新内存值。独立使用时从同一份转录恢复，不再读一次文件。
+  const seed = !options.contextUsageBaseFor && (!decoded.meta || decoded.meta.id === sessionId);
+  return { history: decoded.history, ...(seed && { contextUsage: decoded.contextUsage }) };
 }
 
 /** Builds one route session, preserving the runtime cache and teardown rules. */
@@ -88,7 +94,9 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
   if (!context) throw sessionDisposedError(key);
   const { sessionId, routeId, taskId, messageId } = context;
   const cached = host.cache.peek(key);
-  const history = cached ? cached.session.history : await readHistory(host.options, sessionId, routeId);
+  const { history, contextUsage } = cached
+    ? { history: cached.session.history, contextUsage: cached.contextUsage }
+    : await readHistory(host.options, sessionId, routeId);
 
   // 路由可以重新绑定工作区。复用会话授权之前必须重新核对实际根目录和工作树隔离状态。
   const route = { sessionId, routeId, taskId: taskId || undefined, messageId };
@@ -249,7 +257,7 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
       syncPermissions(session, host.options, dynamic ? host.options.settings() : settings);
     }
     host.attribution.bind(session, owner);
-    host.cache.commit(key, dynamic === live ? settingsKey : keyFor(dynamic), session, checks);
+    host.cache.commit(key, dynamic === live ? settingsKey : keyFor(dynamic), session, checks, contextUsage);
     if (cached) await host.settleDispose(key, cached.session);
     return session;
   } catch (err) {

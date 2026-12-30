@@ -103,6 +103,13 @@ describe("Landing", () => {
     expect(status).toHaveTextContent("32%");
   });
 
+  it("只计请求的快照保持落地页 0% 占位", () => {
+    const internal = { ...contextUsage, cacheOnly: true as const };
+    renderLanding({ contextUsage: internal });
+    expect(screen.getByTestId("landing-status-row")).toHaveTextContent("0%");
+    expect(screen.getByTestId("chat-context-meter").querySelectorAll("circle")).toHaveLength(1);
+  });
+
   it("选中 Git 项目时渲染分支胶囊", () => {
     renderLanding({ pendingProject: "D:/x/InnocenceCode", branch: "main" });
     expect(screen.getByText("main")).toBeTruthy();

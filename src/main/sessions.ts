@@ -393,11 +393,14 @@ export function durableSessionCreatedAt(id: string): number | undefined {
   return record.createdAt;
 }
 
-/** 会话当前上下文计量快照（未水合先惰性水合；无则 null）。 */
-export function getContextUsage(sessionId: string): ChatContextUsageSnapshot | null {
+/** 只供运行时播种时读取尚无容量的累计，普通查询保留无快照状态。 */
+export function getContextUsage(
+  sessionId: string, options?: { includeCacheOnly?: boolean },
+): ChatContextUsageSnapshot | null {
   const record = sessions.get(sessionId);
   if (!record) return null;
   if (!record.messagesLoaded) hydrate(record);
+  if (record.contextUsage?.cacheOnly && !options?.includeCacheOnly) return null;
   return record.contextUsage ?? null;
 }
 
@@ -523,7 +526,7 @@ export function truncateMessagesFrom(id: string, fromMessageId: string): Session
     const file = fileMap.get(id);
     if (!file) throw new Error("Missing session transcript path");
     const meta = metaOf(record);
-    replaceSessionTranscript(file, meta, rewind.keptMessages, "rewind");
+    replaceSessionTranscript(file, meta, rewind.keptMessages, "rewind", record.contextUsage);
     delete record.verified;
     metaOnDisk.set(id, meta);
   }

@@ -6,7 +6,7 @@ import { PermissionModePicker } from "./composer/PermissionModePicker";
 import { AgentModePicker } from "./composer/AgentModePicker";
 import type { HarnessSettingsPatch } from "../../../shared/settingsPatch";
 import { ThinkingEffortPicker } from "./composer/ThinkingEffortPicker";
-import { ContextMeter } from "./composer/ContextMeter";
+import { ContextMeter, contextPercent } from "./composer/ContextMeter";
 import { ComputerButton } from "./composer/ComputerButton";
 import { ComposerSuggest } from "./composer/ComposerSuggest";
 import { AttachmentArea } from "./composer/AttachmentArea";
@@ -273,7 +273,7 @@ export function Composer({
           {contextUsage !== undefined && (
             <span className="flex shrink-0 items-center gap-1">
               <ContextMeter t={t} snapshot={contextUsage} />
-              <span className="font-mono tabular-nums">{Math.min(100, Math.max(0, Math.round((contextUsage?.contextWindow ? contextUsage.inputTokens / contextUsage.contextWindow : 0) * 100)))}%</span>
+              <span className="font-mono tabular-nums">{contextPercent(contextUsage)}%</span>
             </span>
           )}
         </div>

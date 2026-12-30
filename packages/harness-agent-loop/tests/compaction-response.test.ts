@@ -145,3 +145,47 @@ it("摘要保留后缀时不把省略的旧图片误当成像素开销", async (
   expect(events).toContainEqual({ type: "compaction", removedMessages: 2 });
   expect(history.slice(1, 1 + tail.length)).toEqual(tail);
 });
+
+it("仅发出摘要时更新缓存计量，不把摘要当作上下文窗口占用", async () => {
+  const model = new MockLanguageModelV3({ doGenerate: { ...reply("length"), content: [] } });
+  const { events } = await run(model);
+  expect(events.filter(event => event.type === "contextUsage")).toHaveLength(0);
+  expect(events.filter(event => event.type === "cacheUsage")).toEqual([{
+    type: "cacheUsage", cache: {
+      inputTokens: 4, cachedInputTokens: 0, coverage: { version: 1, requests: 1, reported: 1 },
+    },
+  }]);
+});
+
+it("分段摘要和主请求各算一次，容量仅取主请求，费用仍用全部输入", async () => {
+  const model = new MockLanguageModelV3({ doGenerate: async ({ prompt }) => (
+    prompt[0]?.content !== "Test" ? reply("stop") : { ...reply("stop"), usage: {
+      ...usage, inputTokens: { total: 32, noCache: 8, cacheRead: 24, cacheWrite: 0 },
+    } }
+  ) });
+  const { events, result } = await run(model);
+  const calls = model.doGenerateCalls.length;
+  expect(calls).toBeGreaterThan(2);
+  const inputTokens = 4 * (calls - 1) + 32;
+  expect(events.filter(e => e.type === "cacheUsage")).toHaveLength(0);
+  expect(events.filter(e => e.type === "contextUsage")).toMatchObject([{
+    snapshot: { inputTokens: 32, cache: {
+      inputTokens, cachedInputTokens: 24, coverage: { version: 1, requests: calls, reported: calls },
+    } },
+  }]);
+  expect(result.completion.usage).toMatchObject({ inputTokens, cachedInputTokens: 24 });
+});
+
+it("实际发出但脱离终帧的步骤只计一次缺报，发送前失败不计", async () => {
+  const model = new MockLanguageModelV3({ doGenerate: async () => { throw new Error("Transport failed"); } });
+  const { events } = await run(model, { history: [] });
+  expect(model.doGenerateCalls).toHaveLength(1);
+  expect(events.filter(e => e.type === "cacheUsage")).toEqual([{
+    type: "cacheUsage", cache: {
+      inputTokens: 0, cachedInputTokens: 0, coverage: { version: 1, requests: 1, reported: 0 },
+    },
+  }]);
+  const skipped = await run(model, { history: [], capabilities: { inputText: false } });
+  expect(skipped.events.filter(e => e.type === "cacheUsage")).toHaveLength(0);
+  expect(model.doGenerateCalls).toHaveLength(1);
+});

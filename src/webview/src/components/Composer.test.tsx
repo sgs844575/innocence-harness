@@ -97,6 +97,24 @@ describe("Composer", () => {
     expect(screen.getByTestId("composer-status-row")).toHaveTextContent("32%");
   });
 
+  it("仅累计缓存的内部记录不能冒充当前容量，打开详情不影响草稿或预算入口", async () => {
+    const contextUsage = {
+      cacheOnly: true as const, inputTokens: 320, contextWindow: 1000,
+      breakdown: { systemPrompt: 0, skills: 0, systemTools: 0, mcpTools: 0, messages: 320, other: 0 },
+      cache: { inputTokens: 320, cachedInputTokens: 0 },
+    };
+    const send = vi.fn();
+    renderComposer({ contextUsage, onSend: send, budgetStatus: <button type="button">budget</button> });
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "draft" } });
+    expect(screen.getByTestId("composer-status-row")).toHaveTextContent("budget0%");
+    fireEvent.click(screen.getByTestId("chat-context-meter"));
+    await screen.findByText("chat.contextMeter.unavailable");
+    expect(screen.queryByTestId("context-cache")).toBeNull();
+    expect(input).toHaveValue("draft");
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it.each([
     { scrollHeight: 240, expected: "160px" },
     { scrollHeight: 12, expected: "40px" },

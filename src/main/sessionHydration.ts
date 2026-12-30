@@ -129,7 +129,7 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
     throw unavailable();
   }
   if (!raw.trim() && (record.messageCount > 0 || record.verified?.size)) throw unavailable();
-  const decoded = decodeTranscript(raw, { includeUsageOnlyReplies: true });
+  const decoded = decodeTranscript(raw, { includeUsageOnlyReplies: true, includeCacheHistory: true });
   // 校验之后发生短读时，完整头部也不能证明后面的消息已经读全。
   if (decoded.validRecords && record.verified && Buffer.byteLength(raw) < record.verified.size) throw unavailable();
   const history = decoded.history.length > 0 ? decoded.history : null;

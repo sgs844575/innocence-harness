@@ -86,6 +86,7 @@ export {
 export {
   canonicalizeHistory,
   decodeTranscript,
+  encodeContextUsage,
   encodeSessionMeta,
   encodeTurnDelta,
   encodeTurnV2,

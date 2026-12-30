@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { encodeSessionMeta, encodeTurnV2, type SessionMetaRecord } from "@innocenceharness/harness-electron";
+import { encodeContextUsage, encodeSessionMeta, encodeTurnV2, type SessionMetaRecord } from "@innocenceharness/harness-electron";
 import type { Message } from "@innocenceharness/harness-session";
-import type { ChatMessage } from "../shared/ipc";
+import type { ChatContextUsageSnapshot, ChatMessage } from "../shared/ipc";
 import { forkSeedMessage } from "./sessionFork";
 import { snapshotToolParts } from "../shared/toolPairing";
 import { startsUserTurn } from "./sessionRewind";
@@ -93,6 +93,7 @@ export function replaceSessionTranscript(
   meta: SessionHeader,
   messages: readonly ChatMessage[],
   kind: SnapshotKind,
+  contextUsage?: ChatContextUsageSnapshot,
 ): ReadonlyMap<string, string> {
   const inherited = new Map<string, string>();
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -103,6 +104,10 @@ export function replaceSessionTranscript(
     try {
       fs.writeFileSync(fd, encodeSessionMeta(meta, new Date().toISOString()), "utf8");
       for (const row of snapshotRows(messages, kind, inherited, preserve)) fs.writeFileSync(fd, row, "utf8");
+      // 重发只裁剪对话，先前已发生的请求仍计入原会话。分叉从新会话首次请求起算。
+      if (kind === "rewind" && contextUsage) {
+        fs.writeFileSync(fd, encodeContextUsage(contextUsage, new Date().toISOString()), "utf8");
+      }
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);

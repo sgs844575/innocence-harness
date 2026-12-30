@@ -56,6 +56,7 @@ function chatOutput(value: unknown): boolean {
 /** 仅跟踪原始帧。工具转换后可能在流结束时补发，不能据此判定在用量之后产生了新内容。 */
 export function outputAfterUsage(
   protocol: ProviderProtocol | undefined, part: { type: string; rawValue?: unknown }, previous: boolean,
+  metric: "output" | "cache" = "output",
 ): boolean {
   if (protocol !== "openai" && protocol !== "openai-compatible" && protocol !== "google") return previous;
   // 原始帧先于解析结果发出。解析出错时，适配器会丢弃该帧并沿用更早的计数。
@@ -65,10 +66,17 @@ export function outputAfterUsage(
   if (!frame) return previous;
   if (protocol !== "google") {
     // 同一帧内的统计覆盖本帧内容，也接受终止原因之后的独立用量帧。
-    if (typeof fields(frame.usage)?.completion_tokens === "number") return false;
+    const usage = fields(frame.usage);
+    // 缓存只要求同一帧的输入与读取，输出缺失不影响这两个数字的完整性。
+    if (metric === "cache"
+      ? typeof usage?.prompt_tokens === "number" && typeof fields(usage.prompt_tokens_details)?.cached_tokens === "number"
+      : typeof usage?.completion_tokens === "number") return false;
     return previous || some(frame.choices, (choice) => chatOutput(choice.delta) || chatOutput(choice.message));
   }
-  if (typeof fields(frame.usageMetadata)?.candidatesTokenCount === "number") return false;
+  const usage = fields(frame.usageMetadata);
+  if (metric === "cache"
+    ? typeof usage?.promptTokenCount === "number" && typeof usage.cachedContentTokenCount === "number"
+    : typeof usage?.candidatesTokenCount === "number") return false;
   return previous || some(frame.candidates, (candidate) => some(fields(candidate.content)?.parts, (item) =>
     present(item.text) || item.functionCall != null || item.toolCall != null || item.toolResponse != null ||
     item.executableCode != null || item.codeExecutionResult != null || mediaPart(item)));

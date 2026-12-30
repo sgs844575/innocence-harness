@@ -7,7 +7,7 @@ import { addAbortListener } from "node:events";
 import type { TurnCompletion } from "@innocenceharness/harness-providers";
 import type { Route } from "@innocenceharness/task-core";
 import type { PermissionOrigin, PolicyRule } from "@innocenceharness/harness-permissions";
-import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
+import { accumulateContextUsage } from "./context-usage";
 import { RuntimeSendQueue } from "./runtime-send-queue";
 import { AgentSession } from "./session";
 import { createTurnWrites } from "./runtime-turn-writes";
@@ -50,8 +50,6 @@ export class HarnessRuntime {
   private readonly sends = new RuntimeSendQueue((key, request, message) =>
     this.turnWrites.get(key)?.steer(request, message) ?? Promise.resolve(false));
   private readonly cancellable = new Set<string>();
-  /** 会话级上下文计量缓存累计（事件内 cache 是步级值，这里折叠成会话级）。 */
-  private readonly contextUsageCache = new Map<string, { inputTokens: number; cachedInputTokens: number }>();
 
   constructor(options: RuntimeOptions) {
     this.options = options;
@@ -209,7 +207,8 @@ export class HarnessRuntime {
       if (!promptWritten && requirePrompt) {
         throw new Error("Session prompt could not be saved");
       }
-      if (this.cache.peek(key)?.session !== agent || (accepted && this.isClosing(key))) throw sessionDisposedError(key);
+      const route = this.cache.peek(key);
+      if (route?.session !== agent || (accepted && this.isClosing(key))) throw sessionDisposedError(key);
       const meter = this.buildContexts.get(key)?.meter;
       const unsubscribe = agent.on((event) => {
         if (event.type === "turnStart") writes.capture();
@@ -221,15 +220,12 @@ export class HarnessRuntime {
             // Best-effort snapshots: the final row remains the authority.
           });
         }
-        if (event.type === "contextUsage" && routeId === DEFAULT_ROUTE_ID) {
-          // 计量仅主路由采纳：富化（会话级缓存累计 + contextWindow）后落盘
-          // 并进钩子；事件本身仍按原样走 forwardHarnessEvent。
-          const sameModel = meter && meter.modelId === event.snapshot.modelId &&
-            (meter.providerId === event.providerId || meter.unambiguous);
-          const contextWindow = event.contextWindow ?? (sameModel ? meter.window : undefined);
-          const enriched = this.enrichContextUsage(request.sessionId, event.snapshot, contextWindow);
-          writes.meter(enriched);
-          this.options.hooks.onContextUsage?.(request.sessionId, enriched);
+        if (routeId === DEFAULT_ROUTE_ID && (event.type === "contextUsage" || event.type === "cacheUsage")) {
+          const base = route.contextUsage ?? this.options.contextUsageBaseFor?.(request.sessionId);
+          const next = accumulateContextUsage(base, event, meter);
+          route.contextUsage = next;
+          writes.meter(next);
+          this.options.hooks.onContextUsage?.(request.sessionId, structuredClone(next));
         }
         // 权限回执由专用回调转发，流式订阅跳过以免重复投递。
         if (event.type === "permission") return;
@@ -289,30 +285,6 @@ export class HarnessRuntime {
       const next = this.sends.next(key);
       if (next) void this.send(next.request).then(next.settle, next.settle);
     }
-  }
-
-  /**
-   * Enriches one step-level meter snapshot into the session-level face: the
-   * event's cache fields are step-local, so they accumulate onto the
-   * session's running totals (seeded once from contextUsageBaseFor for
-   * restart recovery, else zero-based). Use the request's own window even
-   * if the active model changed while the step was in flight.
-   */
-  private enrichContextUsage(
-    sessionId: string,
-    snapshot: ContextUsageSnapshot,
-    contextWindow?: number,
-  ): ContextUsageSnapshot & { contextWindow?: number } {
-    const base =
-      this.options.contextUsageBaseFor?.(sessionId) ??
-      this.contextUsageCache.get(sessionId) ??
-      { inputTokens: 0, cachedInputTokens: 0 };
-    const acc = this.contextUsageCache.get(sessionId) ?? { ...base };
-    acc.inputTokens += snapshot.cache.inputTokens;
-    acc.cachedInputTokens += snapshot.cache.cachedInputTokens;
-    this.contextUsageCache.set(sessionId, acc);
-    // cache 传快照拷贝：钩子/落盘载荷是时点值，不得与内部累计对象别名。
-    return { ...snapshot, cache: { ...acc }, ...(contextWindow !== undefined ? { contextWindow } : {}) };
   }
 
   /** Delegates durable isolated route creation to the host task adapter. */

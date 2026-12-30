@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeTranscript, encodeTurnV2 } from "@innocenceharness/harness-electron";
 import { messageText, type ChatMessage } from "../shared/ipc";
 import {
-  appendMessage, createSession, forkSession, getSessionTranscriptPath, getSidebarState, initSessionStore,
-  listMessages, listSessions, pinSession, renameSession, truncateMessagesFrom,
+  appendMessage, createSession, forkSession, getContextUsage, getSessionTranscriptPath, getSidebarState, initSessionStore,
+  listMessages, listSessions, pinSession, renameSession, truncateMessagesFrom, updateContextUsage,
 } from "./sessions";
 import { SidebarPersistenceError } from "./sidebarIndexStore";
 
@@ -35,6 +35,49 @@ function blockReplacement() {
 }
 
 describe("会话转录替换", () => {
+  it.each([0, 1])("编辑重发保留已产生的会话计量，移除后只剩 %i 轮，分叉不复制", async kept => {
+    const { id } = createSession();
+    const file = getSessionTranscriptPath(id)!;
+    const snapshot = {
+      inputTokens: 600, breakdown: { systemPrompt: 0, skills: 0, systemTools: 0, mcpTools: 0, messages: 600, other: 0 },
+      cache: { inputTokens: 1200, cachedInputTokens: 820, coverage: { version: 1 as const, reported: 2, requests: 3 } },
+      modelId: "current", contextWindow: 4000,
+    };
+    const row = (turn: string) => encodeTurnV2(turn, "t", [
+      { role: "user", parts: [{ type: "text", text: "question" }] },
+      { role: "assistant", parts: [{ type: "text", text: "answer" }] },
+    ]);
+    const usage = JSON.stringify({ type: "context-usage", at: "usage", snapshot }) + "\n";
+    fs.appendFileSync(file, row("first") + row("second") + usage, "utf8");
+    initSessionStore(dir);
+    expect(getContextUsage(id)).toEqual(snapshot);
+    const fork = (await forkSession(id))!;
+    expect(getContextUsage(fork.id)).toBeNull();
+    expect(truncateMessagesFrom(id, listMessages(id)[kept * 2]!.id)?.keptUserTurns).toBe(kept);
+    expect(fs.readFileSync(file, "utf8").match(/"context-usage"/g)).toHaveLength(1);
+    initSessionStore(dir);
+    expect(getContextUsage(id)).toEqual(snapshot);
+    expect(getContextUsage(fork.id)).toBeNull();
+    expect(listMessages(id)).toHaveLength(kept * 2);
+  });
+
+  it("无真实容量时只给运行时播种，不在查询面伪造零容量，重发后仍保留请求覆盖", () => {
+    const { id } = createSession();
+    const snapshot = {
+      cacheOnly: true as const, inputTokens: 0,
+      breakdown: { systemPrompt: 0, skills: 0, systemTools: 0, mcpTools: 0, messages: 0, other: 0 },
+      cache: { inputTokens: 0, cachedInputTokens: 0, coverage: { version: 1 as const, reported: 0, requests: 1 } },
+    };
+    appendMessage(id, message("start", "user", "question"));
+    updateContextUsage(id, snapshot);
+    expect(getContextUsage(id)).toBeNull();
+    expect(getContextUsage(id, { includeCacheOnly: true })).toEqual(snapshot);
+    expect(truncateMessagesFrom(id, "start")?.keptUserTurns).toBe(0);
+    initSessionStore(dir);
+    expect(getContextUsage(id)).toBeNull();
+    expect(getContextUsage(id, { includeCacheOnly: true })).toEqual(snapshot);
+  });
+
   it("重发后只保留前缀轮次身份，分叉另存只读身份", async () => {
     const { id } = createSession();
     const file = getSessionTranscriptPath(id)!;

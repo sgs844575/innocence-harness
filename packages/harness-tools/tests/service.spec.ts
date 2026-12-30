@@ -165,3 +165,34 @@ it("频繁换名有累计上限，达到上限后原组的名字可恢复，不�
     expect(ctx.tools.get("Static")).toBeDefined();
   } finally { await ctx.fiber.dispose(); }
 });
+
+it("动态组交错刷新或清单乱序时保持模型声明稳定，真实变化立即生效", async () => {
+  const ctx = await withTools();
+  try {
+    const left = ctx.tools.createGroup!();
+    const right = ctx.tools.createGroup!();
+    const names = () => ctx.tools.specs().map(tool => tool.name);
+    const before = completeTool("Z");
+    const after = completeTool("A");
+    ctx.tools.register(completeTool("Static2"));
+    left.replace([before, after]);
+    ctx.tools.register(completeTool("Static1"));
+    right.replace([completeTool("M")]);
+    const original = JSON.stringify(ctx.tools.specs());
+    left.replace([after, before]);
+    expect(JSON.stringify(ctx.tools.specs())).toBe(original);
+    right.replace([completeTool("M")]);
+    expect(JSON.stringify(ctx.tools.specs())).toBe(original);
+    expect(names()).toEqual(["Static2", "Static1", "A", "M", "Z"]);
+    const changed = { ...before, description: "changed", parameters: { type: "object", required: ["x"] } };
+    left.replace([changed, after]);
+    expect(ctx.tools.specs().at(-1)).toMatchObject({ description: "changed", parameters: changed.parameters });
+    expect(ctx.tools.get("Z")).toBe(changed);
+    left.dispose();
+    expect(names()).toEqual(["Static2", "Static1", "M"]);
+    expect(right.replace([before])).toEqual([]);
+    expect(ctx.tools.get("Z")).toBeUndefined();
+  } finally {
+    await ctx.fiber.dispose();
+  }
+});

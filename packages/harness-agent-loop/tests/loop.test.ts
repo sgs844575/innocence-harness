@@ -1091,7 +1091,9 @@ describe("runLoop", () => {
     const sum = Object.values(snapshot.breakdown).reduce((a, b) => a + b, 0);
     expect(sum).toBe(500);
     expect(snapshot.inputTokens).toBe(500);
-    expect(snapshot.cache).toEqual({ inputTokens: 500, cachedInputTokens: 250 });
+    expect(snapshot.cache).toEqual({
+      inputTokens: 500, cachedInputTokens: 250, coverage: { version: 1, reported: 1, requests: 1 },
+    });
     // LoopOptions 的技能分段被单列成一类（缺省时并入系统提示词类）。
     expect(snapshot.breakdown.skills).toBeGreaterThan(0);
     expect(snapshot.modelId).toBe("sdk-model");
@@ -1112,6 +1114,11 @@ describe("runLoop", () => {
     });
 
     expect(events.some((event) => event.type === "contextUsage")).toBe(false);
+    expect(events.filter(event => event.type === "cacheUsage")).toEqual([{
+      type: "cacheUsage", cache: {
+        inputTokens: 0, cachedInputTokens: 0, coverage: { version: 1, reported: 0, requests: 1 },
+      },
+    }]);
   });
 
   it("每个带 usage 的模型步各发一次 contextUsage（工具步 + 结论步）", async () => {

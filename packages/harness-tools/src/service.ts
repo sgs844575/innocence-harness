@@ -141,13 +141,21 @@ export const ToolsPlugin: { name: "harness-tools"; apply(ctx: Context): () => vo
       },
       createGroup: () => createToolGroup(registeredTools, reserved),
       get: (name) => registeredTools.get(name),
-      specs: () =>
-        [...registeredTools.values()].map((t) => ({
+      specs: () => {
+        // 动态清单刷新会改变登记顺序。只稳定模型投影，不缓存旧声明或改变鉴权归属。
+        const fixed: Tool[] = [];
+        const dynamic: Tool[] = [];
+        for (const [name, tool] of registeredTools) {
+          (reserved.has(name) ? dynamic : fixed).push(tool);
+        }
+        dynamic.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+        return fixed.concat(dynamic).map((t) => ({
           name: t.name,
           description: t.description,
           readOnly: t.readOnly,
           parameters: t.parameters,
-        })),
+        }));
+      },
       registerMiddleware: (middleware) => {
         registeredMiddlewares.push(middleware);
       },

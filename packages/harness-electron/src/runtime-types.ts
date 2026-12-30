@@ -16,7 +16,8 @@ import type { Provider, TurnCompletion } from "@innocenceharness/harness-provide
 import type { ProjectTraits } from "@innocenceharness/harness-system-prompt";
 import type { ExecutionScope, Tool } from "@innocenceharness/harness-tools";
 import type { SubagentLifecycleEvent } from "@innocenceharness/harness-agent";
-import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
+import type { CacheUsage } from "@innocenceharness/harness-context-meter";
+import type { MeteredSnapshot } from "./context-usage";
 import type { AgentSession, RunSummary } from "./session";
 import type { SessionPlugin } from "./registry";
 import type { SessionSpineSuite } from "./session-spine";
@@ -87,7 +88,7 @@ export interface RuntimeHooks {
   /** Optional host-neutral child-agent lifecycle sink. */
   onSubagentLifecycle?(event: SubagentLifecycleEvent): void;
   /** 主路由上下文计量快照（已富化：会话级缓存累计 + contextWindow）。 */
-  onContextUsage?(sessionId: string, snapshot: ContextUsageSnapshot & { contextWindow?: number }): void;
+  onContextUsage?(sessionId: string, snapshot: MeteredSnapshot): void;
   /** Ask the user about a tool call; resolves with their choice. */
   askPermission(sessionId: string, messageId: string, ask: PermissionAsk): Promise<AskResponse | AskDecision>;
   /** Permission receipt for one tool call; excludes reason text and private notes. */
@@ -305,10 +306,8 @@ export interface RuntimeOptions {
    * onto its file. Returning null skips that file's persistence.
    */
   transcriptFileFor?: (sessionId: string, routeId: string) => string | null;
-  /** 会话级缓存累计基数（重启恢复）；缺省 = 0 基。 */
-  contextUsageBaseFor?(
-    sessionId: string,
-  ): { inputTokens: number; cachedInputTokens: number } | undefined;
+  /** 主路由首次计量时恢复完整快照，兼容只提供旧缓存数字的宿主。 */
+  contextUsageBaseFor?(sessionId: string): MeteredSnapshot | CacheUsage | undefined;
   /**
    * Ask-boundary classifier factory (S3 权限分类器): consulted on session
    * build and when live classifier settings change. Returning a
