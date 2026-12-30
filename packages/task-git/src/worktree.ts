@@ -13,12 +13,12 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { checkedFilePath } from "@innocenceharness/secure-storage-node";
 import type { GitRunner } from "./git-process.ts";
 import { GitProcessError } from "./git-process.ts";
 import type { GitBaseline } from "./baseline.ts";
-import { assertWritableGitPath, overlayBaselineAt, sha256, writeGitFile } from "./baseline.ts";
 import { detectGit } from "./status.ts";
+import { GitRecoveryError, preserveOrRebuild, replay } from "./worktree-recovery.ts";
+export { GitRecoveryError } from "./worktree-recovery.ts";
 
 export interface WorktreeLease {
   /** Opaque id identifying this lease instance. */
@@ -51,6 +51,8 @@ export interface GitCheckpointFile {
 export type ContentReader = (hash: string) => Promise<Uint8Array>;
 
 export interface RecoverWorktreeInput {
+  /** 已核实的现有分离工作树按原样接管。仅在目录确实缺失时重放。 */
+  preserveExisting?: boolean;
   /** Any directory inside the repository. */
   root: string;
   /** Expected worktree path recorded by the route. */
@@ -63,14 +65,6 @@ export interface RecoverWorktreeInput {
   checkpointFiles: readonly GitCheckpointFile[];
   /** Reads checkpoint content by hash. */
   readContent: ContentReader;
-}
-
-/** Typed failure raised when a worktree cannot be recovered as recorded. */
-export class GitRecoveryError extends Error {
-  constructor(message: string, options?: { cause?: unknown }) {
-    super(message, options);
-    this.name = "GitRecoveryError";
-  }
 }
 
 export interface WorktreeInfo {
@@ -102,13 +96,16 @@ async function sameWorktreePath(a: string, b: string): Promise<boolean> {
 }
 
 async function isRegistered(git: GitRunner, repoRoot: string, worktreePath: string): Promise<boolean> {
+  return (await registrations(git, repoRoot, worktreePath)).length > 0;
+}
+
+async function registrations(git: GitRunner, repoRoot: string, worktreePath: string): Promise<WorktreeInfo[]> {
   const worktrees = await listWorktrees(git, repoRoot);
+  const matches: WorktreeInfo[] = [];
   for (const worktree of worktrees) {
-    if (await sameWorktreePath(worktree.path, worktreePath)) {
-      return true;
-    }
+    if (await sameWorktreePath(worktree.path, worktreePath)) matches.push(worktree);
   }
-  return false;
+  return matches;
 }
 
 /** Lists registered worktrees via `git worktree list --porcelain`. */
@@ -177,6 +174,7 @@ async function isEmptyDirectory(target: string): Promise<boolean> {
 }
 
 /**
+ * preserveExisting 只读接管可核实的管理目录；老调用继续按检查点重放。
  * Recovers a worktree after a crash/restart. Validates that the directory
  * and its Git registration agree, rebuilds from the recorded base commit
  * when either is missing, then replays the baseline and the last committed
@@ -186,6 +184,13 @@ async function isEmptyDirectory(target: string): Promise<boolean> {
  */
 export async function recoverWorktree(git: GitRunner, input: RecoverWorktreeInput): Promise<WorktreeLease> {
   const info = await detectGit(git, input.root);
+  const lease: WorktreeLease = {
+    leaseId: randomUUID(), repoRoot: info.root, path: path.resolve(input.path), baseCommit: input.baseCommit,
+  };
+  if (input.preserveExisting) {
+    await preserveOrRebuild(git, input, lease, () => registrations(git, info.root, lease.path));
+    return lease;
+  }
   const registered = await isRegistered(git, info.root, input.path);
   const exists = await pathExists(input.path);
 
@@ -211,36 +216,7 @@ export async function recoverWorktree(git: GitRunner, input: RecoverWorktreeInpu
     }
   }
 
-  const lease: WorktreeLease = {
-    leaseId: randomUUID(),
-    repoRoot: info.root,
-    path: path.resolve(input.path),
-    baseCommit: input.baseCommit,
-  };
-
-  await overlayBaselineAt(lease.path, input.baseline);
-
-  for (const file of input.checkpointFiles) {
-    assertWritableGitPath(file.path);
-    const target = input.baseline.projectPath ? `${input.baseline.projectPath}/${file.path}` : file.path;
-    if (file.hash === null) {
-      await fs.rm(await checkedFilePath(lease.path, target), { force: true });
-      continue;
-    }
-    let content: Uint8Array;
-    try {
-      content = await input.readContent(file.hash);
-    } catch (error) {
-      throw new GitRecoveryError(`task-git: checkpoint content unreadable for ${file.path}: ${String(error)}`, {
-        cause: error,
-      });
-    }
-    if (sha256(content) !== file.hash) {
-      throw new GitRecoveryError(`task-git: checkpoint content hash mismatch for ${file.path}`);
-    }
-    await writeGitFile(lease.path, target, content, null);
-  }
-
+  await replay(lease, input);
   return lease;
 }
 

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { HarnessRuntime } from "@innocenceharness/harness-electron";
-import { bindSessionTaskRoute, deleteChatSession, initHarness, resendChatTurn } from "./harnessGlue";
+import { bindSessionTaskRoute, deleteChatSession, initHarness, notePersistedTaskSession, pendingInputHost, resendChatTurn, setTaskScanReady } from "./harnessGlue";
 import { appendMessage, createSession, getSessionTranscriptPath, initSessionStore, listMessages } from "./sessions";
 
 const host = vi.hoisted(() => ({ root: "" }));
@@ -53,6 +53,53 @@ it("转录写入中断时不回退运行时、不发新消息，也不留下临�
     expect(fs.readFileSync(file)).toEqual(original);
     expect(fs.readdirSync(path.dirname(file))).toEqual([path.basename(file)]);
   } finally {
+    vi.restoreAllMocks();
+    fs.rmSync(host.root, { recursive: true, force: true });
+  }
+});
+
+
+it("旧任务工作树尚未恢复时不能改向项目根发送或重发", async () => {
+  host.root = fs.mkdtempSync(path.join(tmpdir(), "unavailable-task-"));
+  try {
+    initSessionStore(host.root);
+    await initHarness();
+    const { id } = createSession({ workspaceRoot: host.root });
+    appendMessage(id, { id: "original", role: "user", parts: [{ type: "text", text: "Original" }], createdAt: 1 });
+    const file = getSessionTranscriptPath(id)!;
+    const original = fs.readFileSync(file);
+    notePersistedTaskSession(id);
+    const send = vi.spyOn(HarnessRuntime.prototype, "send").mockResolvedValue(undefined);
+    await expect(pendingInputHost.send(id, "Next")).rejects.toThrow("Session unavailable");
+    expect(() => resendChatTurn(id, "original", "Replacement")).toThrow("task-bound");
+    expect(send).not.toHaveBeenCalled();
+    expect(listMessages(id).map(m => m.id)).toEqual(["original"]);
+    expect(fs.readFileSync(file)).toEqual(original);
+  } finally {
+    vi.restoreAllMocks();
+    fs.rmSync(host.root, { recursive: true, force: true });
+  }
+});
+
+
+it("启动扫描尚未核实的旧会话不能落到普通项目根，核实后解除", async () => {
+  host.root = fs.mkdtempSync(path.join(tmpdir(), "scan-task-"));
+  try {
+    initSessionStore(host.root);
+    await initHarness();
+    const { id } = createSession({ workspaceRoot: host.root });
+    initSessionStore(host.root);
+    setTaskScanReady(false);
+    const send = vi.spyOn(HarnessRuntime.prototype, "send").mockResolvedValue(undefined);
+    await expect(pendingInputHost.send(id, "Test")).rejects.toThrow("Session unavailable");
+    expect(() => resendChatTurn(id, "unknown", "Retry")).toThrow("Session unavailable");
+    expect(send).not.toHaveBeenCalled();
+    expect(listMessages(id)).toHaveLength(0);
+    setTaskScanReady(true);
+    await pendingInputHost.send(id, "Test");
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    setTaskScanReady(false);
     vi.restoreAllMocks();
     fs.rmSync(host.root, { recursive: true, force: true });
   }

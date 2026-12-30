@@ -280,6 +280,7 @@ export interface DecodedTranscript {
 
 /** Internal mutable accumulator entry (narrowed to TranscriptRoute on return). */
 interface RouteEntry {
+  messageTurns?: string[];
   routeId: string;
   parentTurnId: string | null;
   turnIds: string[];
@@ -361,7 +362,7 @@ function validContextUsageSnapshot(raw: unknown): ContextUsageSnapshot | null {
  * the turn they precede; `session-meta` header rows are collected the same
  * way (the file describes its own session — the index is a rebuildable cache).
  */
-export function decodeTranscript(raw: string, options: { includeUsageOnlyReplies?: boolean } = {}): DecodedTranscript {
+export function decodeTranscript(raw: string, options: { includeUsageOnlyReplies?: boolean; routeMessageTurns?: boolean } = {}): DecodedTranscript {
   const history: DecodedMessage[] = [];
   const mainTurnStarts = new Set<number>();
   const mainMessageTurns = new Map<number, string>();
@@ -515,6 +516,11 @@ export function decodeTranscript(raw: string, options: { includeUsageOnlyReplies
     route.turnIds.push(slotKeyTurnId(entry.turn));
     const messages = attachCompletion(slot.messages, slot.completion);
     route.messages.push(...messages);
+    if (options.routeMessageTurns) {
+      const turnId = entry.turn.indexOf(SLOT_SEP) === entry.turn.lastIndexOf(SLOT_SEP) ? slotKeyTurnId(entry.turn) : "";
+      const ids = route.messageTurns ??= [];
+      for (let i = 0; i < messages.length; i++) ids.push(turnId);
+    }
     if (slot.routeId === MAIN_ROUTE) {
       const start = history.length;
       history.push(...messages);

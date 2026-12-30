@@ -25,6 +25,7 @@ import { pendingCardEnUS, pendingCardZhCN } from "./pendingCardI18n";
 import { pendingListEnUS, pendingListZhCN } from "./pendingListI18n";
 import { hookHistoryEnUS, hookHistoryZhCN } from "./hookHistoryI18n";
 import { extensionConnectionsEnUS, extensionConnectionsZhCN } from "./extensionConnectionsI18n";
+import { workspaceInstructionsEnUS, workspaceInstructionsZhCN } from "./workspaceInstructionsI18n";
 import { pendingRecoveryEnUS, pendingRecoveryZhCN } from "./pendingRecoveryI18n";
 import { forkEn, forkZh } from "./forkI18n";
 import { documentEnUS, documentZhCN } from "./documentI18n";
@@ -47,6 +48,7 @@ export const zhCN: Dict = {
   ...pendingListZhCN,
   ...hookHistoryZhCN,
   ...extensionConnectionsZhCN,
+  ...workspaceInstructionsZhCN,
   ...pendingRecoveryZhCN,
   ...modelCostZh,
   ...forkZh,
@@ -723,6 +725,7 @@ export const enUS: Dict = {
   ...pendingListEnUS,
   ...hookHistoryEnUS,
   ...extensionConnectionsEnUS,
+  ...workspaceInstructionsEnUS,
   ...pendingRecoveryEnUS,
   ...modelCostEn,
   ...forkEn,

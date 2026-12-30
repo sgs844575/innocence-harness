@@ -1,3 +1,6 @@
+import { createInstructionAuthority } from "./workspaceInstructions/authority";
+import { createInstructionHost, type InstructionHost } from "./workspaceInstructions/host";
+import { instructionInspector } from "./pluginBoot/instructionAccess";
 import { connectionAccessChanged, routeConnections } from "./connections/route";
 // Harness glue — owns settings persistence, the HarnessRuntime instance and
 // the permission-ask registry. This module is the host composition root: it
@@ -451,6 +454,23 @@ export function bootPaths(): { kernelPath: string; builtinRoot: string } {
  *  build time, long after both are initialized. */
 const reviewRoots = { dataRoot: appDataRoot, cacheRoot: () => app.getPath("userData") };
 const turnReviewCapture = createTurnReviewCapture(saveTurnReview, reviewRoots);
+
+export const workspaceInstructions: InstructionHost = createInstructionHost({
+  ...reviewRoots,
+  session: id => sessions.readableSession(id),
+  sessions: () => sessions.listSessions(),
+  verified: createInstructionAuthority(id => sessions.getSessionTranscriptPath(id)),
+  worktreeDir: () => getTaskBridge().worktreeDir ?? path.join(getTaskStorageDir(), "worktrees"),
+  transcript: (id, routeId) => sessions.runtimeTranscriptFileFor(id, routeId),
+  ready: id => settingsRecovery.ready && !hostShutdownGate.isShuttingDown() &&
+    (taskScanReady || sessions.createdInCurrentStore(id) || sessionTaskRoutes.has(id)),
+  persistedTask: id => persistedTaskSessions.has(id),
+  binding: id => sessionTaskRoutes.get(id),
+  task: (task, route) => getTaskBridge().getRoute(task, route),
+  fallback: () => committedSettings().workspaceRoot,
+  blocked: id => !!restoreHost?.transitioning(id) || !!restoreHost?.busy(id) || pendingInputHost.busy(id),
+  inspector: async root => instructionInspector(await ensureBoot(), root, committedSettings().pluginToggles),
+});
 const sessionComposition = createSessionComposition({
   currentSettings: committedSettings,
   callGate: budgetHost.gate,
@@ -601,8 +621,15 @@ const desktopNotifier = createDesktopNotifier({
 
 function routeWorkspace(context: { sessionId: string; routeId: string; taskId?: string }, requireTask = false) {
   if (context.taskId) {
-    const workspace = getTaskBridge().getRoute(context.taskId, context.routeId)?.workspaceRoot;
-    if (workspace || requireTask) return workspace;
+    const task = getTaskBridge().getRoute(context.taskId, context.routeId);
+    if (task && task.sessionId === context.sessionId && task.taskId === context.taskId &&
+        task.routeId === context.routeId && path.isAbsolute(task.workspaceRoot)) return task.workspaceRoot;
+    if (requireTask) return;
+    throw new Error("Task workspace unavailable");
+  }
+  if (unverifiedTaskOwner(context.sessionId) || sessionTaskRoutes.has(context.sessionId)) {
+    if (requireTask) return;
+    throw new Error("Task workspace unavailable");
   }
   return resolveTaskWorkspaceRoot(context.sessionId, {
     getSessionWorkspaceRoot: (id) => sessions.getSession(id)?.workspaceRoot || undefined,
@@ -613,6 +640,7 @@ function routeWorkspace(context: { sessionId: string; routeId: string; taskId?: 
 const runtime = new HarnessRuntime({
   liveSettings: true,
   runWithTurn: turnReviewCapture.runWithTurn,
+  inputRecord: workspaceInstructions.record,
   configurationKey: sessionCatalogKey,
   settings: committedSettings,
   // 动态步骤传入本次模型的图片能力。独立旧式调用缺少能力参数时才读取活动设置。
@@ -701,6 +729,7 @@ const runtime = new HarnessRuntime({
       },
       {
         onReuse: context.onReuse,
+        instructions: workspaceInstructions.surface(context),
         connections: routeConnections(extensionConnections, context, committedSettings,
           () => !hostShutdownGate.isShuttingDown() &&
             (routeWorkspace(context, true) ?? (!context.taskId && sessionScratchDir(context.sessionId))) === context.workspaceRoot),
@@ -820,6 +849,8 @@ export async function setHarnessSettings(next: HarnessSettingsPatch) {
       pendingApprovalHost.invalidate();
     }
     runtime.refreshSettings(previous);
+    if (next.pluginToggleChanges?.instructions !== undefined || previous.workspaceRoot !== settings.workspaceRoot)
+      workspaceInstructions.invalidate();
     if (next.pluginToggleChanges !== undefined || connectionAccessChanged(previous, settings) ||
         previous.workspaceRoot !== settings.workspaceRoot) await extensionConnections.revalidate();
     const prevTheme = previous.themeMode ?? "system";
@@ -845,12 +876,13 @@ export function applyHostSettingsSideEffects(): void {
 
 /** 重启前使用运行时全量状态，不依赖当前活动会话或任务绑定。 */
 export function hasRunningAgentTasks(): boolean {
-  return runtime.hasRunningRoutes() || pendingInputHost.busy() || restoreHost?.busy() === true || budgetHost.busy();
+  return runtime.hasRunningRoutes() || pendingInputHost.busy() || workspaceInstructions.busy() ||
+    restoreHost?.busy() === true || budgetHost.busy();
 }
 
 /** 会话是否有存活回合（主路由 + 任务绑定路由；自动归档的排除条件）。 */
 export function isSessionRunning(sessionId: string): boolean {
-  if (restoreHost?.busy(sessionId) || pendingInputHost.busy(sessionId) || pendingInputHost.active(sessionId)) return true;
+  if (workspaceInstructions.busy(sessionId) || restoreHost?.busy(sessionId) || pendingInputHost.busy(sessionId) || pendingInputHost.active(sessionId)) return true;
   if (runtime.isRouteRunning(sessionId)) return true;
   const binding = sessionTaskRoutes.get(sessionId);
   return binding !== undefined && runtime.isRouteRunning(sessionId, binding.routeId);
@@ -961,6 +993,11 @@ const persistedTaskSessions = new Set<string>();
 let taskScanReady = false;
 let restoreHost: TurnRestoreHost | undefined;
 
+/** 启动中的旧任务尚不能按普通项目处理。新建会话和已验证的任务路由各自独立。 */
+function unverifiedTaskOwner(id: string) {
+  return !sessionTaskRoutes.has(id) && (persistedTaskSessions.has(id) || (!taskScanReady && !sessions.createdInCurrentStore(id)));
+}
+
 export function setTaskScanReady(ready: boolean): void {
   taskScanReady = ready;
 }
@@ -973,7 +1010,7 @@ export function getTurnRestoreHost(): TurnRestoreHost {
   return restoreHost ??= createTurnRestoreHost({
     ...reviewRoots,
     fallbackRoot: () => committedSettings().workspaceRoot,
-    unavailable: (id) => pendingInputHost.busy(id) || !taskScanReady || hostShutdownGate.isShuttingDown() || !settingsRecovery.ready ||
+    unavailable: (id) => workspaceInstructions.busy(id) || pendingInputHost.busy(id) || !taskScanReady || hostShutdownGate.isShuttingDown() || !settingsRecovery.ready ||
       sessionTaskRoutes.has(id) || persistedTaskSessions.has(id) || runtime.isRouteRunning(id),
     mode: () => committedSettings().permissionMode,
     permissions: async () => (await ensureBoot()).spine.permissions,
@@ -982,7 +1019,7 @@ export function getTurnRestoreHost(): TurnRestoreHost {
 }
 
 export function assertRestoreIdle(sessionId?: string): void {
-  if (restoreHost?.busy(sessionId)) throw new Error("File restoration in progress");
+  if (workspaceInstructions.busy(sessionId) || restoreHost?.busy(sessionId)) throw new Error("File operation in progress");
 }
 
 /** Host-side binding port the task command service calls on task activation. */
@@ -1008,7 +1045,7 @@ export const pendingInputHost: ReturnType<typeof createPendingInputHost> = creat
   mode: () => committedSettings().interactionMode ?? "queue",
   running: (id) => runtime.isRouteRunning(id, sessionTaskRoutes.get(id)?.routeId),
   unavailable: (id) => !settingsRecovery.ready || hostShutdownGate.isShuttingDown() ||
-    !!restoreHost?.busy(id) || !!restoreHost?.transitioning(id),
+    unverifiedTaskOwner(id) || workspaceInstructions.busy(id) || !!restoreHost?.busy(id) || !!restoreHost?.transitioning(id),
   resolve(id) {
     const binding = sessionTaskRoutes.get(id);
     const taskId = binding?.taskId ?? "";
@@ -1086,7 +1123,8 @@ function checkRewind(sessionId: string, fromMessageId: string, text: string) {
   assertRestoreIdle(sessionId);
   if (hostShutdownGate.isShuttingDown() || restoreHost?.transitioning(sessionId)) throw new Error("Session unavailable");
   if (runtime.isRouteRunning(sessionId)) throw new Error("session is streaming");
-  if (sessionTaskRoutes.has(sessionId)) throw new Error("task-bound session cannot rewind");
+  if (sessionTaskRoutes.has(sessionId) || persistedTaskSessions.has(sessionId)) throw new Error("task-bound session cannot rewind");
+  if (unverifiedTaskOwner(sessionId)) throw new Error("Session unavailable");
   if (!text.trim()) throw new Error("empty message");
   const { messages } = sessions.requireSessionHistory(sessionId);
   if (!messages.some((m) => m.id === fromMessageId)) throw new Error("message not found");
@@ -1147,6 +1185,7 @@ export function rejectAllPendingQuestions(): void {
  *  runs, disposes all plugins (MCP child trees included). Never rejects. */
 export async function disposeAllRuntime(): Promise<void> {
   pendingApprovalHost.dispose();
+  await workspaceInstructions.dispose();
   await restoreHost?.dispose();
   try { await runtime.disposeAll(); }
   finally {

@@ -2,6 +2,7 @@ import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-met
 import type { TurnCompletion } from "@innocenceharness/harness-providers";
 import type { Message } from "@innocenceharness/harness-session";
 import type { RuntimeOptions, RuntimeSendRequest } from "./runtime-types";
+import type { DecodedMessage } from "./transcript";
 import { persistContextUsage, persistTurn, persistTurnDelta, persistTurnSnapshot } from "./turn-persistence";
 
 interface ActiveTurn {
@@ -30,6 +31,21 @@ export function createTurnWrites(
     confirmInput: () => (!pending.current || pending.current() === true) && active?.current() === true && !active.signal.aborted,
   });
   const turn = { sessionId: request.sessionId, turnId: request.messageId, routeId };
+  const record = options.inputRecord;
+  function snapshot(message: DecodedMessage, appended = true): DecodedMessage {
+    if (!record) return message;
+    const { type } = record;
+    const parts = message.parts.filter(part => part.type !== type);
+    const preservedParts = message.preservedParts?.filter(part => part.type !== type) ?? [];
+    if (appended && message.role === "user") {
+      try {
+        const metadata = record.receipt({ ...turn, taskId: request.taskId }, { role: "user", parts });
+        if (metadata) preservedParts.push({ ...metadata, type });
+      } catch { /* 观察端不可用时仍保存原输入。 */ }
+    }
+    if (parts.length === message.parts.length && !message.preservedParts && !preservedParts.length) return message;
+    return { ...message, parts, preservedParts };
+  }
   // 压缩会原地替换历史前缀。独立保存本轮新增消息的引用，落盘游标不随模型窗口移动。
   const messages: Message[] = [];
   let originalPrompt: Message | undefined;
@@ -55,8 +71,8 @@ export function createTurnWrites(
   // 首个边界或上次失败后用整轮快照补齐。待确认的插话仅加入本次写入副本。
   async function flush(completion?: TurnCompletion, steer?: { message: Message; pending: PendingInput }): Promise<boolean> {
     capture();
-    const batch = messages.slice(snapshotWritten ? cursor : 0);
-    if (steer) batch.push(steer.message);
+    const batch = messages.slice(snapshotWritten ? cursor : 0).map(message => snapshot(message));
+    if (steer) batch.push(snapshot(steer.message, false));
     if (!batch.length && !completion) return false;
     const committed = messages.length + (steer ? 1 : 0);
     const row = completion ? { ...turn, completion } : turn;
@@ -78,7 +94,7 @@ export function createTurnWrites(
       : { role: request.text.role, parts: [...request.text.parts] };
     if (request.pendingInput) originalPrompt = structuredClone(message);
     const target = request.pendingInput ? confirmed(request.pendingInput) : persistence;
-    return persistTurnSnapshot(target, { ...turn, messages: [message] }, signal);
+    return persistTurnSnapshot(target, { ...turn, messages: [snapshot(message, false)] }, signal);
   }
 
   /** 只有真实写入成功的输入才能交给模型。清理失败不能让已开始的输入重新排队。 */

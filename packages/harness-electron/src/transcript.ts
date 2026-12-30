@@ -41,6 +41,8 @@ export interface TurnRecordV3 {
 
 /** Route view recovered from the transcript: v2 rows map to "main". */
 export interface TranscriptRoute {
+  /** 按需返回逐消息轮次索引。 */
+  messageTurns?: readonly string[];
   routeId: string;
   parentTurnId: string | null;
   turnIds: readonly string[];

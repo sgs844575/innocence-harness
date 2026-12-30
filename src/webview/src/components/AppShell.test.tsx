@@ -206,3 +206,21 @@ it("清理记录时拦截切页，连击不能从遮罩打到背后的按钮，�
   expect(button).toHaveBeenCalledOnce();
   unmount();
 });
+
+it("导入工作区指令时不切走页面，遮罩消失后的双击不能落到背后", () => {
+  const change = vi.fn(), underlying = vi.fn();
+  renderShell({
+    onNewSession: change, onOpenWorkspace: change, onOpenSearch: change,
+    main: () => <button onClick={underlying}>Behind</button>,
+    overlay: <><div data-instruction-dialog="" data-testid="shade" />
+      <div role="dialog" data-instruction-dialog=""><button type="button">Review</button></div></>,
+  });
+  for (const key of ["k", "n", "o"])
+    expect(fireEvent.keyDown(screen.getByText("Review"), { key, ctrlKey: true })).toBe(false);
+  expect(change).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("shade"), { detail: 1 });
+  fireEvent.click(screen.getByText("Behind"), { detail: 2 });
+  expect(underlying).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Behind"), { detail: 1 });
+  expect(underlying).toHaveBeenCalledOnce();
+});

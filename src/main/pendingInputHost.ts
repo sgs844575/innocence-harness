@@ -117,6 +117,7 @@ export function createPendingInputHost(ports: Ports) {
     const { routeId, taskId, workspaceRoot } = target;
     const scratch = !taskId && !session.workspaceRoot && workspaceRoot === sessionScratchDir(sessionId);
     const identity = workspaceIdentity(workspaceRoot);
+    if (taskId && !identity) throw new Error("Task workspace unavailable");
     const wasBusy = ports.running(sessionId);
     const mode = ports.mode();
     const original = () => {

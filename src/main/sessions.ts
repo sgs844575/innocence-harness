@@ -60,6 +60,7 @@ const fileMap = new Map<string, string>();
 /** id → 已落盘的最后一条 session-meta 行（变化才追加，避免索引级写放大）。 */
 const metaOnDisk = new Map<string, SessionHeader>();
 const pendingScan = new Set<string>();
+const createdHere = new WeakSet<SessionRecord>();
 const deleting = new Set<string>();
 let notifyRepair: (() => void) | undefined;
 
@@ -214,6 +215,7 @@ export function createSession(options?: { title?: string; workspaceRoot?: string
     fileMap.set(id, file);
   }
   sessions.set(id, record);
+  createdHere.add(record);
   order.unshift(id);
   syncSessionMeta(record); // 自出生即自描述
   persistIndex();
@@ -326,6 +328,7 @@ export async function forkSession(
     metaOnDisk.set(id, meta);
   }
   sessions.set(id, record);
+  createdHere.add(record);
   order.unshift(id);
   persistIndex();
   syncSidebar();
@@ -334,6 +337,17 @@ export async function forkSession(
 
 export function getSession(id: string): SessionRecord | undefined {
   return sessions.get(id);
+}
+
+/** 仅供不应触发水合、索引修复或文件迁移的宿主读取面。 */
+export function readableSession(id: string): SessionRecord | undefined {
+  return deleting.has(id) || pendingScan.has(id) ? undefined : sessions.get(id);
+}
+
+/** 本次启动新建的会话不依赖旧任务目录的扫描结果。 */
+export function createdInCurrentStore(id: string): boolean {
+  const session = readableSession(id);
+  return !!session && createdHere.has(session);
 }
 
 /** 会话转录文件绝对路径（「复制任务路径」菜单项）；未知会话 → null。 */

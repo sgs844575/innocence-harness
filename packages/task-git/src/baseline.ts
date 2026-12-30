@@ -241,7 +241,9 @@ export async function writeGitFile(
  * index operations). Entries whose source file has since disappeared remove
  * the worktree copy; files land as worktree modifications or untracked files.
  */
-export async function overlayBaselineAt(worktreeRoot: string, baseline: GitBaseline): Promise<void> {
+export async function overlayBaselineAt(
+  worktreeRoot: string, baseline: GitBaseline, verify?: (name: string) => Promise<void>,
+): Promise<void> {
   await resolveProjectRoot(baseline.root, baseline.projectPath);
   await prepareWorktreeProject(worktreeRoot, baseline.projectPath);
   for (const entry of baseline.entries) {
@@ -259,10 +261,14 @@ export async function overlayBaselineAt(worktreeRoot: string, baseline: GitBasel
         throw error;
       }
     }
+    const check = verify && (() => verify(entry.path));
     if (content === null) {
-      await fs.rm(await checkedFilePath(worktreeRoot, entry.path), { force: true });
+      const target = await checkedFilePath(worktreeRoot, entry.path);
+      await check?.();
+      await fs.rm(target, { force: true });
       continue;
     }
-    await writeGitFile(worktreeRoot, entry.path, content, mode);
+    await check?.();
+    await writeGitFile(worktreeRoot, entry.path, content, mode, check);
   }
 }

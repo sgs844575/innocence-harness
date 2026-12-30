@@ -7,7 +7,8 @@ import type { ChatMessage } from "../shared/ipc";
 import { forkSeedMessage } from "./sessionFork";
 import { snapshotToolParts } from "../shared/toolPairing";
 import { startsUserTurn } from "./sessionRewind";
-import { belongsToReply, sessionTurnId } from "./sessionTurnIdentity";
+import { belongsToReply, partialReplySource, promptTurnId, sessionTurnId } from "./sessionTurnIdentity";
+import { preservedInstructionInput } from "./workspaceInstructions/history";
 
 export type SessionHeader = Omit<SessionMetaRecord, "type" | "at">;
 type SnapshotKind = "fork" | "rewind";
@@ -42,15 +43,26 @@ export function appendSessionHeader(file: string, meta: SessionHeader): void {
 /** 重发保留前缀的原始轮次。分叉使用独立身份且不带原完成记录，避免重复计费。 */
 function* snapshotRows(
   messages: readonly ChatMessage[], kind: SnapshotKind, inherited: Map<string, string>,
+  preserve?: ReturnType<typeof preservedInstructionInput>,
 ): Generator<string> {
   let group: Message[] = [];
+  let prompt: ChatMessage | undefined;
+  const known = new Set(messages.map(sessionTurnId).filter(Boolean));
   let assistant: ChatMessage | undefined;
   let at = "";
   const lastReply = messages.reduce((last, message, index) => message.role === "assistant" ? index : last, -1);
   function encode() {
-    const original = assistant && sessionTurnId(assistant);
-    const id = kind === "rewind" && original ? original : `${kind}_${randomUUID()}`;
+    const promptId = prompt && promptTurnId(prompt);
+    const replyId = assistant && sessionTurnId(assistant);
+    const original = assistant ? replyId :
+      kind === "rewind" && promptId && !known.has(promptId) ? promptId : undefined;
+    if (original) known.add(original);
+    const prefix = kind === "rewind" && promptId?.startsWith("fork_") ? "fork" : kind;
+    const id = kind === "rewind" && original ? original : `${prefix}_${randomUUID()}`;
     if (kind === "fork" && original) inherited.set(original, id);
+    const source = replyId ?? (!promptId && assistant ? partialReplySource(assistant) : undefined);
+    const input = preserve?.restore(id, group[0], prompt, source);
+    if (input) group[0] = input;
     return encodeTurnV2(id, at, group, kind === "rewind" ? assistant?.completion : undefined);
   }
   for (const [index, message] of messages.entries()) {
@@ -63,7 +75,9 @@ function* snapshotRows(
       yield encode();
       group = [];
       assistant = undefined;
+      prompt = undefined;
     }
+    if (!group.length && newPrompt) prompt = message;
     if (message.role === "assistant") assistant = message;
     at = new Date(message.createdAt).toISOString();
     group.push(kind === "fork" ? forkSeedMessage(message) : {
@@ -83,16 +97,19 @@ export function replaceSessionTranscript(
   const inherited = new Map<string, string>();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
+  const preserve = kind === "rewind" && messages.length ? preservedInstructionInput(file, meta) : undefined;
   const fd = fs.openSync(temporary, "wx", 0o600);
   try {
     try {
       fs.writeFileSync(fd, encodeSessionMeta(meta, new Date().toISOString()), "utf8");
-      for (const row of snapshotRows(messages, kind, inherited)) fs.writeFileSync(fd, row, "utf8");
+      for (const row of snapshotRows(messages, kind, inherited, preserve)) fs.writeFileSync(fd, row, "utf8");
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
+    if (preserve && !preserve.current()) throw new Error("Transcript changed during rewind");
     fs.renameSync(temporary, file);
+    preserve?.commit();
     return inherited;
   } catch (error) {
     fs.rmSync(temporary, { force: true });

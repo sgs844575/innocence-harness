@@ -24,7 +24,6 @@ import type { SessionToolIndex } from "@innocenceharness/harness-electron";
 import { createTaskPlugin, type TaskRuntimePort } from "@innocenceharness/plugin-task";
 import {
   isGitInternal,
-  recordedWorktreePath,
   reduceTask,
   taskCreatedEvent,
   taskWorktreePath,
@@ -58,6 +57,7 @@ import {
   type WorktreeLease,
 } from "@innocenceharness/task-git";
 import { LiveTaskPort } from "./taskPort";
+import { createTaskRecovery, recoveryPlan, snapshotRouteRoot } from "./taskRecovery";
 import { createForkedTaskRoute, type ForkRouteInput } from "./taskRouteFork";
 
 export type { TaskRuntimePort };
@@ -145,14 +145,14 @@ export interface TaskRuntimeBridge {
   disposeAll(): Promise<void>;
 }
 
-interface LiveRoute {
+export interface LiveRoute {
   readonly handle: TaskHandle;
   readonly port: LiveTaskPort;
   readonly watcher: WorkspaceWatcher;
   readonly lease?: WorktreeLease;
 }
 
-interface LiveTask {
+export interface LiveTask {
   readonly handle: TaskHandle;
   readonly repository: TaskRepository;
   readonly baseline?: GitBaseline;
@@ -175,21 +175,19 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
   const live = new Map<string, LiveTask>();
   const listeners = new Set<(notification: TaskEventNotification) => void>();
 
-  function leasePath(taskId: string, route: Route, baseline: GitBaseline): Promise<string> {
-    return checkedWorktreePath(worktreeDir, recordedWorktreePath(worktreeDir, taskId, route, baseline.projectPath));
-  }
-
   const emit = (taskId: string, event: CoreTaskEvent): void => {
     const notification: TaskEventNotification = { taskId, event };
     options.onTaskEvent?.(notification);
     for (const listener of listeners) listener(notification);
   };
 
-  async function startTask(request: TaskStartRequest): Promise<TaskHandle> {
+  const recovery = createTaskRecovery({ options, worktreeDir, git, live, log, emit, release });
+  const available = (taskId: string) => recovery.retiring(taskId) ? undefined : live.get(taskId);
+
+  async function startTask(request: TaskStartRequest, taskId: string): Promise<TaskHandle> {
     if (!request.workspaceRoot) {
       throw new Error("task bridge: start requires a workspaceRoot");
     }
-    const taskId = request.taskId ?? mintId("task");
     if (!TASK_ID_PATTERN.test(taskId)) {
       throw new Error(`task bridge: unsafe task id: ${JSON.stringify(taskId)}`);
     }
@@ -308,7 +306,7 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
         onEvent: port.sink,
         ignore: isGitInternal,
       });
-      await watcher.start();
+      if (!recovery.retiring(taskId)) await watcher.start();
 
       const handle: TaskHandle = Object.freeze({
         taskId,
@@ -330,7 +328,8 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
         workspaceRoot: userRoot,
         routes: new Map([[routeId, { handle, port, watcher, lease: gitLease }]]),
       });
-      emit(taskId, created);
+      if (!recovery.retiring(taskId)) emit(taskId, created);
+      else port.markReleased();
       return handle;
     } catch (error) {
       // Partial start: release what this attempt created. The task never
@@ -350,22 +349,10 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
   async function destroyWorktreeOfTask(taskId: string): Promise<void> {
     try {
       const repository = await openTaskRepository(options.taskStorageDir, taskId);
-      const events = await repository.list();
-      const state = reduceTask(events);
-      const raw = await repository.storage.storage.readTextFile("baseline.json").catch(() => null);
-      if (raw === null) return;
-      const baseline = JSON.parse(raw) as GitBaseline;
-      if (typeof baseline.root !== "string" || typeof baseline.headCommit !== "string") return;
-      for (const route of [...state.routes.values()].reverse()) {
-        const main = route.parentRouteId === null;
-        const baseCommit = route.baseCommit ?? (main ? baseline.headCommit : null);
-        if (!baseCommit || (main && state.mode !== "isolated")) continue;
-        await git.destroyWorktree({
-          leaseId: `recovered:${taskId}:${route.routeId}`,
-          repoRoot: baseline.root,
-          path: await leasePath(taskId, route, baseline),
-          baseCommit,
-        });
+      if (!await repository.storage.storage.fileExists("baseline.json")) return;
+      const { routes } = await recoveryPlan(repository, taskId, worktreeDir);
+      for (const { lease } of routes.reverse()) {
+        if (lease) await git.destroyWorktree(lease).catch((error) => log("error", "task worktree destroy failed", String(error)));
       }
     } catch (error) {
       log("error", "task worktree destroy failed", String(error));
@@ -423,17 +410,18 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
   };
 
   /**
-   * Authoritative route root: live handle first, then the persisted state —
-   * restart recovery skips snapshot tasks, but their read surfaces (code
-   * panel, search, external editor, terminals) must still resolve the route
-   * workspace after a restart. Unknown ids stay side-effect free.
+   * 仅普通快照主路由可以在没有活动句柄时使用持久记录。
+   * 工作树必须先完成登记核实，不能仅凭日志中的路径打开读取或终端入口。
    */
   const routeWorkspaceRoot = async (taskId: string, routeId: string): Promise<string | undefined> => {
-    const liveHandle = live.get(taskId)?.routes.get(routeId)?.handle;
+    if (recovery.retiring(taskId)) return undefined;
+    const liveHandle = available(taskId)?.routes.get(routeId)?.handle;
     if (liveHandle) return liveHandle.workspaceRoot;
     if (!(await existsPersisted(taskId))) return undefined;
     try {
-      return reduceTask(await listPersisted(taskId)).routes.get(routeId)?.workspaceRoot;
+      const repository = await openTaskRepository(options.taskStorageDir, taskId);
+      const root = await snapshotRouteRoot(repository, taskId, routeId, worktreeDir);
+      return recovery.retiring(taskId) ? undefined : root;
     } catch {
       // Unreadable/corrupt log yields no trustworthy root.
       return undefined;
@@ -442,10 +430,13 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
 
   return {
     worktreeDir,
-    start: startTask,
-    get: (taskId) => live.get(taskId)?.handle,
-    getRoute: (taskId, routeId) => live.get(taskId)?.routes.get(routeId)?.handle,
-    listTasks: () => [...live.keys()],
+    start(request) {
+      const taskId = request.taskId ?? mintId("task");
+      return recovery.track(taskId, () => startTask(request, taskId));
+    },
+    get: (taskId) => available(taskId)?.handle,
+    getRoute: (taskId, routeId) => available(taskId)?.routes.get(routeId)?.handle,
+    listTasks: () => [...live.keys()].filter((taskId) => !recovery.retiring(taskId)),
     exists: existsPersisted,
     durableRouteRoot: routeWorkspaceRoot,
     async listEvents(taskId) {
@@ -454,8 +445,8 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
       // Not live: read from disk (fresh process / after release).
       return listPersisted(taskId);
     },
-    async forkRoute(input) {
-      const task = live.get(input.taskId);
+    forkRoute: (input) => recovery.track(input.taskId, async () => {
+      const task = available(input.taskId);
       if (!task) throw new Error(`task bridge: task not live: ${input.taskId}`);
       if (!task.baseline) throw new Error("Git repository required for code-state fork");
       const result = await createForkedTaskRoute({
@@ -467,6 +458,7 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
         worktreeDir,
         mintRouteId: () => mintId("route"),
         prepareRoute: async (route, lease) => {
+          if (recovery.retiring(input.taskId)) throw new Error("Task bridge is closing");
           const port = new LiveTaskPort({
             taskId: input.taskId,
             workspaceRoot: route.workspaceRoot,
@@ -479,7 +471,14 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
             onEvent: port.sink,
             ignore: isGitInternal,
           });
-          await watcher.start();
+          try {
+            await watcher.start();
+            if (recovery.retiring(input.taskId)) throw new Error("Task bridge is closing");
+          } catch (error) {
+            port.markReleased();
+            await watcher.stop().catch(() => undefined);
+            throw error;
+          }
           const handle: TaskHandle = Object.freeze({
             ...task.handle,
             routeId: route.routeId,
@@ -494,105 +493,17 @@ export function createTaskRuntimeBridge(options: TaskRuntimeBridgeOptions): Task
           };
         },
       }, input);
-      emit(input.taskId, result.event);
+      if (!recovery.retiring(input.taskId)) emit(input.taskId, result.event);
       return { ...result.route, prompt: result.prompt };
-    },
-    async recoverTask(taskId) {
-      const existing = live.get(taskId);
-      if (existing) return reduceTask(await existing.repository.list());
-      const repository = await openTaskRepository(options.taskStorageDir, taskId);
-      // Interrupted multi-file applies (journaled write loop in task-git) are
-      // recovered FIRST: a partially applied user workspace must be rolled
-      // back to pre-apply bytes before any worktree/checkpoint replay looks
-      // at disk state. Committed journals are cleaned; proven-complete ones
-      // are backfilled (see task-workspace apply-journal.ts).
-      const journalReport = await repository.recoverApplyJournals();
-      if (journalReport.rolledBack.length > 0) {
-        log("warn", "task interrupted apply rolled back", {
-          taskId,
-          transactionIds: journalReport.completed,
-          paths: journalReport.rolledBack,
-        });
-      }
-      const state = reduceTask(await repository.list());
-      // baseline.json hard-fails here by design: fork recovery is Git-only —
-      // snapshot tasks have no worktree/baseline to recover (see fork.ts).
-      const raw = await repository.storage.storage.readTextFile("baseline.json");
-      const baseline = JSON.parse(raw) as GitBaseline;
-      const userWorkspaceRoot = await resolveProjectRoot(baseline.root, baseline.projectPath);
-      const locks = options.locks ?? {
-        task: createTaskMutationLock(repository.storage.locksStorage),
-        workspace: createWorkspaceWriteLock(repository.storage.locksStorage),
-      };
-      const routes = new Map<string, LiveRoute>();
-      try {
-        for (const route of state.routes.values()) {
-          const checkpoint = await repository.readCheckpoint(route.checkpointId);
-          if (!checkpoint) throw new Error(`checkpoint not found: ${route.checkpointId}`);
-          let lease: WorktreeLease | undefined;
-          if (route.baseCommit && (route.parentRouteId !== null || state.mode === "isolated")) {
-            lease = await git.recoverWorktree({
-              root: baseline.root,
-              path: await leasePath(taskId, route, baseline),
-              baseCommit: route.baseCommit,
-              baseline,
-              checkpointFiles: checkpoint.files.map((file) => ({ path: file.path, hash: file.hash })),
-              readContent: (hash) => repository.objects.get(hash),
-            });
-          }
-          const port = new LiveTaskPort({
-            taskId,
-            workspaceRoot: route.workspaceRoot,
-            repository,
-            locks,
-            onAppend: (event) => emit(taskId, event),
-            log,
-          });
-          const watcher = createWorkspaceWatcher(route.workspaceRoot, { onEvent: port.sink, ignore: isGitInternal });
-          await watcher.start();
-          const handle: TaskHandle = Object.freeze({
-            taskId,
-            sessionId: state.sessionId,
-            routeId: route.routeId,
-            mode: state.mode,
-            workspaceKind: state.workspaceKind,
-            workspaceRoot: route.workspaceRoot,
-            userWorkspaceRoot,
-            baselineCheckpointId: state.routes.get("main")?.checkpointId ?? route.checkpointId,
-            port,
-          });
-          routes.set(route.routeId, { handle, port, watcher, lease });
-        }
-        const handle = routes.get(state.activeRouteId)?.handle ?? routes.values().next().value?.handle;
-        if (!handle) throw new Error(`task ${taskId} has no recoverable routes`);
-        live.set(taskId, {
-          handle,
-          repository,
-          baseline,
-          taskLock: locks.task,
-          workspaceLock: locks.workspace,
-          workspaceRoot: userWorkspaceRoot,
-          routes,
-        });
-        return state;
-      } catch (error) {
-        for (const route of routes.values()) {
-          route.port.markReleased();
-          await route.watcher.stop().catch(() => undefined);
-          if (route.lease) await git.closeLease(route.lease).catch(() => undefined);
-        }
-        throw error;
-      }
-    },
+    }),
+    recoverTask: recovery.recover,
     onTaskEvent(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    releaseTask: (taskId) => release(taskId, false),
-    deleteTask: (taskId) => release(taskId, true),
-    async disposeAll() {
-      await Promise.all([...live.keys()].map((taskId) => release(taskId, false)));
-    },
+    releaseTask: (taskId) => recovery.stop(taskId, false),
+    deleteTask: (taskId) => recovery.stop(taskId, true),
+    disposeAll: recovery.close,
   };
 }
 

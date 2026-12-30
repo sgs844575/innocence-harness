@@ -1,6 +1,8 @@
 import { McpPanel } from "./settings/McpPanel";
 import type { McpSettingsApi } from "../../../shared/mcpSettingsIpc";
 import type { ConnectionPanelProps } from "../../../shared/extensionConnectionsIpc";
+import type { WorkspaceInstructionProps } from "../../../shared/workspaceInstructionsIpc";
+import { WorkspaceInstructionsPanel } from "./settings/workspaceInstructions/WorkspaceInstructionsPanel";
 // 设置页内容区（导航在左侧设置侧栏 SettingsSidebar）：卡片行样式（标题 +
 // 描述 + 右侧控件，行原语在 settings/rows）。常规（GeneralPanel）、外观（界面主题）、
 // 模型服务（ModelsPanel 供应商管理）、关于（版本/平台）。主体宽度随窗口变化。
@@ -42,7 +44,7 @@ import { SkillsPanel, type SkillsApi } from "./settings/SkillsPanel";
 import { CommandsPanel, type CommandsApi } from "./settings/CommandsPanel";
 import { HooksPanel, type HooksApi } from "./settings/HooksPanel";
 import type { HookHistoryApi } from "../../../shared/hookHistoryIpc";
-export type SettingsSection = "skills" | "commands" | "hooks" | "mcp" | "general" | "appearance" | "models" | "browser" | "computer" | "permissions" | "memory" | "subagents" | "plugins" | "about" | `plugin:${string}`;
+export type SettingsSection = "skills" | "commands" | "hooks" | "mcp" | "general" | "appearance" | "models" | "browser" | "computer" | "permissions" | "memory" | "instructions" | "subagents" | "plugins" | "about" | `plugin:${string}`;
 
 const THEME_MODES: { id: ThemeMode; labelKey: string }[] = [
   { id: "system", labelKey: "settings.appearance.theme.system" },
@@ -56,7 +58,7 @@ const pageTitle = "mb-5 text-[22px] font-bold text-(--color-foreground-strong)";
 const groupTitle = "text-[15px] font-semibold text-(--color-foreground-strong)";
 const groupDesc = "mt-0.5 mb-2.5 text-(--color-muted)";
 
-interface Props extends ConnectionPanelProps {
+interface Props extends ConnectionPanelProps, WorkspaceInstructionProps {
   t: (key: string) => string;
   settings: HarnessSettings | null;
   readState?: SettingsController["readState"];
@@ -193,6 +195,7 @@ export function SettingsView({
   onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi,
   hooksApi, hookHistoryApi, hookSessionId, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace,
   connectionsApi, connectionSessionId, connectionTarget, onConnectionRequest,
+  instructionsApi, instructionSessionId,
   sessionId = "", permissionWorkspace = "",
   onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onSaveModelConfiguration, onMatchModel,
   onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme,
@@ -216,6 +219,8 @@ export function SettingsView({
       {section === "plugins" && <PluginsPanel t={t} api={pluginCatalogApi} />}
       {section === "subagents" && <SubagentsPanel t={t} api={subagentApi} />}
       {section === "memory" && <MemoryPanel t={t} settings={settings} api={memoryApi} initialWorkspace={memoryWorkspace} onPatchSettings={onPatchMemorySettings ?? onPatchSettings} />}
+      {section === "instructions" && <WorkspaceInstructionsPanel t={t} instructionsApi={instructionsApi}
+        instructionSessionId={instructionSessionId} />}
       {section === "browser" && <BrowserPanel t={t} settings={settings} onPatchSettings={onPatchBrowserSettings ?? onPatchSettings} onClearData={onClearBrowserData} />}
       {section === "computer" && <ComputerPanel t={t} settings={settings} onPatchSettings={onPatchComputerSettings ?? onPatchSettings} />}
       {section === "permissions" && (

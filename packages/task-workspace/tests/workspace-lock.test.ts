@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -192,6 +192,21 @@ describe("workspace write lock (in-process semantics)", () => {
     const second = (await lock.acquire(workspaceRoot, OTHER)) as LockHandle;
     await second.release();
   }, 30000);
+
+  it("遇忙拒绝模式对无法验证的文件也不等待，保留磁盘上的原租约", async () => {
+    const root = await fs.mkdtemp(path.join(base, "ws-"));
+    const file = `locks/workspace/${sha256Hex(await fs.realpath(root))}.lock`;
+    await storage.createFileExclusive(file, "incomplete");
+    const read = vi.spyOn(storage, "readTextFile");
+    try {
+      await expect(createWorkspaceWriteLock(storage, "reject").acquire(root, OTHER))
+        .rejects.toThrow("File lock busy");
+      expect(read).toHaveBeenCalledExactlyOnceWith(file);
+    } finally {
+      read.mockRestore();
+    }
+    expect(await storage.readTextFile(file)).toBe("incomplete");
+  });
 
   it("never recovers an unparseable lease (a live but stalled owner keeps its lock)", async () => {
     const workspaceRoot = await fs.mkdtemp(path.join(base, "ws-"));

@@ -37,6 +37,7 @@ export interface CachedRouteSession {
   key: string;
   /** 执行设置及工作区身份的快照，供后续发送判断能否复用。 */
   settingsKey: string;
+  rebuild?: boolean;
   checks?: Parameters<NonNullable<PluginFactoryContext["onReuse"]>>[0][];
   session: AgentSession;
 }

@@ -72,7 +72,8 @@ export interface AfterCapture {
  * acquireMutationContext; the middleware only orchestrates it.
  */
 export interface TaskRuntimePort {
-  acquireMutationContext(scope: TaskScope, signal?: AbortSignal): Promise<TaskMutationContext>;
+  /** 人工确认只对当次生效，可要求任一锁被占用时直接拒绝。 */
+  acquireMutationContext(scope: TaskScope, signal?: AbortSignal, contention?: "reject"): Promise<TaskMutationContext>;
   readExpectedVersion(context: TaskMutationContext): Promise<WorkspaceVersion>;
   captureBefore(context: TaskMutationContext, input: CaptureBeforeInput): Promise<BeforeCapture>;
   captureAfter(context: TaskMutationContext, input: CaptureAfterInput): Promise<AfterCapture>;

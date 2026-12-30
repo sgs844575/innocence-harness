@@ -8,6 +8,18 @@ afterEach(cleanup);
 const t = (key: string) => key;
 
 describe("SettingsSidebar", () => {
+  it("工作区指令在记忆后、子代理前，点击进入独立页面", () => {
+    const onSelect = vi.fn();
+    render(<SettingsSidebar t={t} section="instructions" onSelect={onSelect} onBack={() => {}} />);
+    const group = screen.getByRole("region", { name: "settings.group.agent" });
+    const buttons = within(group).getAllByRole("button");
+    expect(buttons.slice(0, 3).map(node => node.textContent)).toEqual([
+      "settings.section.memory", "settings.section.instructions", "settings.section.subagents",
+    ]);
+    expect(buttons[1]).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(buttons[1]);
+    expect(onSelect).toHaveBeenCalledWith("instructions");
+  });
   it("places server settings directly below plugins", () => {
     render(<SettingsSidebar t={t} section="mcp" onSelect={() => {}} onBack={() => {}} />);
     const names = screen.getAllByRole("button").map((button) => button.textContent);

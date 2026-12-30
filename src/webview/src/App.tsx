@@ -1134,6 +1134,8 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
               onPatchMemorySettings={patch}
               memoryApi={hasBridge() ? api : undefined}
               mcpApi={hasBridge() ? api : undefined}
+              instructionsApi={hasBridge() && typeof api.instructionSessions === "function" ? api : undefined}
+              instructionSessionId={sessions.activeId}
               connectionsApi={connectionsApi} connectionSessionId={sessions.activeId}
               connectionTarget={connections.target} onConnectionRequest={requests.locateConnection}
               subagentApi={hasBridge() ? api : undefined}

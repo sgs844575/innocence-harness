@@ -404,3 +404,14 @@ it("接收清单原子发布后才切换目标，原输入只在待处理清单�
   expect(sessions.listMessages(sessionId)).toEqual([]);
   expect(await host.list(sessionId)).toMatchObject({ ok: true, items: [{ text: "queued", reason: "route" }] });
 });
+
+it("空闲任务无有效工作区时不会先发布提示或退回原会话目录", async () => {
+  const { host, state, turns, publish } = launch();
+  state.busy = false;
+  state.taskId = "missing";
+  workspace = "";
+  await expect(host.send(sessionId, "no fallback")).rejects.toThrow("Task workspace unavailable");
+  expect(publish).not.toHaveBeenCalled();
+  expect(turns).toEqual([]);
+  expect(sessions.listMessages(sessionId)).toEqual([]);
+});

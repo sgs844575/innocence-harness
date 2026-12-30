@@ -71,6 +71,22 @@ function openSelect(name: string) {
   fireEvent.click(screen.getByRole("button", { name }));
 }
 
+it("工作区指令按会话读取，有效身份只传编号与创建时间，不等待全局设置", async () => {
+  const chat = { sessionId: "chat-a", createdAt: 3, title: "Release" };
+  const readInstructions = vi.fn(async () => ({ state: "unstarted" as const }));
+  renderAppearance({
+    section: "instructions", t: createT("zh-CN"), settings: null,
+    instructionSessionId: chat.sessionId,
+    instructionsApi: {
+      instructionSessions: async () => [chat], readInstructions, instructionSources: vi.fn(),
+      pickInstructionFile: vi.fn(), previewInstructionImport: vi.fn(), decideInstructionImport: vi.fn(),
+    },
+  });
+  await screen.findByText("会话尚未开始");
+  expect(readInstructions).toHaveBeenCalledExactlyOnceWith({ sessionId: chat.sessionId, createdAt: 3 }, "actual");
+  expect(screen.getByRole("heading", { name: "工作区指令" })).toBeVisible();
+});
+
 function optionByValue(value: string): HTMLElement {
   const option = screen.getAllByRole("button").find((button) => button.getAttribute("title") === value);
   expect(option, `缺少选项 ${value}`).toBeTruthy();

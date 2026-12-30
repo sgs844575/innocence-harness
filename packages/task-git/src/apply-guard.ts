@@ -44,6 +44,12 @@ function sameFile(actual: Identity, expected: Identity): boolean {
     actual.mode === expected.mode && actual.mtimeNs === expected.mtimeNs && actual.ctimeNs === expected.ctimeNs;
 }
 
+/** 独占发布会改变链接数和变更时间。此时只承认两条都仍指向本次原件的路径。 */
+function linked(info: Identity, staged: BigIntStats): info is BigIntStats {
+  return !!info && info.isFile() && info.nlink === 2n && sameNode(info, staged) &&
+    info.size === staged.size && info.mode === staged.mode && info.mtimeNs === staged.mtimeNs;
+}
+
 async function writable(absolute: string, info: Identity) {
   requireSafe(info && (info.mode & 0o222n) !== 0n);
   await fs.access(absolute, constants.W_OK);
@@ -60,7 +66,11 @@ export class GuardedWorkspace {
   static async capture(root: string, files: readonly BaselineApplyFile[], guard: ApplyGuard): Promise<GuardedWorkspace> {
     requireSafe(typeof guard?.read === "function" && typeof guard.beforeReplace === "function" &&
       (guard.active === undefined || typeof guard.active === "function"));
+    const { exclusiveCreate } = guard;
+    requireSafe(exclusiveCreate === undefined || exclusiveCreate === false || (exclusiveCreate === true &&
+      files.length === 1 && files[0].expectedHash === null && files[0].restoreHash !== null));
     const workspace = new GuardedWorkspace(root, {
+      exclusiveCreate,
       read: guard.read.bind(guard), beforeReplace: guard.beforeReplace.bind(guard), active: guard.active?.bind(guard),
     });
     const names = new Set<string>();
@@ -179,6 +189,7 @@ export class GuardedWorkspace {
     const handle = await fs.open(temp, "wx", mode ?? 0o666);
     let created: BigIntStats | undefined;
     let staged: Identity = null;
+    let published = false;
     try {
       try {
         created = await handle.stat({ bigint: true });
@@ -198,7 +209,20 @@ export class GuardedWorkspace {
         requireSafe(sameFile(await stat(target.absolute), target.current));
       };
       await beforeRename();
-      await renameWithRetry(temp, target.absolute, beforeRename, confirm);
+      if (!undo && this.guard.exclusiveCreate) {
+        requireSafe(!target.current);
+        confirm?.();
+        // 存在性校验与发布不可分割，并发创建者优先。文件系统不支持时明确拒绝。
+        await fs.link(temp, target.absolute);
+        published = true;
+        await this.parents(target);
+        const actual = await stat(target.absolute);
+        const source = await stat(temp);
+        requireSafe(linked(actual, staged) && linked(source, staged) && actual.ctimeNs === source.ctimeNs);
+        await fs.unlink(temp);
+      } else {
+        await renameWithRetry(temp, target.absolute, beforeRename, confirm);
+      }
       const installed = await stat(target.absolute);
       // 覆盖刚删去的同名项时，文件系统可能沿用旧创建时间。此处以临时文件的设备和文件号
       // 证明安装的是本次写入，后续校验与回滚均使用安装之后的完整身份。
@@ -207,6 +231,8 @@ export class GuardedWorkspace {
         installed.mode === staged.mode && installed.size === staged.size);
       target.current = installed;
     } catch (error) {
+      // 发布后失去双路径证明或无法清理时，保留现场，不按原路径重试删除。
+      if (published) throw error;
       // 清理必须仍能证明是本次创建的临时文件。父目录或同名文件被换过时不碰它。
       try {
         await this.parents(target);

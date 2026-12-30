@@ -74,7 +74,7 @@ export function AppShell({
   const guardClick = useActivationPointer();
   const guardKey = useHeldActivation();
   const guardActivation = (target: EventTarget) =>
-    view === "automation" || (target instanceof Element && !!target.closest("[data-budget-dialog], [data-budget-action], [data-hook-clear], [data-hook-clear-action], [data-pending-requests], [data-pending-overlay], [data-pending-entry], [data-request-id], [data-testid=pending-request-back], [data-testid=pending-connection-back], [data-connection-retry], [data-connection-request]"));
+    view === "automation" || (target instanceof Element && !!target.closest("[data-budget-dialog], [data-budget-action], [data-hook-clear], [data-hook-clear-action], [data-pending-requests], [data-pending-overlay], [data-pending-entry], [data-request-id], [data-testid=pending-request-back], [data-testid=pending-connection-back], [data-connection-retry], [data-connection-request], [data-instruction-dialog], [data-instruction-action]"));
   const changeView = useCallback(
     (next: ShellView) => {
       onViewChange?.(next);
@@ -162,7 +162,7 @@ export function AppShell({
       }
       if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
-      if (["k", "n", "o"].includes(key) && document.querySelector("[data-budget-dialog], [data-hook-clear], [data-pending-requests]")) {
+      if (["k", "n", "o"].includes(key) && document.querySelector("[data-budget-dialog], [data-hook-clear], [data-pending-requests], [data-instruction-dialog]")) {
         event.preventDefault();
         return;
       }

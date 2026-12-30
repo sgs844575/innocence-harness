@@ -16,7 +16,7 @@ import type { SecureStorage } from "@innocenceharness/secure-storage-node";
 import { acquireFileLock, sha256Hex, type LockOwner } from "./workspace-lock.ts";
 
 export interface TaskMutationLock {
-  acquire(taskId: string, owner: LockOwner, signal?: AbortSignal): Promise<AsyncDisposable>;
+  acquire(taskId: string, owner: LockOwner, signal?: AbortSignal, contention?: "reject"): Promise<AsyncDisposable>;
 }
 
 export function taskLockRelativePath(taskId: string): string {
@@ -25,8 +25,8 @@ export function taskLockRelativePath(taskId: string): string {
 
 export function createTaskMutationLock(storage: SecureStorage): TaskMutationLock {
   return {
-    async acquire(taskId, owner, signal) {
-      return acquireFileLock(storage, "locks/task", taskId, owner, signal);
+    async acquire(taskId, owner, signal, contention) {
+      return acquireFileLock(storage, "locks/task", taskId, owner, signal, contention);
     },
   };
 }

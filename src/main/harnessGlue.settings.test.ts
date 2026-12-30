@@ -69,6 +69,8 @@ vi.mock("@innocenceharness/harness-electron", async (original) => {
   };
 });
 vi.mock("./sessions", () => ({
+  createdInCurrentStore: (id: string) => id === "chat",
+  readableSession: (id: string) => id === "chat" ? { id, createdAt: 1, workspaceRoot: "saved" } : undefined,
   runtimeTranscriptFileFor: vi.fn(), sessionSubagentHistoryFile: vi.fn(), listMessages: vi.fn(() => []),
   getSession: vi.fn(), listSessions: vi.fn(() => []), getContextUsage: vi.fn(), updateContextUsage: vi.fn(),
   createSession: vi.fn(), deleteSession: vi.fn(), appendMessage: host.append, updateMessage: vi.fn(),

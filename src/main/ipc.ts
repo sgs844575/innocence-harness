@@ -1,3 +1,4 @@
+import { registerInstructionIpc } from "./workspaceInstructions/ipc";
 import { isPermissionResponseOptions } from "../shared/permissionRulesIpc";
 import { registerConnectionIpc } from "./connections/ipc";
 import { connectionRoots, registerMcpSettingsIpc } from "./mcpSettingsIpc";
@@ -60,6 +61,7 @@ import {
   getBackgroundJobs,
   budgetHost,
   hookHistory,
+  workspaceInstructions,
   extensionConnections,
   pendingRequests,
 } from "./harnessGlue";
@@ -287,6 +289,7 @@ export function registerIpcHandlers(): void {
       return session ?? null;
     },
   );
+  registerInstructionIpc(getMainWindow, () => workspaceInstructions);
   registerConnectionIpc(() => getMainWindow()?.webContents, () => extensionConnections, connectionRoots);
   registerHookHistoryIpc(() => getMainWindow()?.webContents, () => hookHistory);
   registerPendingRequestsIpc(() => getMainWindow()?.webContents, () => pendingRequests);
@@ -557,7 +560,8 @@ export function registerIpcHandlers(): void {
   // session, resolves task/route ownership, and delegates mutations to the
   // TaskCommandPort.  The handlers are wired after bridge composition.
   ipcMain.handle(TaskIpcChannels.taskStart, (_e, req) => {
-    if (pendingInputHost.busy(req?.sessionId)) throw new Error("Message submission in progress");
+    if (pendingInputHost.busy(req?.sessionId) || workspaceInstructions.busy(req?.sessionId))
+      throw new Error("Session busy");
     return getTurnRestoreHost().transition(req?.sessionId, () => requireTaskHandlers().start(req));
   });
   ipcMain.handle(TaskIpcChannels.taskGet, (_e, req) => requireTaskHandlers().getTask(req));

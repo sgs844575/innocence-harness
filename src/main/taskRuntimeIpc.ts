@@ -19,6 +19,7 @@ import type { TaskEvent as CoreTaskEvent } from "@innocenceharness/task-core";
 import { openTaskRepository, type TaskRepository } from "@innocenceharness/task-workspace";
 import type { TaskRuntimeBridge } from "./taskRuntimeBridge";
 import { TaskIpcHandlers } from "./taskIpcHandlers";
+import { bindRecoveredRoute } from "./taskSessionActivation";
 import { createTaskCommandService } from "./taskCommandService";
 import { createCodeReader, registerCodeReaderIpc } from "./codeReader";
 import { createCodeSearch, registerCodeSearchIpc } from "./codeSearch";
@@ -109,6 +110,7 @@ export async function wireTaskRuntimeIpc(deps: TaskRuntimeIpcDeps): Promise<void
     taskStorageDir: deps.taskStorageDir,
     resolveSessionRoot: deps.resolveSessionRoot,
     onSessionTaskRoute: deps.onSessionTaskRoute,
+    onPersistedSession: deps.onPersistedSession,
     log,
     // service-appended events (review/status/switch/...) reach the renderer
     // through the same push path the bridge's live ports use
@@ -194,7 +196,15 @@ export async function recoverPersistedTaskRuntimes(deps: TaskRuntimeIpcDeps): Pr
         if (head !== null) remember(head);
         continue;
       }
-      if (!remember(result)) continue;
+      const valid = remember(result);
+      const head = await repository.readTaskHead();
+      if (head && (!valid || head.sessionId !== result.sessionId || head.taskId !== taskId)) {
+        // 发生归属冲突时双方都不能降级为普通会话，也不能把其中一方的任务内容推给另一方。
+        remember(head);
+        log("warn", "task history ownership mismatch", { taskId });
+        continue;
+      }
+      if (!valid) continue;
       truncatedTail = result.truncatedTail;
       recovered = {
         sessionId: result.sessionId,
@@ -236,7 +246,7 @@ export async function recoverPersistedTaskRuntimes(deps: TaskRuntimeIpcDeps): Pr
       const state = await deps.bridge.recoverTask(taskId);
       // The recovered task becomes the session's active task context again:
       // subsequent chat sends re-enter the P1 loop on the active route.
-      deps.onSessionTaskRoute?.(state.sessionId, taskId, state.activeRouteId);
+      bindRecoveredRoute(deps, state);
       const warnings: string[] = [];
       for (const turn of state.turns.values()) {
         if (turn.phase === "prepared") warnings.push(`turn ${turn.turnId} is prepared but not committed`);

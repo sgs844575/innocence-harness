@@ -4,6 +4,7 @@ import type { PermissionDecider, PermissionOrigin } from "@innocenceharness/harn
 import { createProviderPlugin } from "@innocenceharness/harness-providers";
 import { createExecutionScope } from "@innocenceharness/harness-tools";
 import type { PendingInputMailbox } from "@innocenceharness/harness-agent-loop";
+import type { Message } from "@innocenceharness/harness-session";
 import { AgentSession } from "./session";
 import type { PermissionAttribution } from "./permission-attribution";
 import { decodeTranscript } from "./transcript";
@@ -47,6 +48,12 @@ export interface RuntimeSessionBuildHost {
   pendingInputsFor?(key: string): PendingInputMailbox;
 }
 
+/** 只有宿主写出的分叉种子可沿用旧正文、按新会话进行首次装配。 */
+const inherited = new WeakSet<Message>();
+export function hasRouteHistory(history: readonly Message[]) {
+  return history.some(message => !inherited.has(message));
+}
+
 /** 先恢复本路由的历史，再分配作用域、激活插件。首次使用的路由可以没有转录。 */
 async function readHistory(options: RuntimeOptions, sessionId: string, routeId: string) {
   const file = options.transcriptFileFor
@@ -66,6 +73,12 @@ async function readHistory(options: RuntimeOptions, sessionId: string, routeId: 
   }
   const decoded = decodeTranscript(raw);
   if (!decoded.validRecords && raw.trim()) throw new Error("Session history unavailable");
+  if (routeId === DEFAULT_ROUTE_ID && decoded.meta?.id === sessionId && decoded.meta.forkedFrom) {
+    for (const [i, message] of decoded.history.entries()) {
+      if (!decoded.mainMessageTurns.get(i)?.startsWith("fork_")) break;
+      inherited.add(message);
+    }
+  }
   return routeId === DEFAULT_ROUTE_ID ? decoded.history : decoded.routes.get(routeId)?.messages ?? [];
 }
 
@@ -100,7 +113,7 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
   ]);
   const live = cached ? usesLiveSettings(host.options, cached.session) : host.options.liveSettings === true;
   const settingsKey = keyFor(live);
-  const reusable = cached && current && sameSettings(cached.settingsKey, settingsKey);
+  const reusable = cached && !cached.rebuild && current && sameSettings(cached.settingsKey, settingsKey);
   if (cached && reusable && live) {
     syncMode(cached.session, settings);
     return cached.session;
@@ -157,6 +170,7 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
     const spine = host.options.sessionSpine ? await host.options.sessionSpine() : undefined;
     const checks: Array<(origin: PermissionOrigin) => boolean | Promise<boolean>> = [];
     const factoryContext: PluginFactoryContext = {
+      continuation: hasRouteHistory(history),
       sessionId,
       routeId,
       taskId: taskId || undefined,
@@ -219,7 +233,11 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
     const session = await (host.options.agentFactory?.(factoryContext, create) ?? create());
     toolIndex.adopt(session.registry.tools);
 
-    for (const message of history) session.history.push({ role: message.role, parts: [...message.parts] });
+    for (const message of history) {
+      const copy = { role: message.role, parts: [...message.parts] };
+      if (inherited.has(message)) inherited.add(copy);
+      session.history.push(copy);
+    }
     if (host.cache.isDisposing(key)) {
       if (usesLiveSettings(host.options, session)) session.permission.retire();
       await host.cache.releaseInPlace(key, session);

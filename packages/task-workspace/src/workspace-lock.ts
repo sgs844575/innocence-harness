@@ -46,7 +46,9 @@ export interface LockHandle extends AsyncDisposable {
 }
 
 export interface WorkspaceWriteLock {
-  acquire(workspaceKey: string, owner: { taskId: string; routeId: string }, signal?: AbortSignal): Promise<AsyncDisposable>;
+  acquire(
+    workspaceKey: string, owner: { taskId: string; routeId: string }, signal?: AbortSignal, contention?: "reject",
+  ): Promise<AsyncDisposable>;
 }
 
 const INITIAL_BACKOFF_MS = 20;
@@ -249,7 +251,7 @@ export async function acquireFileLock(
   };
   // Identity can only change through death+reuse, so one probe per pid per
   // acquire attempt is enough (and keeps the powershell cost bounded).
-  const startIds = new Map<number, string | null>();
+  const startIds = new Map<number, string | null>([[lease.pid, lease.processStartId]]);
   let backoff = INITIAL_BACKOFF_MS;
 
   for (;;) {
@@ -263,7 +265,10 @@ export async function acquireFileLock(
       return makeHandle(storage, relativePath, lease);
     }
 
-    const existing = await readLeaseSettled(storage, relativePath);
+    // 人工确认不等待锁文件状态变化。读不到完整租约也按忙处理，绝不删除。
+    const existing = contention === "reject"
+      ? await readLease(storage, relativePath)
+      : await readLeaseSettled(storage, relativePath);
 
     if (existing.kind === "gone") {
       continue; // released or recovered while we were looking; retry create
@@ -327,9 +332,9 @@ export function workspaceLockRelativePath(workspaceKey: string): string {
 /** 人工确认的单次动作可选择遇忙拒绝，原任务调用方仍按原顺序等待。 */
 export function createWorkspaceWriteLock(storage: SecureStorage, contention: "wait" | "reject" = "wait"): WorkspaceWriteLock {
   return {
-    async acquire(workspaceKey, owner, signal) {
+    async acquire(workspaceKey, owner, signal, requested) {
       const key = await canonicalWorkspaceKey(workspaceKey);
-      return acquireFileLock(storage, "locks/workspace", key, owner, signal, contention);
+      return acquireFileLock(storage, "locks/workspace", key, owner, signal, requested ?? contention);
     },
   };
 }

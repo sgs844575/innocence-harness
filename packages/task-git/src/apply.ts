@@ -51,6 +51,8 @@ export interface BaselineApplyFile {
 
 /** 仅用于项目根明确的基线事务；读取和权限复核由发起操作的宿主负责。 */
 export interface ApplyGuard {
+  /** 仅单文件新建可指定，要求文件系统原子拒绝覆盖，不退回替换已有文件。 */
+  exclusiveCreate?: boolean;
   read(path: string): Promise<Uint8Array | null>;
   beforeReplace(path: string, first: boolean): Promise<void>;
   /** 最后一次异步核对后，紧邻文件系统操作确认本次批准仍有效。 */

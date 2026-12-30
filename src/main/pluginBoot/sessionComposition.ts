@@ -1,3 +1,4 @@
+import { instructionFactory, type InstructionSurface } from "./instructionAccess";
 import { publicName } from "../connections/display";
 import { isMcpServerEntry } from "@innocenceharness/plugin-mcp/config";
 import { mcpServersFor, prepareConnections, readMcpSettings, type PrepareConnections } from "./mcpConfiguration";
@@ -170,6 +171,7 @@ interface SessionSurface {
   backgroundIsolation?: boolean;
   authorization?: AuthorizationBuild;
   observeHooks?: HookObserverFactory;
+  instructions?: InstructionSurface;
   connections?: ConnectionFactory;
   onReuse?(check: () => Promise<boolean>): void;
 }
@@ -407,7 +409,7 @@ export function workbenchFocusPlugin(
 /** Resolve a host-only factory lazily at the loader entry boundary. */
 function factoryPlugin(
   boot: PluginBoot,
-  id: "skills" | "mcp" | "creation" | "reminders" | "memory" | "hooks" | "team" | "ask" | "fs" | "shell" | "instructions" | "dsh-compat",
+  id: "skills" | "mcp" | "creation" | "reminders" | "memory" | "hooks" | "team" | "ask" | "fs" | "shell" | "dsh-compat",
   options: (ctx: Context) =>
     | { dirs: string[] }
     | { roots: string[] }
@@ -430,12 +432,7 @@ function factoryPlugin(
     | { sendToTeammate: SendToTeammatePort }
     | { askUser: AskUserPort }
     | FsPluginConfig
-    | ShellPluginConfig
-    | {
-        getWorkspaceRoot: () => string | undefined;
-        isContinuationSession?: () => boolean;
-        getCommandShell?: () => { file: string; args: readonly string[] } | undefined;
-      },
+    | ShellPluginConfig,
 ): ObjectPlugin {
     return {
     name: `factory:${id}`,
@@ -627,6 +624,7 @@ async function builtinLoaderEntryFor(
   getMemoryUserRoot: () => string = () => path.join(os.homedir(), ".innocence"),
   memoryWorkspaceRoot: string = workspaceRoot,
   bundleAgents: readonly BundleAgent[] = [],
+  instructions?: InstructionSurface,
 ): Promise<SessionLoaderPlugin> {
   const id = entry.id;
   let plugin: ObjectPlugin | undefined;
@@ -683,25 +681,14 @@ async function builtinLoaderEntryFor(
         : {}),
     }));
   } else if (!entry.disabled && id === "instructions") {
-    // Same factory shape as reminders: the staged default export is the
-    // workspace-instructions factory (environment header + AGENTS.md by
-    // default, legacy AGENT.md accepted, injection into the first turn of new
-    // sessions). The workspace root is this composition's session root; the
-    // continuation getter reuses the
-    // reminders state (continuation only on the main route, where the
-    // runtime re-seeds stored transcripts — those already carry the
-    // envelopes in their stored first turn). The command shell comes from
-    // the same factory-config snapshot the shell tool consumes
-    // (toolFactoryConfigs.shell.commandShell — terminalShell resolved at
-    // compose time); absent config means platform-default expansion for the
-    // tool AND the envelope alike.
-    plugin = factoryPlugin(boot, "instructions", () => ({
-      getWorkspaceRoot: () => workspaceRoot,
-      ...(reminderState?.isContinuationSession
-        ? { isContinuationSession: reminderState.isContinuationSession }
-        : {}),
+    plugin = instructionFactory(boot, {
+      getWorkspaceRoot: () => instructions?.instructionRootCurrent?.() === false ? undefined : instructions?.instructionRoot ?? workspaceRoot,
+      isContinuationSession: instructions?.isContinuationSession ?? reminderState?.isContinuationSession,
+      onInstructionsAppended: instructions?.onInstructionsAppended,
+      startOnly: instructions?.startOnly,
+      worktreeRoot: instructions?.worktreeRoot,
       getCommandShell: () => toolFactoryConfigs?.shell.commandShell,
-    }));
+    });
   } else if (!entry.disabled && id === "memory") {
     // Same factory shape as creation/reminders: the staged default export is
     // the memory plugin factory, and the two memory roots resolve per call —
@@ -1083,6 +1070,7 @@ export function createSessionComposition(
           options.getMemoryUserRoot,
           options.getMemoryWorkspaceRoot?.(workspaceRoot, sessionIdentity) ?? workspaceRoot,
           bundleAgents,
+          sessionSurface?.instructions,
         ));
       }
       // 项目权限规则在声明式 builtin 集合之外（不可关闭），恒定注入。

@@ -8,6 +8,7 @@
  * are capped and an AbortSignal can cancel a running command at any time.
  */
 import { spawn } from "node:child_process";
+import path from "node:path";
 
 /** Default cap for stdout/stderr (4 MiB per stream). */
 export const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -71,6 +72,8 @@ export function isAllowedGitInvocation(args: readonly string[]): boolean {
     case "rev-parse":
       return a1 === "--show-toplevel" || (a1 === "HEAD" && args.length === 2);
     case "status":
+      if (args.length === 6 && a1 === "--porcelain=v2" && a2 === "-z" && a3 === "--untracked-files=all" &&
+          args[4] === "--ignored=matching" && args[5] === "--ignore-submodules=none") return true;
       return a1 === "--porcelain=v2" && a2 === "-z" && a3 === "--branch" && args.length === 4;
     case "branch":
       return a1 === "--show-current" && args.length === 2;
@@ -83,6 +86,9 @@ export function isAllowedGitInvocation(args: readonly string[]): boolean {
       return !args.slice(1).some((flag) => flag === "-w" || flag === "--write");
     case "worktree":
       if (a1 === "add") {
+        // 恢复已丢失但仍登记的分离工作树。只接受明确路径、单次强制和完整提交号。
+        if (a3 === "--force") return a2 === "--detach" && args.length === 6 &&
+          path.isAbsolute(arg(args, 4)) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(arg(args, 5));
         // git worktree add --detach <path> [commit]
         return a2 === "--detach" && (args.length === 4 || args.length === 5);
       }

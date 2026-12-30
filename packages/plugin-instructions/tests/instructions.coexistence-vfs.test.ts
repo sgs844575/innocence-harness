@@ -1,7 +1,6 @@
 // 并存说明的「文件系统无关」覆盖：win32 大小写不敏感，真实文件最多构造两个
 // 不同候选，多行 ignored 行序与 R-37 的 realpath 失败分支无法用真实文件复现。
-// 这里用 vi.mock 把 node:fs/promises 换成虚拟文件系统（仅 stat/readFile/realpath，
-// 与插件实际用到的面一致），在任意平台钉住：ignored 候选序、多行说明拼装、
+// 用带独立文件标识、句柄及逐段目录检查的虚拟文件系统钉住候选顺序和多行说明拼装，
 // realpath 取不到时少报不误报（R-37）、其他候选之间的 realpath 去重。
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +12,18 @@ const vfs = vi.hoisted(() => {
   const dirs = new Set<string>();
   const reals = new Map<string, string>();
   const realFail = new Set<string>();
+  const nodes = new Map<string, bigint>();
   const enoent = () => Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+  function inspect(p: string) {
+    if (!files.has(p) && !dirs.has(p)) throw enoent();
+    const key = reals.get(p) ?? p;
+    if (!nodes.has(key)) nodes.set(key, BigInt(nodes.size + 1));
+    return {
+      isDirectory: () => dirs.has(p), isFile: () => files.has(p), isSymbolicLink: () => false,
+      dev: 1n, ino: nodes.get(key), birthtimeNs: 1n, nlink: 1n, mode: 0o644n, ctimeNs: 1n, mtimeNs: 1n,
+      size: BigInt(Buffer.byteLength(files.get(p) ?? "")),
+    };
+  }
   return {
     files,
     dirs,
@@ -24,20 +34,20 @@ const vfs = vi.hoisted(() => {
       dirs.clear();
       reals.clear();
       realFail.clear();
+      nodes.clear();
     },
     api: {
-      stat: async (p: string) => {
-        if (dirs.has(p)) return { isFile: () => false };
-        if (files.has(p)) return { isFile: () => true };
-        throw enoent();
-      },
-      readFile: async (p: string) => {
-        if (files.has(p)) return files.get(p)!;
-        throw enoent();
-      },
+      lstat: async (p: string) => inspect(p),
+      open: async (p: string) => ({
+        stat: async () => inspect(p),
+        read: async (bytes: Buffer, offset: number, length: number, position: number) => ({
+          bytesRead: Buffer.from(files.get(p)!).copy(bytes, offset, position, position + length),
+        }),
+        close: async () => {},
+      }),
       realpath: async (p: string) => {
         if (realFail.has(p)) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
-        if (reals.has(p)) return reals.get(p)!;
+        if (reals.has(p)) return [...reals].find(([, key]) => key === reals.get(p))![0];
         if (files.has(p) || dirs.has(p)) return p;
         throw enoent();
       },
@@ -72,7 +82,13 @@ function partsOfRoot(): Promise<string[]> {
   } as never).then((m) => m.parts.map((p) => (p as { text: string }).text));
 }
 
-beforeEach(() => vfs.reset());
+beforeEach(() => {
+  vfs.reset();
+  for (let at = ROOT; ; at = path.dirname(at)) {
+    vfs.dirs.add(at);
+    if (at === path.dirname(at)) return;
+  }
+});
 
 describe("coexistence notice on a virtual case-sensitive filesystem", () => {
   it("lists ignored candidates in load order and joins one note line per candidate", async () => {

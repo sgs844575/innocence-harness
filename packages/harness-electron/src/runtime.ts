@@ -14,7 +14,7 @@ import { createTurnWrites } from "./runtime-turn-writes";
 import { runAtTurnBoundary } from "./runtime-turn-boundary";
 import { forwardHarnessEvent } from "./runtime-events";
 import { RouteSessionCache, routeCacheKey, routeKeyPrefix, sessionDisposedError } from "./route-cache";
-import { buildSession, type RouteBuildContext } from "./runtime-session";
+import { buildSession, hasRouteHistory, type RouteBuildContext } from "./runtime-session";
 import { PermissionAttribution } from "./permission-attribution";
 import { permissionSettingsChanged, syncPermissions, usesLiveSettings } from "./runtime-settings";
 import type { HarnessSettings } from "./settings";
@@ -381,6 +381,7 @@ export class HarnessRuntime {
       turns += 1;
     }
     history.length = cut;
+    if (this.options.inputRecord && !hasRouteHistory(history)) cached.rebuild = true;
   }
 
   /** Stops the active run of one route (empty routeId = the main route,

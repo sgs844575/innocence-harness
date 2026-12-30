@@ -73,7 +73,9 @@ export class LiveTaskPort implements TaskRuntimePort {
     this.released = true;
   }
 
-  async acquireMutationContext(scope: TaskScope, signal?: AbortSignal): Promise<TaskMutationContext> {
+  async acquireMutationContext(
+    scope: TaskScope, signal?: AbortSignal, contention?: "reject",
+  ): Promise<TaskMutationContext> {
     this.assertLive("acquireMutationContext");
     if (scope.taskId !== this.deps.taskId) {
       throw new Error(
@@ -86,6 +88,7 @@ export class LiveTaskPort implements TaskRuntimePort {
       this.deps.taskId,
       { taskId: scope.taskId, routeId: scope.routeId },
       signal,
+      contention,
     );
     let workspaceLease: AsyncDisposable;
     try {
@@ -94,6 +97,7 @@ export class LiveTaskPort implements TaskRuntimePort {
         workspaceKey,
         { taskId: scope.taskId, routeId: scope.routeId },
         signal,
+        contention,
       );
       const leaseToken = Symbol(`task-lease:${this.deps.taskId}:${scope.routeId}`);
       this.activeContexts.add(leaseToken);

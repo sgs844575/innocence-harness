@@ -125,6 +125,8 @@ export function createSessionToolIndex(): SessionToolIndex & {
  * CLI, tests) decide which capabilities each session gets.
  */
 export interface PluginFactoryContext {
+  /** 当前路由已有自身输入。仅带继承历史的新分叉尚未提交自己的首轮。 */
+  continuation?: boolean;
   /** Host-level chat session id (the route key's session part). */
   sessionId: string;
   /** Route the session serves (normalized; plain chat turns use "main"). */
@@ -239,6 +241,12 @@ export interface SessionScope {
 }
 
 export interface RuntimeOptions {
+  /** 仅写入转录副本。指定类型保留给主机回执，不接受提示或工具夹带同名标记。 */
+  inputRecord?: {
+    type: string;
+    receipt(turn: { sessionId: string; routeId: string; turnId: string; taskId: string }, message: Message):
+      Record<string, unknown> | undefined;
+  };
   /** 普通主路由实际开始执行时建立边界；只提供已获准的副作用调用编号及结果。 */
   runWithTurn?(
     scope: { sessionId: string; routeId: string; turnId: string; workspaceRoot: string; signal: AbortSignal },

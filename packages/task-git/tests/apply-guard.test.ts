@@ -257,3 +257,64 @@ describe("受限基线写入", () => {
     else expect(await fs.readFile(file(target))).toEqual(original);
   });
 });
+
+describe("受限单文件独占新建", () => {
+  it("默认基线事务走原替换路径，仅显式启用时使用不覆盖发布", async () => {
+    const first = await fixture(["a"], true);
+    const second = await fixture(["b"], true);
+    second.input.guard!.exclusiveCreate = true;
+    const link = vi.spyOn(fs, "link");
+    const rename = vi.spyOn(fs, "rename");
+    await adapter.applyAccepted(first.input);
+    expect(link).not.toHaveBeenCalled();
+    expect(rename).toHaveBeenCalledOnce();
+    expect(await adapter.applyAccepted(second.input)).toEqual({ applied: ["b"], conflicts: [] });
+    expect(link).toHaveBeenCalledOnce();
+    expect(rename).toHaveBeenCalledOnce();
+    expect((await fs.stat(second.file("b"))).nlink).toBe(1);
+    expect(await fs.readFile(second.file("b"))).toEqual(incoming);
+    expect(await fs.readdir(second.root)).toEqual(["b"]);
+  });
+
+  it("独占新建不得隐式退回既有文件覆盖", async () => {
+    const { input, file } = await fixture(["a"]);
+    input.guard!.exclusiveCreate = true;
+    await expect(adapter.applyAccepted(input)).rejects.toThrow();
+    expect(await fs.readFile(file("a"))).toEqual(original);
+  });
+
+  it("授权后其他写入抢先创建时保留该文件，清理自己的临时原件", async () => {
+    const { input, file, root } = await fixture(["a"], true);
+    input.guard!.exclusiveCreate = true;
+    const link = fs.link;
+    vi.spyOn(fs, "link").mockImplementationOnce(async (from, to) => {
+      await fs.writeFile(to, "manual", { flag: "wx" });
+      await link(from, to);
+    });
+    await expect(adapter.applyAccepted(input)).rejects.toMatchObject({ code: "EEXIST" });
+    expect(await fs.readFile(file("a"), "utf8")).toBe("manual");
+    expect(await fs.readdir(root)).toEqual(["a"]);
+  });
+
+  it.each(["temp", "target", "denied"])("发布后清理遇到 %s 时不能删用户替换物或猜测回滚", async mode => {
+    const { input, file } = await fixture(["a"], true);
+    input.guard!.exclusiveCreate = true;
+    const link = fs.link;
+    let staging = "";
+    vi.spyOn(fs, "link").mockImplementationOnce(async (from, to) => {
+      await link(from, to);
+      staging = String(from);
+      if (mode === "denied") return;
+      const changed = mode === "temp" ? from : to;
+      await fs.rename(changed, file("kept"));
+      await fs.writeFile(changed, "manual", { flag: "wx" });
+    });
+    const unlink = vi.spyOn(fs, "unlink");
+    if (mode === "denied") unlink.mockRejectedValueOnce(new Error("Busy"));
+    await expect(adapter.applyAccepted(input)).rejects.toThrow();
+    expect(unlink).toHaveBeenCalledTimes(mode === "denied" ? 1 : 0);
+    expect(await fs.readFile(staging, "utf8")).toBe(mode === "temp" ? "manual" : "restore");
+    expect(await fs.readFile(file("a"), "utf8")).toBe(mode === "target" ? "manual" : "restore");
+    if (mode !== "denied") expect(await fs.readFile(file("kept"))).toEqual(incoming);
+  });
+});
