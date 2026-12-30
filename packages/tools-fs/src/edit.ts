@@ -1,7 +1,8 @@
-import fs from "node:fs/promises";
-import { resolveWithin, requireString, workspaceScope } from "./paths";
+import { PATH_DESCRIPTION, requireString, workspaceTarget } from "./paths";
+import { createPathBinding, type FileTarget } from "./path-binding";
+import { readChecked } from "./checked-file";
 import { editInput, planEdit } from "./edit-plan";
-import { readContextKey, type ReadFileRegistry } from "./read-state";
+import { readContextKey, readSignature, type ReadFileRegistry } from "./read-state";
 import { writeObserved } from "./observed-write";
 import type { FsPluginConfig } from "./config";
 import type { Tool, ToolContext } from "@innocenceharness/harness-tools";
@@ -15,21 +16,21 @@ import type { Tool, ToolContext } from "@innocenceharness/harness-tools";
  *  failure say the truth: when the file changed on disk since the model's
  *  last read, the stale read is the diagnosis — not imaginary whitespace. */
 export function createEditTool(registry?: ReadFileRegistry, config: FsPluginConfig = {}): Tool {
+  const binding = createPathBinding(true);
   return {
     name: "Edit",
     description:
-      "对文件做精确字符串替换（行尾风格不敏感：CRLF/LF 自动归一匹配并按原文件风格写回；" +
-      "缩进/行号前缀/转义等常见拷贝差异可宽容匹配）。old_string 定位的原文须唯一，" +
-      "否则报错；多处替换需传 replace_all。修改前建议先 Read 确认原文。",
+      "Replace non-empty text in a file. Use Read first to identify a unique match. " +
+      "Matching tolerates line numbers, indentation and common copy artifacts, and preserves the dominant line endings.",
     readOnly: false,
     sideEffect: "paths",
     parameters: {
       type: "object",
       properties: {
-        path: { type: "string", description: "工作区相对路径或绝对路径" },
-        old_string: { type: "string", description: "要替换的原文（含缩进，须唯一）" },
-        new_string: { type: "string", description: "替换后的文本" },
-        replace_all: { type: "boolean", description: "替换所有出现处，默认 false" },
+        path: { type: "string", minLength: 1, description: PATH_DESCRIPTION },
+        old_string: { type: "string", minLength: 1, description: "Non-empty source text including indentation. Use a unique match unless replacing all occurrences." },
+        new_string: { type: "string", minLength: 1, description: "Non-empty replacement text." },
+        replace_all: { type: "boolean", description: "Replace all occurrences. Defaults to false." },
       },
       required: ["path", "old_string", "new_string"],
     },
@@ -42,23 +43,26 @@ export function createEditTool(registry?: ReadFileRegistry, config: FsPluginConf
       return {
         action: "write",
         kind: "path",
-        scope: workspaceScope(ctx.workspaceRoot, requireString(args, "path")),
+        ...binding.permission(ctx, requireString(args, "path")),
       };
     },
     async execute(args, ctx: ToolContext) {
-      const target = resolveWithin(ctx.workspaceRoot, requireString(args, "path"));
+      const displayPath = requireString(args, "path");
+      const target = workspaceTarget(ctx.workspaceRoot, displayPath);
       const input = editInput(args);
       // 失败走 isError 结果而非抛出：loop 的 catch 兜底只保留通用文案，
       // 具体原因必须随结果文本进历史与聊天工具行。内容失配类失败必须
       // 引导模型先读原文再重试（带定位），而不是凭记忆盲改。
       const failure = (content: string) => ({ content, isError: true });
       const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
-      const displayPath = requireString(args, "path");
 
       let raw: string;
+      let selected: FileTarget;
       try {
-        raw = await fs.readFile(target, "utf8");
+        selected = binding.execute(ctx, displayPath, target);
+        raw = await readChecked(selected, ctx.signal, (file) => file.readFile({ encoding: "utf8", signal: ctx.signal }));
       } catch (err) {
+        if (ctx.signal.aborted) throw err;
         return failure(`读取文件失败：${errText(err)}；请先 Read 确认路径与文件状态`);
       }
       const match = planEdit(raw, input);
@@ -66,7 +70,7 @@ export function createEditTool(registry?: ReadFileRegistry, config: FsPluginConf
         // 过期读取优先诊断：文件在本会话上次读取后已被外部改动（并行会话/
         // 外部编辑器）时，模型手里的原文大概率整体过期——先告知重读基于
         // 当前内容重写编辑，而不是误导去核对并不存在的“缩进差异”。
-        if (await staleSinceLastRead(target, ctx, registry)) {
+        if (staleSinceLastRead(selected, ctx, registry)) {
           return failure(
             `old_string 未找到，且磁盘文件在你本会话上次读取之后已被修改（大小或修改时间不同）——` +
               `你依据的原文已过期，重试同样的摘录不会成功。` +
@@ -103,9 +107,10 @@ export function createEditTool(registry?: ReadFileRegistry, config: FsPluginConf
       const { next, count, lineEndings } = match;
       try {
         await writeObserved({
-          source: "edit", target, previous: raw, content: next, workspaceRoot: ctx.workspaceRoot, scope: ctx.scope,
-        }, config.observeWrite);
+          source: "edit", target: selected.absolute, previous: raw, content: next, workspaceRoot: ctx.workspaceRoot, scope: ctx.scope,
+        }, config.observeWrite, selected, ctx.signal);
       } catch (err) {
+        if (ctx.signal.aborted) throw err;
         return failure(`写入文件失败：${errText(err)}`);
       }
       return {
@@ -175,18 +180,13 @@ export const editTool: Tool = createEditTool();
  * （mtime 或 size 变化）→ true。注册表缺省（zero-config 实例）或无读取
  * 记录时不判定，走既有失败文案。
  */
-async function staleSinceLastRead(
-  target: string,
+function staleSinceLastRead(
+  target: FileTarget,
   ctx: ToolContext,
   registry: ReadFileRegistry | undefined,
-): Promise<boolean> {
-  if (!registry) return false;
-  const previous = registry.lookup(target, readContextKey(ctx.scope));
-  if (!previous) return false;
-  try {
-    const stat = await fs.stat(target);
-    return stat.mtimeMs !== previous.signature.mtimeMs || stat.size !== previous.signature.size;
-  } catch {
-    return false;
-  }
+): boolean {
+  const previous = registry?.lookup(target.physical, readContextKey(ctx.scope));
+  if (!previous || !target.info) return false;
+  const current = readSignature(target.info);
+  return current.mtimeMs !== previous.signature.mtimeMs || current.size !== previous.signature.size;
 }

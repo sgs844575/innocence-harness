@@ -1,11 +1,12 @@
-import fs from "node:fs/promises";
 import { MAX_ATTACHMENT_BYTES, MAX_IMAGE_EDGE } from "@innocenceharness/attachment-runtime";
-import { resolveWithin, requireString, workspaceScope } from "./paths";
+import { PATH_DESCRIPTION, requireString } from "./paths";
+import { createPathBinding } from "./path-binding";
+import { readChecked } from "./checked-file";
 import {
   readContextKey,
+  readSignature,
   renderReadStateNote,
   type ReadFileRegistry,
-  type ReadFileSignature,
 } from "./read-state";
 import { readInput, renderImageResult } from "./read-media";
 import { renderDocumentResult } from "./read-document";
@@ -22,6 +23,7 @@ const LARGE_FILE_LINES = 2 * MAX_LINES;
  * callers construct their own; the tool itself stays a plain object.
  */
 export function createReadTool(registry: ReadFileRegistry, config: FsPluginConfig = {}): Tool {
+  const binding = createPathBinding();
   return {
     name: "Read",
     description:
@@ -35,7 +37,7 @@ export function createReadTool(registry: ReadFileRegistry, config: FsPluginConfi
     parameters: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Relative or absolute path within the workspace." },
+        path: { type: "string", minLength: 1, description: PATH_DESCRIPTION },
         offset: { type: "integer", description: "First line to read, starting at 1 (text or document extract)." },
         limit: { type: "integer", description: "Number of lines to read (text or document extract)." },
         page: { type: "integer", description: "Page to extract, starting at 1 (PDF only)." },
@@ -52,22 +54,18 @@ export function createReadTool(registry: ReadFileRegistry, config: FsPluginConfi
       return {
         action: "read",
         kind: "path",
-        scope: workspaceScope(ctx.workspaceRoot, requireString(args, "path")),
+        ...binding.permission(ctx, requireString(args, "path")),
       };
     },
     async execute(args, ctx: ToolContext) {
-      const requested = resolveWithin(ctx.workspaceRoot, requireString(args, "path"));
-      // 链接和目录联接可能指向根外。实际打开和解码前再次约束最终目标。
-      const [root, resolved] = await Promise.all([fs.realpath(ctx.workspaceRoot), fs.realpath(requested)]);
-      const target = resolveWithin(root, resolved);
-      const stat = await fs.stat(target);
-      if (stat.isDirectory()) throw new Error(`是目录不是文件：${target}`);
-      const signature: ReadFileSignature = { mtimeMs: stat.mtimeMs, size: stat.size };
-      const input = await readInput(target, stat.size, ctx.signal);
+      const selected = binding.execute(ctx, requireString(args, "path"));
+      const input = await readChecked(selected, ctx.signal,
+        (file, size) => readInput(file, selected.physical, size, ctx.signal));
+      const signature = readSignature(selected.info!);
       if (input.kind === "error") return { isError: true, content: input.reason };
       if (input.kind === "image") return renderImageResult(input, config.storePreview);
       const record = (full: boolean) => {
-        const previous = registry.record(requested, signature, full, readContextKey(ctx.scope));
+        const previous = registry.record(selected.physical, signature, full, readContextKey(ctx.scope));
         return previous && renderReadStateNote(previous, signature);
       };
       if (input.kind === "document") {

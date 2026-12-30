@@ -10,7 +10,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { watch, type FSWatcher } from "chokidar";
 import { sha256Bytes } from "./content-store.ts";
-import { scanWorkspace } from "./scanner.ts";
+import { readWorkspaceBytes, scanWorkspace } from "./scanner.ts";
 
 export interface WorkspaceFileEvent {
   /** Workspace-relative, "/"-separated path. */
@@ -45,7 +45,7 @@ export function createWorkspaceWatcher(root: string, options: WorkspaceWatcherOp
       return null;
     }
     const relative = path.relative(canonicalRoot, absolutePath).split(path.sep).join("/");
-    if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+    if (relative === "" || relative === ".." || relative.startsWith("../") || path.isAbsolute(relative)) {
       return null;
     }
     return relative;
@@ -73,16 +73,18 @@ export function createWorkspaceWatcher(root: string, options: WorkspaceWatcherOp
   };
 
   const handleChange = (absolutePath: string): void => {
+    const workspace = canonicalRoot;
     const relativePath = toRelative(absolutePath);
-    if (relativePath === null || options.ignore?.(relativePath)) {
+    if (workspace === null || relativePath === null || options.ignore?.(relativePath)) {
       return;
     }
     queue = queue.then(async () => {
       try {
-        const content = new Uint8Array(await fs.readFile(absolutePath));
-        emit(relativePath, sha256Bytes(content));
+        // 事件排队后目录或文件可能已换成链接，读取时按工作区路径逐段核实。
+        const content = await readWorkspaceBytes(workspace, relativePath);
+        if (content !== null) emit(relativePath, sha256Bytes(content));
       } catch {
-        // the file vanished mid-event; the unlink event will follow
+        // 非常规目标不参与捕获。删除仍由独立的 unlink 事件报告。
       }
     });
   };

@@ -11,6 +11,7 @@ export type {
   ToolCallInfo,
   ToolSideEffect,
 } from "./policy";
+export { commandWorkingDirectory, resolveWorkspaceTarget, type WorkspaceTarget } from "./workspace-path";
 export { globToRegExp, matchGlob } from "./glob";
 export type {
   PermissionClassification,

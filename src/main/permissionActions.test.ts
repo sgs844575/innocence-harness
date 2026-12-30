@@ -153,3 +153,32 @@ describe("project approval actions", () => {
     expect((await actions.respond("two", "allow")).ok).toBe(true);
   });
 });
+
+
+it.runIf(process.platform === "win32")("项目规则复核原始路径与相对资源，等价盘符可保存，其他资源不能冒用", async () => {
+  const target = path.join(root, "docs/guide.md");
+  const alias = path.toNamespacedPath(target);
+  const info = { path: alias };
+  const done = request("read", { args: info });
+  const options = await preview("read", "deny");
+  expect(info.path).toBe(alias);
+  expect((await actions.respond("read", "deny", options)).ok).toBe(true);
+  expect(done).toHaveBeenCalledOnce();
+  expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ permissions: { deny: ["Read(docs/guide.md)"] } });
+  request("other", { args: { path: path.toNamespacedPath(path.join(root, "docs", "elsewhere.md")) } });
+  await expect(actions.preview("other", "allow")).resolves.toMatchObject({ ok: false, reasonCode: "ambiguous" });
+  request("write", {
+    toolName: "Write", args: { path: path.toNamespacedPath(path.join(root, "new", "page.txt")), content: "One." },
+    resource: { kind: "path", action: "write", scope: "new/page.txt" },
+  });
+  await expect(actions.preview("write", "allow")).resolves.toMatchObject({ ok: true, spec: "Write(new/page.txt)" });
+});
+
+it.runIf(process.platform === "win32")("扩展工作目录末尾保留分隔符仍可预览单文件规则", async () => {
+  const original = root;
+  try {
+    root = path.toNamespacedPath(root) + path.sep;
+    request();
+    await preview();
+  } finally { root = original; }
+});

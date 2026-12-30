@@ -180,6 +180,7 @@ export async function runLoop(
       }
       // 模型可能在同一步复用调用 ID。用原始调用对象区分参数、资源和执行作用域。
       const prepared = new Map<ToolCallPart, PreparedCall>();
+      let afterMutation = false;
       for (const part of calls) {
         const completeArgs = structuredClone(part.args);
         const tool = tools.get(part.toolName);
@@ -202,8 +203,11 @@ export async function runLoop(
         }
         try {
           await tool.validateArgs?.(structuredClone(completeArgs));
-          const resource = await tool.permissionResource(structuredClone(completeArgs), invocationCtx);
+          // 首批仍在发布助手消息前校验资源。排在写操作之后的资源须等前序写入落定。
+          const resource = afterMutation ? undefined
+            : await tool.permissionResource(structuredClone(completeArgs), invocationCtx);
           prepared.set(part, { tool, ctx: invocationCtx, resource, args: completeArgs });
+          if (!tool.readOnly && tool.sideEffect !== "none") afterMutation = true;
         } catch (error) {
           // Keep the original invocation visible even when preparation fails.
           const reason = formatUnknownError(error);
@@ -298,7 +302,7 @@ export async function runLoop(
         onEvent({
           type: "toolCall",
           id: part.id,
-          call: { toolName: part.toolName, args: item.args },
+          call: { toolName: part.toolName, args: structuredClone(item.args) },
           invocationId,
         });
 
@@ -320,13 +324,28 @@ export async function runLoop(
           continue;
         }
 
+        // 顺序执行时，以当前文件作为审批基准，审批后不再重新绑定。
+        if (!item.resource) {
+          try {
+            item.resource = await item.tool.permissionResource(structuredClone(item.args), item.ctx);
+          } catch (error) {
+            if (signal?.aborted || isAbortError(error)) finish("运行已中止", true, "aborted");
+            else failClosed("工具调用准备失败：" + formatUnknownError(error));
+            continue;
+          }
+          if (signal?.aborted) {
+            finish("运行已中止", true, "aborted");
+            continue;
+          }
+        }
+
         const correlation = {
           ...(opts.permissionOrigin ? { origin: opts.permissionOrigin } : {}),
           invocationId,
         };
         const request: PermissionRequest = {
           toolName: item.tool.name,
-          resource: item.resource!,
+          resource: item.resource,
           args: structuredClone(item.args),
           toolCallId: part.id,
           ...correlation,

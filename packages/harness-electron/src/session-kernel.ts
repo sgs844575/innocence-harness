@@ -234,7 +234,7 @@ export async function mountSessionKernel(init: SessionKernelInit): Promise<Sessi
 
     if (!init.permission.engine && init.permission.projectConfig) {
       permissions.engine.addRules(
-        spine.permissions.rulesFromConfig(init.permission.projectConfig)
+        spine.permissions.rulesFromConfig(init.permission.projectConfig, init.workspaceRoot)
           .map((rule) => ({ ...rule, source: "project" as const })),
       );
     }

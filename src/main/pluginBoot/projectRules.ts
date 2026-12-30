@@ -20,7 +20,7 @@ const projects = new Map<string, Set<ProjectRulesSubscription>>();
 function canonicalRoot(workspaceRoot: string): string {
   let key = path.resolve(workspaceRoot);
   try {
-    key = realpathSync(key);
+    key = realpathSync.native(key);
   } catch {
     // 尚未挂载的工作区仍用规范化绝对路径，不能因此丢配置或改根。
   }
@@ -30,7 +30,7 @@ function canonicalRoot(workspaceRoot: string): string {
 
 /** 保存与撤销严格校验。启动时配置有误只保留有效拒绝，等用户修复后再启用允许规则。 */
 function parseProjectRules(
-  config: ProjectPermissionConfig | undefined,
+  workspaceRoot: string, config: ProjectPermissionConfig | undefined,
   onInvalid?: () => void,
 ): PolicyRule[] {
   const denies: PolicyRule[] = [];
@@ -51,7 +51,7 @@ function parseProjectRules(
     const rules = kind === "deny" ? denies : allows;
     for (const spec of specs) {
       try {
-        rules.push({ ...parseRuleSpec(spec, kind), source: "project" });
+        rules.push({ ...parseRuleSpec(spec, kind, workspaceRoot), source: "project" });
       } catch {
         invalid();
       }
@@ -63,7 +63,7 @@ function parseProjectRules(
 /** 保存或撤销成功后同步替换本项目规则；无活订阅时不保留悬空根。 */
 export function publishProjectRules(workspaceRoot: string, config: ProjectPermissionConfig): void {
   // 先校验再通知；非法快照不能部分替换任一活会话。
-  const rules = parseProjectRules(config);
+  const rules = parseProjectRules(workspaceRoot, config);
   const subscriptions = projects.get(canonicalRoot(workspaceRoot));
   if (!subscriptions) return;
   for (const subscription of subscriptions) {
@@ -110,7 +110,7 @@ export function projectRulesPlugin(workspaceRoot: string): HarnessPlugin {
       let loaded: PolicyRule[];
       try {
         const config = await loadInnocenceConfig(key);
-        loaded = parseProjectRules(config.permissions, () => {
+        loaded = parseProjectRules(workspaceRoot, config.permissions, () => {
           // 不记录规则原文或解析器消息：它们可能含路径内容。
           ctx.log("error", "invalid project permission rule");
         });

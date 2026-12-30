@@ -1,7 +1,8 @@
-import fs from "node:fs";
+import { readChecked } from "./checked-file";
 import path from "node:path";
 import { matchGlob } from "@innocenceharness/harness-permissions";
-import { resolveWithin, requireString, walkFiles, workspaceScope } from "./paths";
+import { PATH_DESCRIPTION, requireString, walkFiles } from "./paths";
+import { createPathBinding, searchCandidate, verifyTarget, type FileTarget } from "./path-binding";
 import { engineGrep, engineList, findEngine, type EngineMatch } from "./search-engines";
 import type { FsPluginConfig } from "./config";
 import type { Tool, ToolContext } from "@innocenceharness/harness-tools";
@@ -11,10 +12,10 @@ const MATCH_LIMIT = 200;
 
 type SearchEngineMode = NonNullable<FsPluginConfig["searchEngine"]>;
 
-function listWorkspaceFiles(ctx: ToolContext, subDir?: string): string[] {
-  const base = subDir ? resolveWithin(ctx.workspaceRoot, subDir) : ctx.workspaceRoot;
+function listWorkspaceFiles(base: FileTarget): string[] {
+  verifyTarget(base);
   const files: string[] = [];
-  walkFiles(ctx.workspaceRoot, base, files, FILE_LIMIT);
+  walkFiles(base.root, base.absolute, files, FILE_LIMIT);
   return files;
 }
 
@@ -27,12 +28,15 @@ async function withEngineFallback<T>(
   ctx: ToolContext,
   capability: "grep" | "list",
   mode: SearchEngineMode,
+  base: FileTarget,
   run: (engine: NonNullable<Awaited<ReturnType<typeof findEngine>>>) => Promise<T>,
 ): Promise<T | undefined> {
   if (ctx.signal.aborted) return undefined;
   if (mode === "builtin") return undefined;
   const engine = await findEngine(capability);
   if (!engine) return undefined;
+  verifyTarget(base);
+  ctx.signal.throwIfAborted();
   try {
     return await run(engine);
   } catch (err) {
@@ -64,47 +68,53 @@ function formatGlobHits(hits: string[]): string {
   );
 }
 
-/** Search resources key on the searched directory ("." for the whole workspace). */
-function searchResource(args: Record<string, unknown>, ctx: ToolContext) {
-  const scope =
-    typeof args.path === "string" && args.path.length > 0
-      ? workspaceScope(ctx.workspaceRoot, args.path)
-      : ".";
-  return { action: "read", kind: "search", scope } as const;
+function searchBinding() {
+  const binding = createPathBinding();
+  const directory = (args: Record<string, unknown>) => typeof args.path === "string" && args.path ? args.path : ".";
+  return {
+    resource(args: Record<string, unknown>, ctx: ToolContext) {
+      return { action: "read", kind: "search", ...binding.permission(ctx, directory(args)) } as const;
+    },
+    location(args: Record<string, unknown>, ctx: ToolContext) {
+      return binding.execute(ctx, directory(args));
+    },
+  };
 }
 
 /** Find files by glob pattern, e.g. `src` + double-star + `.ts`. */
 export function createGlobTool(config: FsPluginConfig = {}): Tool {
+  const search = searchBinding();
   const mode: SearchEngineMode = config.searchEngine === "builtin" ? "builtin" : "auto";
   return {
     name: "Glob",
-    description: "按 glob 模式查找工作区文件，如 `src/**/*.ts`。返回相对路径列表。",
+    description: "Find workspace files with a glob pattern and return their relative paths.",
     readOnly: true,
     sideEffect: "none",
     parameters: {
       type: "object",
       properties: {
-        pattern: { type: "string", description: "glob 模式，支持 ** * ? {a,b}" },
-        path: { type: "string", description: "限定搜索的子目录，可选" },
+        pattern: { type: "string", minLength: 1, description: "A glob pattern supporting **, *, ? and {a,b}." },
+        path: { type: "string", description: "Optional search directory. " + PATH_DESCRIPTION },
       },
       required: ["pattern"],
     },
     async validateArgs(args) {
       requireString(args, "pattern");
     },
-    permissionResource: searchResource,
+    permissionResource: search.resource,
     async execute(args, ctx: ToolContext) {
       const pattern = requireString(args, "pattern");
-      const subDir = typeof args.path === "string" ? args.path : undefined;
-      const engineHits = await withEngineFallback(ctx, "list", mode, (engine) =>
-        engineList(engine, { root: ctx.workspaceRoot, subDir, signal: ctx.signal }),
+      const base = search.location(args, ctx);
+      const engineHits = await withEngineFallback(ctx, "list", mode, base, (engine) =>
+        engineList(engine, { root: base.root, subDir: base.relative, signal: ctx.signal }),
       );
       if (engineHits) {
+        verifyTarget(base);
         return {
           content: formatGlobHits(engineHits.filter((f) => matchGlob(pattern, f)).slice(0, FILE_LIMIT)),
         };
       }
-      const files = listWorkspaceFiles(ctx, subDir);
+      const files = listWorkspaceFiles(base);
       const hits = files.filter((f) => matchGlob(pattern, f));
       return { content: formatGlobHits(hits) };
     },
@@ -113,26 +123,26 @@ export function createGlobTool(config: FsPluginConfig = {}): Tool {
 
 /** Regex search across workspace files, `file:line: text` output. */
 export function createGrepTool(config: FsPluginConfig = {}): Tool {
+  const search = searchBinding();
   const mode: SearchEngineMode = config.searchEngine === "builtin" ? "builtin" : "auto";
   return {
     name: "Grep",
-    description:
-      "在工作区文件中做正则搜索，返回 `文件:行号: 内容`。可用 glob 参数过滤文件名。",
+    description: "Search workspace files with a regular expression. Return each matching file, line number and text.",
     readOnly: true,
     sideEffect: "none",
     parameters: {
       type: "object",
       properties: {
-        pattern: { type: "string", description: "正则表达式" },
-        glob: { type: "string", description: "文件名 glob 过滤，如 *.ts，可选" },
-        path: { type: "string", description: "限定搜索的子目录，可选" },
+        pattern: { type: "string", minLength: 1, description: "A regular expression." },
+        glob: { type: "string", description: "Optional filename filter, for example *.ts." },
+        path: { type: "string", description: "Optional search directory. " + PATH_DESCRIPTION },
       },
       required: ["pattern"],
     },
     async validateArgs(args) {
       requireString(args, "pattern");
     },
-    permissionResource: searchResource,
+    permissionResource: search.resource,
     async execute(args, ctx: ToolContext) {
       const pattern = requireString(args, "pattern");
       let regex: RegExp;
@@ -142,33 +152,36 @@ export function createGrepTool(config: FsPluginConfig = {}): Tool {
         throw new Error(`无效正则：${err instanceof Error ? err.message : err}`);
       }
       const globFilter = typeof args.glob === "string" ? args.glob : undefined;
-      const subDir = typeof args.path === "string" ? args.path : undefined;
-      const engineHits = await withEngineFallback(ctx, "grep", mode, (engine) =>
+      const base = search.location(args, ctx);
+      const engineHits = await withEngineFallback(ctx, "grep", mode, base, (engine) =>
         engineGrep(engine, {
-          root: ctx.workspaceRoot,
+          root: base.root,
           pattern,
           glob: globFilter,
-          subDir,
+          subDir: base.relative,
           signal: ctx.signal,
         }),
       );
       if (engineHits) {
+        verifyTarget(base);
         return {
           content: formatGrepHits(engineHits.matches, engineHits.matches.length, engineHits.truncated),
         };
       }
 
-      const files = listWorkspaceFiles(ctx, subDir);
+      const files = listWorkspaceFiles(base);
       const matches: EngineMatch[] = [];
       let totalHits = 0;
       for (const rel of files) {
         if (globFilter && !matchGlob(globFilter, path.posix.basename(rel))) continue;
         let content: string;
         try {
-          const stat = fs.statSync(path.join(ctx.workspaceRoot, rel));
-          if (stat.size > 2_000_000) continue; // skip huge files
-          content = fs.readFileSync(path.join(ctx.workspaceRoot, rel), "utf8");
+          const candidate = searchCandidate(base, rel);
+          if (candidate.info!.size > 2_000_000n) continue;
+          content = await readChecked(candidate, ctx.signal, handle =>
+            handle.readFile({ encoding: "utf8", signal: ctx.signal }));
         } catch {
+          ctx.signal.throwIfAborted();
           continue;
         }
         const lines = content.split("\n");

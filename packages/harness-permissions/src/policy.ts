@@ -40,6 +40,8 @@ export interface PermissionResource {
   action: string;
   kind: string;
   scope: string;
+  /** 根内只读链接同时约束实际工作区相对路径。不存在链接时保持原授权键。 */
+  resolvedScope?: string;
 }
 
 /**

@@ -8,14 +8,15 @@ import {
   type PermissionDenialNote,
   type PermissionPrecheck,
 } from "./classifier";
-import { normalizeRulePaths } from "./path-normalize";
+import { permissionPaths } from "./path-normalize";
 
 /**
  * Grant key: tool name + canonical resource joined with NUL separators.
  * Session grants therefore never bleed across actions, kinds or scopes.
  */
 export function resourceGrantKey(toolName: string, resource: PermissionResource): string {
-  return `${toolName}\u0000${resource.action}\u0000${resource.kind}\u0000${resource.scope}`;
+  const key = `${toolName}\u0000${resource.action}\u0000${resource.kind}\u0000${resource.scope}`;
+  return resource.resolvedScope ? key + "\u0000" + resource.resolvedScope : key;
 }
 
 interface DecisionContext {
@@ -55,10 +56,10 @@ export async function decidePermission(
       ...(precheck ? { precheck } : {}),
     };
   };
-  const normalized = normalizeRulePaths({
-    toolName: request.toolName,
-    args: request.args,
-  }, workspaceRoot);
+  const { normalized, denial, mismatch } = permissionPaths(request, workspaceRoot);
+  if (mismatch) return { resolution: resolution("deny", "validateResource", "Workspace path could not be verified.") };
+  const resolved = request.resource.resolvedScope;
+  const linked = resolved ? { ...normalized, args: { ...normalized.args, path: resolved } } : undefined;
   const isPlanResource = request.resource.kind === "plan";
   const planMustAsk = mode === "plan" && isPlanResource;
 
@@ -68,7 +69,8 @@ export async function decidePermission(
   }
 
   for (const rule of rules) {
-    if (rule.match(normalized) === "deny") {
+    if (rule.match(normalized) === "deny" || (denial && rule.match(denial) === "deny") ||
+        (linked && rule.match(linked) === "deny")) {
       return { resolution: resolution("deny", "denyRule", `${rule.name} 命中拒绝规则`, rule.source) };
     }
   }
@@ -94,7 +96,7 @@ export async function decidePermission(
 
   if (!planMustAsk) {
     for (const rule of rules) {
-      if (rule.match(normalized) === "allow") {
+      if (rule.match(normalized) === "allow" && (!linked || rule.match(linked) === "allow")) {
         return { resolution: resolution("allow", "allowRule", `${rule.name} 命中允许规则`, rule.source) };
       }
     }

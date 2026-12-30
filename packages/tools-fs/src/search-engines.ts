@@ -118,7 +118,7 @@ const ENGINES: SearchEngine[] = [
       req.pattern,
       req.subDir ?? ".",
     ],
-    listArgs: (req) => ["--files", "--path-separator", "/", ...(req.subDir ? [req.subDir] : [])],
+    listArgs: (req) => ["--files", "--path-separator", "/", ...(req.subDir ? ["--", req.subDir] : [])],
     parseMatchLine: engineFromJsonLine,
   },
   {

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -77,7 +78,12 @@ describe("逐轮增量文件记录", () => {
       });
       expect(records.at(-1)).toMatchObject({ files: [], issues: ["ignored"] });
     }
-    expect(open).not.toHaveBeenCalled();
+    // 文件工具自身使用仅写句柄。捕获端仍不得以可读方式打开原件。
+    expect(open).toHaveBeenCalledTimes(4);
+    for (const [, flags] of open.mock.calls) {
+      expect(typeof flags).toBe("number");
+      expect(Number(flags) & (constants.O_WRONLY | constants.O_RDWR)).toBe(constants.O_WRONLY);
+    }
     expect(JSON.stringify(records)).not.toContain("secret");
     expect(JSON.stringify(records)).not.toContain("private");
   });
@@ -350,4 +356,34 @@ describe("逐轮增量文件记录", () => {
     expect(records[0].issues).toContain("interrupted");
     expect(await observer.runWithTurn(scope("normal"), async () => ok)).toBe(ok);
   });
+});
+
+
+it.runIf(process.platform === "win32")("同一文件跨短目录和扩展盘符写入，按一条相对路径审查", async () => {
+  const canonical = await fs.realpath(root);
+  const relative = "目录/文档.txt";
+  const original = path.join(canonical, relative);
+  await fs.mkdir(path.dirname(original), { recursive: true });
+  await fs.writeFile(original, "before\r\n", "utf8");
+  for (const [i, runtimeRoot] of [root, path.toNamespacedPath(canonical)].entries()) {
+    const alias = i ? original : path.toNamespacedPath(original);
+    const current = "target " + i + "\r\n";
+    await observer.runWithTurn({ ...scope("turn-" + i), workspaceRoot: runtimeRoot }, async () => {
+      const written = await write(alias, "interim\r\n", { ...context("Write"), workspaceRoot: runtimeRoot });
+      expect(written.isError).not.toBe(true);
+      const edited = await createEditTool(undefined, observer).execute(
+        { path: relative, old_string: "interim", new_string: current.trim() },
+        { ...context("Edit"), workspaceRoot: runtimeRoot },
+      );
+      expect(edited.isError).not.toBe(true);
+      return ok;
+    });
+    const row = records.at(-1)!;
+    expect(row.issues).toEqual([]);
+    expect(row.files).toHaveLength(1);
+    expect(row.files[0]).toMatchObject({ path: relative, sources: ["write", "edit"] });
+    expect(text(row.files[0].before)).toBe(i ? "target 0\r\n" : "before\r\n");
+    expect(text(row.files[0].after)).toBe(current);
+    expect(await fs.readFile(original, "utf8")).toBe(current);
+  }
 });

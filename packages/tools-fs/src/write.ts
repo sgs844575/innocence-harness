@@ -1,23 +1,24 @@
-import fs from "node:fs/promises";
-import path from "node:path";
-import { resolveWithin, requireString, workspaceScope } from "./paths";
+import { PATH_DESCRIPTION, requireString, workspaceTarget } from "./paths";
+import { createPathBinding } from "./path-binding";
+import { prepareParents } from "./checked-file";
 import { writeObserved } from "./observed-write";
 import type { FsPluginConfig } from "./config";
 import type { Tool, ToolContext } from "@innocenceharness/harness-tools";
 
 /** Create or overwrite a file (mkdir -p for parent directories). */
 export function createWriteTool(config: FsPluginConfig = {}): Tool {
+  const binding = createPathBinding(true);
   return {
     name: "Write",
     description:
-      "创建或覆盖写入一个文本文件（整体覆盖，不是追加）。修改既有文件优先用 Edit。",
+      "Create a text file or replace its entire contents. Supply non-empty text. Prefer Edit for targeted changes.",
     readOnly: false,
     sideEffect: "paths",
     parameters: {
       type: "object",
       properties: {
-        path: { type: "string", description: "工作区相对路径或绝对路径" },
-        content: { type: "string", description: "完整文件内容" },
+        path: { type: "string", minLength: 1, description: PATH_DESCRIPTION },
+        content: { type: "string", minLength: 1, description: "The complete, non-empty file contents." },
       },
       required: ["path", "content"],
     },
@@ -29,25 +30,27 @@ export function createWriteTool(config: FsPluginConfig = {}): Tool {
       return {
         action: "write",
         kind: "path",
-        scope: workspaceScope(ctx.workspaceRoot, requireString(args, "path")),
+        ...binding.permission(ctx, requireString(args, "path")),
       };
     },
     async execute(args, ctx: ToolContext) {
-      const target = resolveWithin(ctx.workspaceRoot, requireString(args, "path"));
+      const input = requireString(args, "path");
+      const target = workspaceTarget(ctx.workspaceRoot, input);
       const content = requireString(args, "content");
       try {
-        await fs.mkdir(path.dirname(target), { recursive: true });
+        const selected = await prepareParents(binding.execute(ctx, input, target), ctx.signal);
         await writeObserved({
-          source: "write", target, content, workspaceRoot: ctx.workspaceRoot, scope: ctx.scope,
-        }, config.observeWrite);
+          source: "write", target: selected.absolute, content, workspaceRoot: ctx.workspaceRoot, scope: ctx.scope,
+        }, config.observeWrite, selected, ctx.signal);
       } catch (err) {
+        if (ctx.signal.aborted) throw err;
         // 同 Edit：失败原因走 isError 结果返回，避免被 loop 兜底成通用文案。
         return {
           content: `写入文件失败：${err instanceof Error ? err.message : String(err)}`,
           isError: true,
         };
       }
-      return { content: `已写入 ${path.relative(ctx.workspaceRoot, target) || target}（${content.length} 字符）` };
+      return { content: `已写入 ${target.relative}（${content.length} 字符）` };
     },
   };
 }

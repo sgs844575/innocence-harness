@@ -1,4 +1,4 @@
-import fs from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import {
   decodeText, estimateImageTokens, isDocumentExtension, normalizeImage, probeFileImage, readDocumentBytes, type FileImageProbe,
@@ -12,26 +12,21 @@ type ReadInput =
   | { kind: "document"; extension: string; bytes: Uint8Array }
   | { kind: "text"; text: string };
 
-export async function readInput(target: string, size: number, signal: AbortSignal): Promise<ReadInput> {
+export async function readInput(file: FileHandle, target: string, size: number, signal: AbortSignal): Promise<ReadInput> {
   signal.throwIfAborted();
-  const file = await fs.open(target, "r");
-  try {
-    const input = await probeFileImage(file, size);
-    if (input.kind === "error" || input.kind === "image") return input;
-    const extension = input.kind === "pdf" ? ".pdf" : path.extname(target).toLowerCase();
-    if (input.kind === "pdf" || isDocumentExtension(extension)) {
-      if (size > MAX_ATTACHMENT_BYTES) {
-        return { kind: "error", reason: `Document exceeds the ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MiB limit. Read a smaller extract.` };
-      }
-      return { kind: "document", extension, bytes: await readDocumentBytes(file, size) };
+  const input = await probeFileImage(file, size);
+  if (input.kind === "error" || input.kind === "image") return input;
+  const extension = input.kind === "pdf" ? ".pdf" : path.extname(target).toLowerCase();
+  if (input.kind === "pdf" || isDocumentExtension(extension)) {
+    if (size > MAX_ATTACHMENT_BYTES) {
+      return { kind: "error", reason: `Document exceeds the ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MiB limit. Read a smaller extract.` };
     }
-    const text = decodeText(await file.readFile({ signal }));
-    return text === null
-      ? { kind: "error", reason: "Unsupported binary file. Read accepts text, images, PDF, documents, presentations and spreadsheets." }
-      : { kind: "text", text };
-  } finally {
-    await file.close();
+    return { kind: "document", extension, bytes: await readDocumentBytes(file, size) };
   }
+  const text = decodeText(await file.readFile({ signal }));
+  return text === null
+    ? { kind: "error", reason: "Unsupported binary file. Read accepts text, images, PDF, documents, presentations and spreadsheets." }
+    : { kind: "text", text };
 }
 
 /** 模型与预览共用同一份规范化图像。无存储端口时沿用工具的内联图像协议。 */

@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -567,4 +568,45 @@ describe("projectRulesPlugin live publication", () => {
     await registry.dispose();
     expect(boot.dispose).toHaveBeenCalledOnce();
   });
+});
+
+
+it.runIf(process.platform === "win32")("启动及重载的旧短名拒绝规则也保护同一个长名目标，不把旧允许扩大到长名", async () => {
+  const root = await tempRoot("existing-short");
+  const folder = "OriginalLongName";
+  await fs.mkdir(path.join(root, folder));
+  const short = execFileSync(process.env.ComSpec ?? "cmd.exe",
+    ["/d", "/s", "/c", "for %D in (OriginalLongName) do @echo %~snxD"],
+    { encoding: "utf8", cwd: root, windowsHide: true }).trim();
+  if (!short.includes("~")) return;
+  const spec = "Read(" + short + "/doc.txt)";
+  const config = { allow: ["Read(**)"], deny: [spec] };
+  await writeConfig(root, { permissions: config });
+  const app = await createKernelSession(root);
+  const input = request({ path: folder + "/doc.txt" });
+  expect((await app.permission.resolve(input, read)).via).toBe("denyRule");
+  publishProjectRules(root, { allow: [spec] });
+  expect((await app.permission.resolve(input, read)).via).toBe("ask");
+  publishProjectRules(root, config);
+  expect((await app.permission.resolve(input, read)).via).toBe("denyRule");
+  expect((await app.permission.resolve(request({ path: folder + "/other" }), read)).via).toBe("allowRule");
+});
+
+it.runIf(process.platform === "win32")("同一项目的扩展路径、普通路径和可用短名订阅同步更新", async () => {
+  const root = await tempRoot("aliases");
+  await writeConfig(root, { permissions: { allow: ["Read(x)"] } });
+  const long = await fs.realpath(root);
+  const short = execFileSync(process.env.ComSpec ?? "cmd.exe",
+    ["/d", "/s", "/c", "for %D in (.) do @echo %~fsD"],
+    { cwd: root, encoding: "utf8", windowsHide: true }).trim();
+  const names = new Set([root, long, ...(path.isAbsolute(short) && !short.includes("�") ? [short] : [])]);
+  const forms = [...names].flatMap((key) => [key, path.toNamespacedPath(key)]);
+  const live = await Promise.all(forms.map(createKernelSession));
+  const decisions = () => Promise.all(live.map(async app =>
+    (await app.permission.resolve(request({ path: "x" }), read)).via));
+  expect(await decisions()).toEqual(live.map(() => "allowRule"));
+  publishProjectRules(long, { deny: ["Read(x)"] });
+  expect(await decisions()).toEqual(live.map(() => "denyRule"));
+  publishProjectRules(path.toNamespacedPath(root), {});
+  expect(await decisions()).toEqual(live.map(() => "ask"));
 });

@@ -140,3 +140,17 @@ describe("workspace watcher", () => {
     expect(events).toHaveLength(1);
   }, 15000);
 });
+
+
+it("保留两个点开头的合法文件名与原始相对路径", async () => {
+  const root = await fs.mkdtemp(path.join(base, "ws-"));
+  const file = path.join(root, "..draft");
+  await fs.writeFile(file, "before", "utf8");
+  const events: WorkspaceFileEvent[] = [];
+  const watcher = createWorkspaceWatcher(root, { onEvent: record(events) });
+  watchers.push(watcher);
+  await watcher.start();
+  await fs.writeFile(file, "after", "utf8");
+  await waitFor(events, 1);
+  expect(events[0]).toMatchObject({ path: "..draft", beforeHash: hashOf("before"), afterHash: hashOf("after") });
+}, 15000);

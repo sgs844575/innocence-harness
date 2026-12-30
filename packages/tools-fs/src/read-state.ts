@@ -1,9 +1,16 @@
+import type { BigIntStats } from "node:fs";
 import type { ExecutionScope } from "@innocenceharness/harness-tools";
 
 /** 磁盘签名：修改时间毫秒 + 字节数，二者一致即视为“自上次读取后未变更”。 */
 export interface ReadFileSignature {
   mtimeMs: number;
   size: number;
+}
+
+/** 整数版 mtimeMs 会丢失同毫秒内的变更，按原始时间恢复浮点毫秒。 */
+export function readSignature(info: BigIntStats): ReadFileSignature {
+  const mtimeMs = Number(info.mtimeNs / 1_000_000n) + Number(info.mtimeNs % 1_000_000n) / 1_000_000;
+  return { mtimeMs, size: Number(info.size) };
 }
 
 /** 单文件在一个会话（或单次子代理运行）内的上次读取记录。 */

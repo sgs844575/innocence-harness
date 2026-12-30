@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { matchPlainCommandPrefix } from "./command-prefix";
 import type { PermissionDecision, PolicyRule, ToolCallInfo } from "./policy";
+import { resolveWorkspaceTarget } from "./workspace-path";
 import { globToRegExp } from "./glob";
 
 /**
@@ -32,7 +33,7 @@ function pathRuleRegex(pattern: string): RegExp {
   return process.platform === "win32" ? new RegExp(regex.source, "i") : regex;
 }
 
-export function parseRuleSpec(spec: string, kind: "allow" | "deny"): PolicyRule {
+export function parseRuleSpec(spec: string, kind: "allow" | "deny", workspaceRoot?: string): PolicyRule {
   const trimmed = spec.trim();
   const paren = trimmed.indexOf("(");
   const toolName = (paren === -1 ? trimmed : trimmed.slice(0, paren)).trim();
@@ -43,6 +44,11 @@ export function parseRuleSpec(spec: string, kind: "allow" | "deny"): PolicyRule 
     throw new Error(`invalid permission rule: ${spec}`);
   }
   const pathRegex = param !== undefined && PATH_RULE_TOOLS.has(toolName) ? pathRuleRegex(param) : undefined;
+  // 旧版曾保存短名的单文件规则。为拒绝项同时保留原规则和核实后的字面路径，不扩展允许项或生成新的通配符。
+  const legacy = process.platform === "win32" && workspaceRoot && kind === "deny" && pathRegex &&
+    param && /~\d/.test(param) && !/[*?\[\]{}]/.test(param) && !path.isAbsolute(param)
+    ? resolveWorkspaceTarget(workspaceRoot, param) : undefined;
+  const deniedTarget = legacy?.suppliedRelative ? legacy.relative.toLowerCase() : undefined;
 
   return {
     name: `${kind}:${trimmed}`,
@@ -52,7 +58,8 @@ export function parseRuleSpec(spec: string, kind: "allow" | "deny"): PolicyRule 
 
       const path = pickPath(call.args);
       if (pathRegex) {
-        return pathRegex.test(path?.replace(/\\/g, "/") ?? "") ? kind : "skip";
+        const target = path?.replace(/\\/g, "/") ?? "";
+        return pathRegex.test(target) || deniedTarget === target.toLowerCase() ? kind : "skip";
       }
       const command = typeof call.args.command === "string" ? call.args.command : undefined;
       if (command !== undefined) {
@@ -77,11 +84,11 @@ export function parseRuleSpec(spec: string, kind: "allow" | "deny"): PolicyRule 
   };
 }
 
-export function rulesFromConfig(config: ProjectPermissionConfig): PolicyRule[] {
+export function rulesFromConfig(config: ProjectPermissionConfig, workspaceRoot?: string): PolicyRule[] {
   const rules: PolicyRule[] = [];
   // deny first: the engine evaluates deny rules before allow rules anyway,
   // but listing them first keeps rule order readable in debug output.
-  for (const spec of config.deny ?? []) rules.push(parseRuleSpec(spec, "deny"));
+  for (const spec of config.deny ?? []) rules.push(parseRuleSpec(spec, "deny", workspaceRoot));
   for (const spec of config.allow ?? []) rules.push(parseRuleSpec(spec, "allow"));
   return rules;
 }

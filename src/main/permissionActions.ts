@@ -5,6 +5,7 @@ import type {
   ChatPermissionEvent, PermissionChoice, PermissionFailure, PermissionResponseOptions,
   PermissionResult, PermissionRuleKind, PermissionRuleList, PermissionRulePreview, PermissionSource,
 } from "../shared/ipc";
+import { resolveWorkspaceTarget } from "@innocenceharness/harness-permissions";
 import { isSafeRelativePath } from "@innocenceharness/secure-storage-node";
 import { isPermissionResponseOptions } from "../shared/permissionRulesIpc";
 import { ProjectRuleError, readProjectRules, updateProjectRule, type RuleSnapshot } from "./projectRuleStore";
@@ -47,7 +48,8 @@ function describeProject(root: string) {
 export function ruleTarget(event: ChatPermissionEvent, root?: string, workspaceRoot?: string) {
   const { resource, args, toolName } = event;
   if (resource.kind === "plan") return unavailable("planKind");
-  if (!root || !path.isAbsolute(root) || !workspaceRoot || path.relative(root, workspaceRoot) !== "") {
+  if (!root || !path.isAbsolute(root) || !workspaceRoot || !path.isAbsolute(workspaceRoot) ||
+      resolveWorkspaceTarget(root, workspaceRoot)?.relative !== ".") {
     return unavailable("noWorkspace");
   }
   const action = toolName === "Read" ? "read" : toolName === "Write" || toolName === "Edit" ? "write" : null;
@@ -55,7 +57,7 @@ export function ruleTarget(event: ChatPermissionEvent, root?: string, workspaceR
   if (!action || resource.action !== action || resource.kind !== "path" || typeof args.path !== "string"
     || typeof args.command === "string" || !target || target.trim() !== target || !isSafeRelativePath(target)
     || /[:*?\[\]{}()\u0000-\u001f\u007f]/.test(target)
-    || path.relative(root, path.resolve(root, args.path)).split(path.sep).join("/") !== target) {
+    || resolveWorkspaceTarget(root, args.path)?.relative !== target) {
     return unavailable("ambiguous");
   }
   return { ok: true as const, root, path: target, spec: `${toolName}(${target})` };
