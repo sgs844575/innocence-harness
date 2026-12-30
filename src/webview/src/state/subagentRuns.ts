@@ -79,7 +79,7 @@ export function reduceSubagentRuns(
       ...(event.agentType && { agentType: event.agentType }),
       description: safeSubagentSummary(event.description, [event.prompt]), status: event.status, text: "", startedAt: at,
       ...(resume ? { resumed: true, partial: true, firstLiveRecord: event.recordId } : event.prompt ? { prompt: event.prompt } : {}),
-      entries: resume && event.prompt ? [{ kind: "prompt", text: event.prompt }] : [],
+      entries: resume ? [{ kind: "prompt", text: event.prompt ?? "" }] : [],
     };
     return { ...state, [key]: run };
   }
@@ -94,7 +94,8 @@ export function reduceSubagentRuns(
       ]),
       ...(existing.partial && !existing.firstLiveRecord && { firstLiveRecord: event.recordId }),
       endedAt: undefined, final: undefined, error: undefined, thinkingOpen: false,
-      entries: event.prompt ? [...existing.entries, { kind: "prompt", text: event.prompt }] : existing.entries,
+      // 即使旧档案缺少续跑提示，也不能将新一轮工具与前一次未决调用配对。
+      entries: [...existing.entries, { kind: "prompt", text: event.prompt ?? "" }],
     };
     return { ...state, [key]: run };
   }

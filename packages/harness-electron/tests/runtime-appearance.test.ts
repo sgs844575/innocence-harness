@@ -84,7 +84,7 @@ describe("执行会话与外观偏好", () => {
         themeMode: "light", uiFontSize: 18, codeFontSize: 16, codeThemeLight: "day", codeThemeDark: "night",
         codeLineNumbers: false, codeWordWrap: true, terminalFontFamily: "monospace",
         showThinking: false, showTodos: false, groupExploreTools: false, groupTerminalCommands: false,
-        groupFileChanges: true, aggregateResponse: true,
+        groupFileChanges: false, groupRepeatedTools: false, aggregateResponse: true,
       };
       f.state.settings = Object.freeze({ ...f.state.settings, ...display });
       await f.send("display");

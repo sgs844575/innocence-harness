@@ -1,254 +1,111 @@
-// 工具行（对齐参考规格）：图标(16px) + 动词(运行中渐变文字) + 文件图标与名称
-// + 路径 + ±diff(mono tabular-nums)。编辑/写入/读取行拆两个点击目标：文件簇
-// （图标+名称+路径+±计数）在右侧 dock 打开文件标签（修改内容或原文），末尾
-// chevron 下拉按钮走现存的内联展开预览；Task（子代理）行不做下拉展开——整行
-// 只用实际调用编号定位子代理；无可靠编号时列出本会话档案。
-// 展开区交给 ToolOutput。图片或文档读取成功后默认展开，手动开合优先。
-import { usePluginClients } from "../../state/pluginClients";
-import { useState } from "react";
-import {
-  Bot,
-  ChevronRight,
-  FileText,
-  Image,
-  ListTodo,
-  Pencil,
-  Search,
-  SquareTerminal,
-} from "lucide-react";
-import { isDocumentPreview } from "../../../../shared/ipc";
+import { useId, useRef, useState, type RefCallback } from "react";
+import { CornerUpLeft } from "lucide-react";
 import type { TaskRowClue } from "../../state/subagentRuns";
-import { documentIconForName } from "./DocumentPreview";
-import { TaskRunLink } from "./TaskRunLink";
-import { ToolOutput } from "./ToolOutput";
 import type { CodeAppearance } from "./MarkdownView";
-import { ToolGroupRow } from "./ToolGroupRow";
-import { groupToolRows, type ToolGroupingOptions } from "./toolGrouping";
+import type { ToolGroupingOptions } from "./toolGrouping";
 import { HUMAN_DECISION_SOURCES, type ToolRowModel } from "./toolRows";
+import { ToolGroupRow } from "./ToolGroupRow";
+import { ToolOutput } from "./ToolOutput";
+import { ToolRowSummary } from "./ToolRowSummary";
 import { PermissionReceipt } from "./PermissionReceipt";
 import { PrecheckDisplay } from "./PrecheckDisplay";
+import { TaskRunLink } from "./TaskRunLink";
+import { escapeTool, useToolExpansion, type ToolEntry, type ToolFocus, type ToolRowTarget } from "./useToolExpansion";
 
 export { DiffBlock } from "./ToolOutput";
+export type { ToolRowTarget } from "./useToolExpansion";
 
-function rowIcon(row: ToolRowModel): typeof FileText {
-  switch (row.verbKey) {
-    case "tool.verb.edit":
-    case "tool.verb.write":
-      return Pencil;
-    case "tool.verb.read":
-    case "tool.verb.glob":
-    case "tool.verb.grep":
-      return Search;
-    case "tool.verb.bash":
-      return SquareTerminal;
-    case "tool.verb.todo":
-      return ListTodo;
-    case "tool.verb.task":
-      return Bot;
-    default:
-      return FileText;
-  }
+interface ToolOptions {
+  t: (key: string) => string;
+  code?: CodeAppearance;
+  onOpenSubagent?: (clue: TaskRowClue) => void;
+  onOpenFile?: (row: ToolRowModel) => void;
 }
 
-export function ToolRow({
-  t,
-  row,
-  code,
-  onOpenSubagent,
-  onOpenFile,
-}: {
-  t: (key: string) => string;
+interface RowProps extends ToolOptions {
   row: ToolRowModel;
-  /** Code theme and line-number preference shared with assistant code blocks. */
-  code?: CodeAppearance;
-  /** 仅向当前会话传递真实调用编号。 */
-  onOpenSubagent?: (clue: TaskRowClue) => void;
-  /** 文件行（编辑/写入/读取）：文件簇点击在右侧 dock 打开文件标签。 */
-  onOpenFile?: (row: ToolRowModel) => void;
-}): React.JSX.Element {
-  const [openOverride, setOpen] = useState<boolean>();
-  const open = openOverride ?? Boolean(row.previewRef);
-  const card = usePluginClients().toolCardFor(row.toolName);
-  const Icon = rowIcon(row);
-  const FileIcon = !row.previewRef ? FileText : isDocumentPreview(row.previewRef) ? documentIconForName(row.title) : Image;
-  const isTaskRow = row.verbKey === "tool.verb.task";
-  // Task 行（子代理）不做下拉展开：整行跳转 dock（有关联键直达该次运行，无键落列表）。
-  const subagentLink = isTaskRow && onOpenSubagent !== undefined;
-  const openFile = !subagentLink && row.filePath && onOpenFile ? () => onOpenFile(row) : undefined;
-  const expandable = !subagentLink && !isTaskRow;
-  const toggle = (): void => setOpen(!open);
-  const countsRow =
-    (row.additions !== undefined && row.additions > 0) || (row.deletions !== undefined && row.deletions > 0) ? (
-      <span className="inline-flex shrink-0 items-center gap-1 font-mono leading-none whitespace-nowrap tabular-nums">
-        {/* 参考规格：只显示非零侧（纯删除编辑只出 −N）。 */}
-        {row.additions !== undefined && row.additions > 0 && (
-          <span className="text-(--color-diff-add)">+{row.additions}</span>
-        )}
-        {row.deletions !== undefined && row.deletions > 0 && (
-          <span className="text-(--color-diff-del)">−{row.deletions}</span>
-        )}
-      </span>
-    ) : null;
-  const titleCluster = row.title ? (
-    <>
-      <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-(--color-muted)">
-        {(row.verbKey === "tool.verb.edit" || row.verbKey === "tool.verb.write" || row.verbKey === "tool.verb.read") && (
-          <FileIcon size={16} strokeWidth={1.5} className="size-4 shrink-0 text-(--color-muted)" aria-hidden />
-        )}
-        <span className="min-w-0 truncate font-mono">{row.title}</span>
-      </span>
-      {row.detail && <span className="min-w-0 truncate text-(--color-faint)">{row.detail}</span>}
-    </>
-  ) : null;
-  return (
-    <div className="group/tool-row w-full">
-      {subagentLink ? <TaskRunLink t={t} row={row} onOpen={onOpenSubagent} /> : (
-      <div className="group/tool-summary inline-flex max-w-full items-center gap-2 self-start text-left">
-        <button
-          type="button"
-          onClick={expandable ? toggle : undefined}
-          {...(expandable ? { "aria-expanded": open } : {})}
-          title={openFile ? undefined : row.detail ? `${row.detail}/${row.title}` : row.title || t(row.verbKey)}
-          className={`inline-flex min-w-0 items-center gap-2 transition-colors ${
-            expandable ? "cursor-pointer" : "cursor-default"
-          }`}
-        >
-          <Icon size={16} className="size-4 shrink-0 text-(--color-muted)" aria-hidden />
-          <span
-            className={`shrink-0 font-medium whitespace-nowrap ${
-              row.running ? "animated-gradient-text" : "text-(--color-faint)"
-            }`}
-          >
-            {card?.title || t(row.verbKey)}
-          </span>
-          {!openFile && titleCluster}
-          {!openFile && countsRow}
-          {row.isError && (
-            <span
-              title={row.resultText?.slice(0, 200)}
-              className="shrink-0 cursor-help whitespace-nowrap underline decoration-dotted underline-offset-2 text-(--color-tool-err)"
-            >
-              {t("tool.status.failed")}
-            </span>
-          )}
-        </button>
-        {openFile && (
-          <button
-            type="button"
-            onClick={openFile}
-            aria-label={t("tool.openFile")}
-            title={row.filePath}
-            className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-md text-(--color-muted) transition-colors hover:text-(--color-foreground)"
-          >
-            {titleCluster}
-            {countsRow}
-          </button>
-        )}
-        {expandable && (
-          <button
-            type="button"
-            onClick={toggle}
-            aria-expanded={open}
-            aria-label={t("tool.preview")}
-            title={t("tool.preview")}
-            className={`grid size-5 shrink-0 cursor-pointer place-items-center rounded text-(--color-faint) transition-[opacity] duration-(--duration-fast) ease-(--ease-smooth-out) hover:bg-(--color-hover) hover:text-(--color-foreground) motion-reduce:transition-none ${
-              open ? "opacity-100" : "opacity-0 group-hover/tool-summary:opacity-100 focus-visible:opacity-100"
-            }`}
-          >
-            <ChevronRight
-              size={16}
-              aria-hidden
-              className={`size-4 transition-[transform] duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none ${
-                open ? "rotate-90" : ""
-              }`}
-            />
-          </button>
-        )}
-      </div>
-      )}
-      <PrecheckDisplay
-        t={t}
-        precheck={row.precheck}
-        toolName={row.toolName}
-        target={row.precheckTarget}
-      />
-      {row.precheck?.decision === "ask" && row.permissionSource && HUMAN_DECISION_SOURCES.has(row.permissionSource) ? (
-        <div data-testid="permission-precheck-human-decision" className="mt-(--space-2) text-(length:--font-size-small) font-(--font-weight-emphasis) text-(--color-foreground-strong)">
-          {t("chat.precheck.yourDecision")}
-        </div>
-      ) : null}
-      <PermissionReceipt t={t} source={row.permissionSource} target={row.permissionTarget} note={row.permissionNote} />
-      {expandable && (
-        <div className="acc-panel" data-open={open} aria-hidden={!open} inert={!open}>
-          <div className="acc-panel-inner">
-            <div className="space-y-2 pt-2">
-              <ToolOutput t={t} row={row} code={code} onOpenFile={openFile} />
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
+  expanded?: boolean;
+  onChange?: (open: boolean) => void;
+  onBack?: () => void;
+  focus?: ToolFocus;
+  rowRef?: RefCallback<HTMLElement>;
 }
 
-/** 一段连续工具调用的时间线列（行距 16px）。传入 grouping 时按类别聚合
- *  连续同类行（explore/terminal/changes，见 toolGrouping）；组内行仍用
- *  同一 ToolRow 渲染器，运行中扫光与行交互原样保留。 */
-export function ToolTimeline({
-  t,
-  rows,
-  code,
-  onOpenSubagent,
-  onOpenFile,
-  grouping,
-}: {
-  t: (key: string) => string;
+function Approval({ row, t, focus }: Pick<RowProps, "row" | "t" | "focus">) {
+  if (!row.precheck && !row.permissionSource) return null;
+  return <div className="tool-approval" tabIndex={-1} data-testid="tool-row-approval" role="group"
+    aria-label={t(row.permissionSource ? "tool.group.approval" : "tool.group.precheck")}
+    ref={focus?.where === "approval" ? focus.ref : undefined}>
+    <PrecheckDisplay t={t} precheck={row.precheck} toolName={row.toolName} target={row.precheckTarget} />
+    {row.precheck?.decision === "ask" && row.permissionSource && HUMAN_DECISION_SOURCES.has(row.permissionSource) &&
+      <div data-testid="permission-precheck-human-decision" className="text-(length:--font-size-small) font-(--font-weight-emphasis) text-(--color-foreground-strong)">
+        {t("chat.precheck.yourDecision")}
+      </div>}
+    <PermissionReceipt t={t} source={row.permissionSource} target={row.permissionTarget} note={row.permissionNote} />
+  </div>;
+}
+
+/** 单项调用保留自己的开合偏好；时间线里的状态由所在轨迹保存，折叠整组后可以卸载子项。 */
+export function ToolRow({ t, row, code, onOpenSubagent, onOpenFile, expanded, onChange, onBack, focus, rowRef }: RowProps) {
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [manual, setManual] = useState<boolean>();
+  const task = row.verbKey === "tool.verb.task";
+  const open = !task && (expanded ?? manual ?? (!onBack && !!row.previewRef));
+  const setOpen = onChange ?? setManual;
+  const openFile = !task && row.filePath && onOpenFile ? () => onOpenFile(row) : undefined;
+  // 独立预览收起保留已加载的缩略图；分组内不预取未展开的附件、命令输出和代码。
+  const mount = open || (!onBack && !!(row.previewRef || row.isError));
+  return <section ref={rowRef} tabIndex={task ? -1 : undefined} className="group/tool-row tool-row" data-testid="tool-row"
+    data-row-key={row.rowKey} data-invocation-id={row.invocationId} data-located={focus ? true : undefined}
+    onKeyDown={event => {
+      if (!open || !escapeTool(event)) return;
+      event.preventDefault();
+      setOpen(false);
+      trigger.current?.focus();
+    }}>
+    {task && onOpenSubagent
+      ? <TaskRunLink t={t} row={row} onOpen={onOpenSubagent} />
+      : <ToolRowSummary t={t} row={row} id={id} open={open} toggleRef={trigger}
+          onToggle={task ? undefined : () => setOpen(!open)} onFile={openFile} />}
+    <Approval t={t} row={row} focus={focus} />
+    {!task && <div id={id} className="acc-panel" data-open={open} aria-hidden={!open} inert={!open}>
+      <div className="acc-panel-inner">
+        {mount && <div className="tool-row-result" tabIndex={-1} data-testid={open ? "tool-row-result" : undefined}
+          ref={focus?.where === "result" ? focus.ref : undefined} role="group"
+          aria-label={[row.toolName, row.filePath || row.title].filter(Boolean).join(" · ")}>
+          <ToolOutput t={t} row={row} code={code} onOpenFile={openFile} query={focus?.query} />
+          {onBack && <button type="button" onClick={onBack} data-testid="tool-group-back" className="tool-group-back">
+            <CornerUpLeft size={13} strokeWidth={1.5} aria-hidden />{t("tool.group.back")}
+          </button>}
+        </div>}
+      </div>
+    </div>}
+  </section>;
+}
+
+/** 每段工具调用只维护本轨迹的状态，不将定位目标当作审批或文件操作。 */
+export function ToolTimeline({ rows, grouping, target, ...options }: ToolOptions & {
   rows: ToolRowModel[];
-  code?: CodeAppearance;
-  onOpenSubagent?: (clue: TaskRowClue) => void;
-  onOpenFile?: (row: ToolRowModel) => void;
-  /** 工具分组开关（设置解析结果）；缺省 = 平铺旧行为。 */
   grouping?: ToolGroupingOptions;
-}): React.JSX.Element {
-  const items = grouping
-    ? groupToolRows(rows, grouping)
-    : rows.map((row) => ({ kind: "row" as const, row }));
-  // 实例键与旧记录的位置键分开，损坏记录中的重复实例号也不能共用展开状态。
-  const counts = new Map<string, number>();
-  for (const { invocationId } of rows) {
-    if (invocationId) counts.set(invocationId, (counts.get(invocationId) ?? 0) + 1);
-  }
-  const rowKey = (row: ToolRowModel, index: number): string =>
-    row.invocationId && counts.get(row.invocationId) === 1
-      ? `instance:${row.invocationId}`
-      : `position:${index}:${row.id}`;
-  const renderRow = (row: ToolRowModel, index: number): React.JSX.Element => (
-    <ToolRow
-      key={rowKey(row, index)}
-      t={t}
-      row={row}
-      code={code}
-      onOpenSubagent={onOpenSubagent}
-      onOpenFile={onOpenFile}
-    />
+  target?: ToolRowTarget;
+}) {
+  const state = useToolExpansion(rows, grouping, target);
+  const renderRow = (entry: ToolEntry, back?: () => void, groupId?: string) => (
+    <ToolRow key={entry.key} row={entry.row} {...options} rowRef={state.rowRef} expanded={state.result(entry)}
+      onChange={open => state.toggle(entry.key, open, groupId)} onBack={back} focus={state.focus(entry)} />
   );
-  return (
-    <div className="flex flex-col gap-4">
-      {items.map((item, index) =>
-        item.kind === "row" ? (
-          renderRow(item.row, index)
-        ) : (
-          <ToolGroupRow
-            key={`group:${item.category}:${rowKey(item.rows[0]!, index)}`}
-            t={t}
-            category={item.category}
-            count={item.rows.length}
-            running={item.rows.some((row) => row.running)}
-          >
-            {item.rows.map(renderRow)}
-          </ToolGroupRow>
-        ),
-      )}
-    </div>
-  );
+  return <div className="tool-timeline" ref={state.root} onKeyDownCapture={event => {
+    if (event.repeat && (event.key === "Enter" || event.key === " ") && event.target instanceof HTMLButtonElement) {
+      event.preventDefault();
+    }
+  }}>
+    {state.items.map(item => "entries" in item
+      ? <ToolGroupRow key={"group:" + item.id} t={options.t} group={item}
+          renderRow={(entry, back) => renderRow(entry, back, item.id)}
+          open={state.open(item)} located={state.located(item)}
+          onChange={open => state.expand(item.id, open)}
+          onJump={(key, where) => state.reveal(key, item.id, where)} />
+      : renderRow(item))}
+  </div>;
 }

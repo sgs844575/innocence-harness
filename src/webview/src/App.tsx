@@ -57,7 +57,7 @@ import { BrowserAccess } from "./components/settings/BrowserAccess";
 import { ModelRatesDialog } from "./components/settings/ModelRatesDialog";
 import { useDockFiles } from "./state/useDockFiles";
 import { latestTodos } from "./components/chat/toolRows";
-import { streamDisplayFromSettings } from "./components/chat/toolGrouping";
+import { useRunDisplay } from "./state/useRunDisplay";
 import { useLandingInput } from "./components/landing/useLandingInput";
 import { BranchPicker } from "./components/BranchPicker";
 import { GitGraphDialog } from "./components/GitGraphDialog";
@@ -343,14 +343,19 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     setDockTabs((tabs) => tabs.map((tab) => (tab.id === id ? { ...tab, ...patch } : tab)));
   }, []);
 
+  const { openDockFile, openProjectFile, returnToTool, behindFile } = useDockFiles(
+    setDockTabs, setActiveDockTabId, setDockOpen,
+    { sessionId: sessions.activeId, tabs: dockTabs, activeTabId: activeDockTabId, open: dockOpen },
+  );
   const agents = useSubagentSurface({
     t, activeId: sessions.activeId, parents: sessions.sessions, archived: sidebar.archived,
     loading: chat.historyLoading, unavailable: !!chat.historyRecovery, tabs: dockTabs,
-    current: activeDockTabId, visible: dockOpen,
-    autoOpen: view === "chat" && !requests.keepFocus && !activeDockTabId?.startsWith("aux:"),
+    current: behindFile ? "subagents" : activeDockTabId, visible: dockOpen,
+    autoOpen: view === "chat" && !returnToTool && !requests.keepFocus && !activeDockTabId?.startsWith("aux:"),
     show: () => newDockTab("subagents"), close: () => setDockOpen(false), activate: activateDockTab,
   });
   const { activeRuns, runGroups, runsDetail, overview } = agents;
+  const runDisplay = useRunDisplay(settings, agents.selected, permissionLifecycle);
 
   const { openTurn, openWorkspace: openWorkspaceReview, target: reviewTarget } = useTurnReview(
     sessions.activeId, dockOpen, newDockTab, activeDockTabId === "review",
@@ -385,8 +390,6 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     patchUiState({ terminalPanelOpen });
   }, [terminalPanelOpen]);
   const toggleTerminalPanel = useCallback(() => setTerminalPanelOpen((value) => !value), []);
-
-  const { openDockFile, openProjectFile } = useDockFiles(setDockTabs, setActiveDockTabId, setDockOpen);
 
   /** dock 左缘拖拽调宽：右锚定布局，指针左移 = 变宽；抬起时持久化。 */
   const handleDockResizeStart = useCallback((event: React.PointerEvent) => {
@@ -811,7 +814,9 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
             dark: settings?.codeThemeDark ?? DEFAULT_CODE_THEME_DARK,
             lineNumbers: settings?.codeLineNumbers !== false,
           }}
-          grouping={streamDisplayFromSettings(settings).grouping}
+          stream={runDisplay}
+          onReturnToTool={returnToTool}
+          subagentBehindFile={behindFile}
           onActivateTab={activateDockTab}
           onCloseTab={closeDockTab}
           onNewTab={kind => kind === "subagents" ? agents.openTab() : newDockTab(kind)}
@@ -832,6 +837,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
             <TaskRunProvider runs={agents.auxRuns(tab.sessionId ?? "")} sessionId={tab.sessionId ?? null}>
             <AuxChatView
               t={t}
+              onOpenFile={openDockFile}
               onOpenSubagent={clue => agents.task(tab.sessionId ?? "", clue, tab.id)}
               sessionId={tab.sessionId ?? ""}
               composerDrafts={requests.auxDrafts}

@@ -43,21 +43,24 @@ export function TaskRunLink({ row, t, onOpen }: {
   const run = row.invocationId ? links?.get(row.invocationId) : undefined;
   const title = run?.name || t("subagent.agent");
   const summary = run ? run.summary : row.title;
-  const live = run?.status === "started" || run?.status === "running";
-  const Icon = !run ? Bot : !live ? run.status === "completed" ? CircleCheck :
-    run.status === "failed" ? CircleX : CircleSlash : run.phase === "queued" ? Clock3 : LoaderCircle;
-  const status = run ? runStatus(run, t) : t("subagent.missing");
-  const label = [title, run?.shortId, summary, row.isError ? t("tool.status.failed") : status].filter(Boolean).join(" · ");
+  const state = row.cancelled ? "cancelled" : row.isError ? "failed" : run?.status;
+  const live = state === "started" || state === "running";
+  const Icon = !state ? Bot : !live ? state === "completed" ? CircleCheck :
+    state === "failed" ? CircleX : CircleSlash : run?.phase === "queued" ? Clock3 : LoaderCircle;
+  const note = row.cancelled ? t("tool.result.cancelled") : row.isError ? t("tool.status.failed") :
+    !run && row.waiting ? t("tool.result.missing") : undefined;
+  const status = note ?? (run ? runStatus(run, t) : t("subagent.missing"));
+  const label = [title, run?.shortId, summary, status].filter(Boolean).join(" · ");
   return (
     <div className="task-run-link">
       <button type="button" data-testid="task-run-link" data-invocation-id={row.invocationId} title={run ? label : t("tool.task.openPanel")}
         aria-label={label} onClick={() => onOpen(row.invocationId ? { invocationId: row.invocationId } : {})}>
-        <Icon aria-hidden size={15} strokeWidth={1.5} data-status={run?.phase === "queued" && live ? "queued" : run?.status}
+        <Icon aria-hidden size={15} strokeWidth={1.5} data-status={run?.phase === "queued" && live ? "queued" : state}
           className={live && run?.phase !== "queued" ? "task-run-progress" : undefined} />
         <span className="task-run-name">{title}</span>
         {run?.shortId && <span className="task-run-number">{run.shortId}</span>}
         {summary && <span className="task-run-summary">{summary}</span>}
-        {row.isError && <span className="text-[color:color-mix(in_srgb,var(--color-tool-err)_65%,var(--color-foreground))]">{t("tool.status.failed")}</span>}
+        {note && <span className={state === "failed" ? "tool-note tool-failed" : "tool-note"}>{note}</span>}
         <ArrowUpRight size={14} strokeWidth={1.5} aria-hidden />
       </button>
     </div>

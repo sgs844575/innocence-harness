@@ -14,6 +14,8 @@ export interface ToolImage {
 
 export interface ToolResult {
   content: string;
+  /** 工具主动收尾而保留输出时，可报告其明确收到的取消或超时。仅错误回执有效。 */
+  outcome?: "aborted" | "timeout";
   /** 模型可见图像；随结果进历史并映射到 provider，事件/UI 面不携带。 */
   images?: ToolImage[];
   /** 已存储的文件预览，引用可随结果进入事件和历史。图片与内联 images 二选一。 */

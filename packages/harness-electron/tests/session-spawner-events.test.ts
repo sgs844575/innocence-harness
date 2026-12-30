@@ -75,7 +75,7 @@ describe("spawner child event forwarding", () => {
     const invocationId = events.find((event) => event.type === "toolCall")?.invocationId;
     expect(invocationId).toEqual(expect.any(String));
     expect(events).toContainEqual({ type: "toolCall", name: "Probe", args: {}, invocationId });
-    expect(events).toContainEqual({ type: "toolResult", name: "Probe", isError: false, result: "probe-done", invocationId });
+    expect(events).toContainEqual({ type: "toolResult", name: "Probe", isError: false, outcome: "success", result: "probe-done", invocationId });
     expect(events).toContainEqual({ type: "text", text: "子代理结论" });
     await child.dispose();
   });
@@ -112,7 +112,7 @@ describe("spawner child event forwarding", () => {
       expect(new Set(calls.map((event) => event.invocationId)).size).toBe(2);
       for (const { name, invocationId } of calls) {
         expect(invocationId).toEqual(expect.any(String));
-        expect(events).toContainEqual({ type: "toolResult", name, invocationId, result: name.toLowerCase(), isError: false });
+        expect(events).toContainEqual({ type: "toolResult", name, invocationId, result: name.toLowerCase(), isError: false, outcome: "success" });
       }
     } finally {
       release();

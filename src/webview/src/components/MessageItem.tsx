@@ -9,9 +9,9 @@ import { MessageForkMenu } from "./chat/MessageForkMenu";
 import { TurnSummary } from "./chat/TurnSummary";
 import { TurnCostRow } from "./chat/TurnCostRow";
 import { ThinkingRow } from "./chat/ThinkingRow";
-import { ToolTimeline } from "./chat/ToolRow";
-import { segmentParts } from "./chat/segmentParts";
-import { buildToolRows, type ToolRowModel } from "./chat/toolRows";
+import { ToolTimeline, type ToolRowTarget } from "./chat/ToolRow";
+import { messageTimeline } from "./chat/messageTimeline";
+import type { ToolRowModel } from "./chat/toolRows";
 import type { StreamDisplayOptions } from "./chat/toolGrouping";
 import { AttachmentStrip } from "./composer/AttachmentChips";
 import type { TaskRowClue } from "../state/subagentRuns";
@@ -36,6 +36,7 @@ interface Props {
    *  思考块；todo 关闭 = 时间线隐藏 todo 工具行；分组 = 连续同类工具行聚合。
    *  缺省 = 旧行为（全显、不分组）。 */
   stream?: StreamDisplayOptions;
+  toolTarget?: ToolRowTarget & { messageId: string };
   /** 子代理工具行：在右侧面板中查看该次运行（载荷含关联键/标题/结果文本，
    *  无法唯一确定时落归档列表）。 */
   onOpenSubagent?: (clue: TaskRowClue) => void;
@@ -52,7 +53,7 @@ interface Props {
   unavailableReason?: "usage" | "config";
 }
 
-export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onForkMessage, forkPending, forkRunning, continuable, onContinue, code, onOpenSubagent, onOpenFile, onReviewTurn, reviewNumber, stream, cost, onEditCost, unavailableReason }: Props): React.JSX.Element {
+export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onForkMessage, forkPending, forkRunning, continuable, onContinue, code, onOpenSubagent, onOpenFile, onReviewTurn, reviewNumber, stream, toolTarget, cost, onEditCost, unavailableReason }: Props): React.JSX.Element {
   if (message.role === "user") {
     return (
       <UserBubble
@@ -68,24 +69,18 @@ export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onF
   }
 
   const streaming = message.streaming === true;
-  const segments = segmentParts(message.parts);
-  // 先在整条消息内关联回执，再按调用所在段还原行位置。
-  const tools = buildToolRows(message.parts, streaming);
-  let nextTool = 0;
-  // 思考显示关闭：每条助手消息只渲染首个思考块，后续思考段跳过。
-  let thinkingSeen = false;
+  const timeline = messageTimeline(message, stream);
+  const { segments } = timeline;
+  const target = toolTarget?.messageId === message.id
+    && timeline.rows.filter(row => row.rowKey === toolTarget.rowKey).length === 1 ? toolTarget : undefined;
   // 段间距 16px（参考行列表 gap-4）：思考行/工具时间线/正文段之间统一节奏。
   return (
     <div ref={assistantRef} tabIndex={assistantRef ? -1 : undefined}
       className="rise-in group/assistant-row flex flex-col gap-4 rounded-(--radius-control-sm) focus-visible:outline-2 focus-visible:outline-(--color-accent)">
-      <TurnSummary message={message} enabled={stream?.aggregateResponse && !continuable} t={t} code={code}
+      <TurnSummary key={message.id} message={message} timeline={timeline} target={target} enabled={stream?.aggregateResponse} continuable={continuable} t={t} code={code}
         onOpenFile={onOpenFile} onReviewTurn={onReviewTurn} reviewNumber={reviewNumber}>
-      {segments.map((segment, index) => {
+      {selection => segments.map((segment, index) => {
         if (segment.kind === "thinking") {
-          if (stream !== undefined && !stream.showThinking) {
-            if (thinkingSeen) return null;
-            thinkingSeen = true;
-          }
           return (
             <ThinkingRow
               key={index}
@@ -96,15 +91,10 @@ export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onF
           );
         }
         if (segment.kind === "tools") {
-          // todo 显示关闭：过滤 todo 工具行（胶囊清单数据源 latestTodos 不受影响）；
-          // 段内行被滤空时整段不渲染。
-          const count = segment.parts.filter((part) => part.type === "toolCall").length;
-          const rows = tools.slice(nextTool, nextTool + count).filter(
-            (row) => stream === undefined || stream.showTodos || row.verbKey !== "tool.verb.todo",
-          );
-          nextTool += count;
-          if (rows.length === 0) return null;
-          return <ToolTimeline key={index} t={t} rows={rows} code={code} onOpenSubagent={onOpenSubagent} onOpenFile={onOpenFile} grouping={stream?.grouping} />;
+          const rows = segment.rows;
+          return <ToolTimeline key={rows[0]!.rowKey} t={t} rows={rows} code={code}
+            target={selection && rows.some(row => row.rowKey === selection.rowKey) ? selection : undefined}
+            onOpenSubagent={onOpenSubagent} onOpenFile={onOpenFile} grouping={stream?.grouping} />;
         }
         return (
           <div key={index} className="min-h-6">

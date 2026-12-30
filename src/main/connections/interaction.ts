@@ -60,7 +60,7 @@ export function createConnectionInteraction(deps: AccountAuthServiceDeps): Conne
       const ask = createAskUserPort(deps, route, {
         ...source, signal, kind: "question", extension: { service, connectionId, purpose: form.purpose, serviceOrigin: owner.source },
       });
-      const result = await ask(data.questions);
+      const result = await ask(data.questions, { scope, signal });
       if (signal.aborted || !owner.current?.() || origin()?.messageId !== source.messageId) return { action: "cancel" };
       if (result.status !== "answered") return { action: "decline" };
       return data.accept(result.answers.map(item => item.answers[0]));

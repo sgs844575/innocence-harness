@@ -54,9 +54,17 @@ describe("runRemoteCommand", () => {
     const done = runRemoteCommand({ command: "tail -f x", target, signal: controller.signal }, factory);
     controller.abort();
     const result = await done;
+    expect(result.aborted).toBe(true);
     expect(result.timedOut).toBe(false);
     expect(result.exitCode).toBeNull();
     expect(connection.ended).toBe(true);
+  });
+
+  it("收到命令时已中止，不创建远程连接", async () => {
+    const factory = vi.fn(() => { throw new Error("Unexpected connection"); });
+    const result = await runRemoteCommand({ command: "fixture", target, signal: AbortSignal.abort() }, factory);
+    expect(result).toMatchObject({ aborted: true, timedOut: false });
+    expect(factory).not.toHaveBeenCalled();
   });
 });
 
@@ -66,6 +74,29 @@ describe("remote_shell tool", () => {
     workspaceRoot: "/ws",
     signal: new AbortController().signal,
   } as unknown as Parameters<ReturnType<typeof createRemoteShellTool>["execute"]>[1];
+
+  it.each(["aborted", "timeout"])("远程任务由实际 %s 来源标记，保留原失败状态", async expected => {
+    const { factory, connection } = fakeFactory(() => new Promise(() => undefined));
+    const controller = new AbortController();
+    const work = createRemoteShellTool({ connectionFactory: factory }).execute(
+      { ...target, command: "fixture", timeoutMs: 20 }, { ...ctx, signal: controller.signal },
+    );
+    if (expected === "aborted") controller.abort();
+    expect(await work).toMatchObject({ isError: true, outcome: expected });
+    expect(connection.ended).toBe(true);
+  });
+
+  it("已经完成的失败不受迟到的取消干扰，也不从含取消字样的错误推断", async () => {
+    const { factory, connection } = fakeFactory(async () => ({ stdout: "", stderr: "cancelled", exitCode: 1 }));
+    const controller = new AbortController();
+    const close = connection.end.bind(connection);
+    connection.end = () => { close(); controller.abort(); };
+    const result = await createRemoteShellTool({ connectionFactory: factory }).execute(
+      { ...target, command: "fixture" }, { ...ctx, signal: controller.signal },
+    );
+    expect(result.isError).toBe(true);
+    expect(result.outcome).toBeUndefined();
+  });
 
   it("validates required arguments and credential shape", () => {
     const tool = createRemoteShellTool();

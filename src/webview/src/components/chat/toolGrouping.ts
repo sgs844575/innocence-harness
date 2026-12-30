@@ -1,102 +1,92 @@
-// 工具行分组（纯函数，可单测）：一条助手消息的有序工具行 → 行/分组显示列表。
-// 三类分组——explore（读取/搜索：Read/Glob/Grep）、changes（写入/补丁：Write/Edit）、
-// terminal（非只读 Shell：Bash；只读命令不入组，见 isReadOnlyCommand）——各自由
-// 独立设置门控；2+ 连续同类行才聚合成组，单行保持原行，非同类行打断连续段。
-// Task（子代理）/TodoWrite 等特殊交互行无类别，永不入组。
-import type { HarnessSettings } from "../../../../shared/ipc";
+import type { ChatPermissionEvent, HarnessSettings } from "../../../../shared/ipc";
+import { validToolId } from "../../../../shared/toolIdentity";
+import { extensionInvocation, type ToolQuestionLocation } from "../../state/childToolQuestions";
+import { verbKeyFor } from "./toolIdentityView";
 import type { ToolRowModel } from "./toolRows";
 
-export type ToolGroupCategory = "explore" | "terminal" | "changes";
+export type ToolGroupCategory = "explore" | "terminal" | "changes" | "repeated";
 
 export interface ToolGroupingOptions {
   explore: boolean;
   terminal: boolean;
   changes: boolean;
+  repeated?: boolean;
 }
 
-/** 消息流显示开关（设置解析结果）：思考过滤 / todo 过滤 / 工具分组。 */
 export interface StreamDisplayOptions {
   aggregateResponse?: boolean;
   showThinking: boolean;
   showTodos: boolean;
   grouping: ToolGroupingOptions;
+  /** 会话正文按消息隔离，子轨迹只使用已核实的当前运行集合。 */
+  pendingByMessage?: ReadonlyMap<string, ReadonlySet<string>>;
+  pendingInvocations?: ReadonlySet<string>;
 }
 
-/** 设置 → 消息流显示开关。默认：思考/todo 开；explore/terminal 分组开、changes 分组关。 */
-export function streamDisplayFromSettings(settings: HarnessSettings | null | undefined): StreamDisplayOptions {
-  return {
+interface PendingScope {
+  sessionId?: string;
+  childId?: string;
+  permissions?: readonly ChatPermissionEvent[];
+  question?: ToolQuestionLocation | null;
+}
+
+/** 偏好兼容由设置读取层负责。原卡按所属轨迹和真实调用号隔离，绝不按名称猜测。 */
+export function streamDisplayFromSettings(
+  settings: HarnessSettings | null | undefined,
+  scope?: PendingScope,
+): StreamDisplayOptions {
+  const display: StreamDisplayOptions = {
     aggregateResponse: settings?.aggregateResponse === true,
     showThinking: settings?.showThinking !== false,
     showTodos: settings?.showTodos !== false,
     grouping: {
       explore: settings?.groupExploreTools !== false,
       terminal: settings?.groupTerminalCommands !== false,
-      changes: settings?.groupFileChanges === true,
+      changes: settings?.groupFileChanges !== false,
+      repeated: settings?.groupRepeatedTools !== false,
     },
   };
+  if (!validToolId(scope?.sessionId) || (!scope.permissions?.length && !scope.question)) return display;
+  const { sessionId, childId, permissions, question } = scope;
+  const pending = new Set<string>();
+  const byMessage = new Map<string, Set<string>>();
+  const add = (request: Pick<ChatPermissionEvent, "sessionId" | "messageId" | "origin" | "invocationId">) => {
+    const { origin, invocationId, messageId } = request;
+    if (request.sessionId !== sessionId || !validToolId(invocationId)) return;
+    if (childId !== undefined) {
+      if (validToolId(childId) && origin?.kind === "subagent" && origin.childId === childId) pending.add(invocationId);
+      return;
+    }
+    if (!validToolId(messageId) || (origin?.kind !== "main" && origin?.kind !== "background") || origin.childId) return;
+    const calls = byMessage.get(messageId) ?? new Set<string>();
+    calls.add(invocationId);
+    byMessage.set(messageId, calls);
+  };
+  permissions?.forEach(add);
+  if (question && extensionInvocation(question)) add(question);
+  if (pending.size) display.pendingInvocations = pending;
+  if (byMessage.size) display.pendingByMessage = byMessage;
+  return display;
 }
 
-/** 只读命令白名单：首 token 精确匹配（小写命令原文）。 */
-const READ_ONLY_HEADS = new Set([
-  "ls",
-  "pwd",
-  "cat",
-  "head",
-  "tail",
-  "wc",
-  "grep",
-  "rg",
-  "find",
-  "echo",
-  "env",
-  "which",
-  "type",
-  "file",
-  "stat",
-  "du",
-  "df",
-  "date",
-  "uname",
-  "whoami",
-  "hostname",
-]);
-
-/** 只读 git 子命令（git status/diff/log/show/branch/remote）。 */
-const READ_ONLY_GIT_SUBS = new Set(["status", "diff", "log", "show", "branch", "remote"]);
-
-const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-
-/** Shell 命令只读判定：剥掉前导 sudo 与环境变量赋值（FOO=bar）后，首 token 命中
- *  只读白名单（或 git + 只读子命令）即只读；其余一律视为非只读。 */
-export function isReadOnlyCommand(command: string): boolean {
-  const tokens = command.trim().split(/\s+/).filter(Boolean);
-  let head = 0;
-  while (head < tokens.length && (tokens[head] === "sudo" || ENV_ASSIGNMENT.test(tokens[head]!))) head += 1;
-  const first = tokens[head];
-  if (first === undefined) return false;
-  if (READ_ONLY_HEADS.has(first)) return true;
-  if (first === "git") {
-    const sub = tokens[head + 1];
-    return sub !== undefined && READ_ONLY_GIT_SUBS.has(sub);
-  }
-  return false;
+export function applyPendingBoundaries(rows: ToolRowModel[], pending?: ReadonlySet<string>): ToolRowModel[] {
+  if (!pending?.size) return rows;
+  return rows.map((row) => (row.running || row.waiting) && row.invocationId && pending.has(row.invocationId)
+    ? { ...row, standalone: true } : row);
 }
 
-/** 工具行 → 分组类别；无类别（todo/task/其他动词、只读 Shell）返回 undefined。 */
+/** 分组依据与动作展示一致。命令无论是否只读都在这里归组，不参与权限判断。 */
 export function categoryForRow(row: ToolRowModel): ToolGroupCategory | undefined {
-  switch (row.verbKey) {
+  if (row.standalone || !validToolId(row.toolName) || row.toolName === "plan_submit") return undefined;
+  switch (verbKeyFor(row.toolName)) {
     case "tool.verb.read":
     case "tool.verb.glob":
-    case "tool.verb.grep":
-      return "explore";
-    case "tool.verb.edit":
+    case "tool.verb.grep": return "explore";
     case "tool.verb.write":
-      return "changes";
-    case "tool.verb.bash":
-      // 只读命令（ls/cat/git status…）不属于 terminal 组，保持独立行并打断连续段。
-      return isReadOnlyCommand(row.command ?? row.title) ? undefined : "terminal";
-    default:
-      return undefined;
+    case "tool.verb.edit": return "changes";
+    case "tool.verb.bash": return "terminal";
+    case "tool.verb.default": return "repeated";
+    default: return undefined;
   }
 }
 
@@ -104,34 +94,38 @@ export type ToolDisplayItem =
   | { kind: "row"; row: ToolRowModel }
   | { kind: "group"; id: string; category: ToolGroupCategory; rows: ToolRowModel[] };
 
-/** 有序工具行 → 行/分组显示列表：同类连续段 ≥2 聚合为一组（保留原行序），
- *  单行或被打断的段保持原行；类别被设置关闭时该行不参与分组。 */
+/** 只看连续的调用，不以回执先后或回执是否包含审批、预览来重新划分。 */
 export function groupToolRows(rows: readonly ToolRowModel[], options: ToolGroupingOptions): ToolDisplayItem[] {
   const items: ToolDisplayItem[] = [];
-  let run: { category: ToolGroupCategory; rows: ToolRowModel[] } | null = null;
-  const flush = (): void => {
-    if (run === null) return;
-    if (run.rows.length >= 2) {
-      items.push({ kind: "group", id: `${run.category}:${run.rows[0]!.id}`, category: run.category, rows: run.rows });
-    } else {
-      items.push({ kind: "row", row: run.rows[0]! });
-    }
-    run = null;
-  };
-  for (const row of rows) {
+  for (let start = 0; start < rows.length;) {
+    const row = rows[start]!;
     const category = categoryForRow(row);
-    if (row.precheck || row.previewRef || category === undefined || !options[category]) {
-      flush();
-      items.push({ kind: "row", row });
-      continue;
+    let end = start + 1;
+    if (category && options[category] !== false) {
+      while (end < rows.length && categoryForRow(rows[end]!) === category
+        && (category !== "repeated" || rows[end]!.toolName === row.toolName)) end += 1;
     }
-    if (run !== null && run.category === category) {
-      run.rows.push(row);
+    if (category && end > start + 1) {
+      const id = category + ":" + (row.rowKey ?? row.invocationId ?? row.id);
+      items.push({ kind: "group", id, category, rows: rows.slice(start, end) });
     } else {
-      flush();
-      run = { category, rows: [row] };
+      items.push({ kind: "row", row });
     }
+    start = end;
   }
-  flush();
   return items;
+}
+
+/** 隐藏待办仍是硬分隔。只返回非空调用段，不给被隐藏的行留占位。 */
+export function visibleToolSegments(rows: readonly ToolRowModel[], showTodos = true): ToolRowModel[][] {
+  if (showTodos) return rows.length ? [rows.slice()] : [];
+  const segments: ToolRowModel[][] = [];
+  let start = 0;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i]!.toolName !== "TodoWrite") continue;
+    if (start < i) segments.push(rows.slice(start, i));
+    start = i + 1;
+  }
+  if (start < rows.length) segments.push(rows.slice(start));
+  return segments;
 }

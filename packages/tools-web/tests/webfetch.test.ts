@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { getEventListeners } from "node:events";
+import { describe, expect, it, vi } from "vitest";
 import {
   createWebFetchTool,
   WebPlugin,
@@ -305,7 +306,167 @@ describe("web_fetch tool", () => {
       timeoutMs: 40,
     }).execute({ url: "https://slow.example/" }, ctx);
     expect(res.isError).toBe(true);
+    expect(res.outcome).toBe("timeout");
     expect(res.content).toContain("超时");
+  });
+
+  it("主动响应中止的抓取结果保留实际取消，错误文本不影响分类", async () => {
+    const controller = new AbortController();
+    const fetch: FetchLike = (_url, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(new Error("partial")), { once: true });
+      controller.abort();
+    });
+    const result = await tool(fetch).execute({ url: "https://slow.example/" }, { signal: controller.signal } as never);
+    expect(result).toMatchObject({ isError: true, outcome: "aborted" });
+    const error = await tool(async () => { throw new Error("cancelled"); }).execute({ url: "https://slow.example/" }, ctx);
+    expect(error.isError).toBe(true);
+    expect(error.outcome).toBeUndefined();
+  });
+
+  it("等待域名核验期间收到中止，不再进入传输", async () => {
+    const controller = new AbortController();
+    const { impl, calls } = fakeFetch({});
+    const fetch = tool(impl, async (...args) => {
+      controller.abort();
+      return publicDns(...args);
+    });
+    const result = await fetch.execute({ url: "https://public.example/" }, { signal: controller.signal } as never);
+    expect(result).toMatchObject({ isError: true, outcome: "aborted" });
+    expect(calls).toEqual([]);
+  });
+
+  it("解析未返回时撤销等待并立即释放两个时限，忽略迟到的解析错误", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const { impl, calls } = fakeFetch({});
+      let reject!: (error: Error) => void;
+      const dns: DnsLookupLike = () => new Promise((_resolve, fail) => { reject = fail; });
+      const work = tool(impl, dns).execute({ url: "https://entry.example/" }, { signal: controller.signal } as never);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+      reject(new Error("late failure"));
+      expect(await work).toMatchObject({ isError: true, outcome: "aborted" });
+      expect(calls).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("已返回的成功不会被迟到的中止改写，也不保留传输监听", async () => {
+    const controller = new AbortController();
+    let transport!: AbortSignal;
+    const { impl } = fakeFetch({});
+    const fetch = tool((url, init) => {
+      transport = init.signal;
+      return impl(url, init);
+    });
+    const result = await fetch.execute({ url: "https://entry.example/" }, { signal: controller.signal } as never);
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+    expect(getEventListeners(transport, "abort")).toHaveLength(0);
+    controller.abort();
+    expect(transport.aborted).toBe(false);
+    expect(result.isError).toBe(false);
+    expect(result.outcome).toBeUndefined();
+  });
+
+  it.each(["首跳解析失败", "重定向解析失败", "重定向跨域"])("%s 前收到中止，保留中止终态且不再跟随", async stage => {
+    const url = "https://entry.example/";
+    const controller = new AbortController();
+    const { impl, calls } = fakeFetch({ [url]: { location: "https://other.example/" } });
+    const dns: DnsLookupLike = async (...args) => {
+      if (args[0] === "entry.example" && stage !== "首跳解析失败") return publicDns(...args);
+      controller.abort();
+      if (stage === "重定向跨域") return publicDns(...args);
+      throw new Error("lookup failed");
+    };
+    const result = await tool(impl, dns).execute({ url }, { signal: controller.signal } as never);
+    expect(result).toMatchObject({ isError: true, outcome: "aborted" });
+    expect(calls).toEqual(stage === "首跳解析失败" ? [] : [url]);
+  });
+
+  it.each(["响应", "正文"])("自定义传输忽略中止时丢弃迟到的%s", async phase => {
+    const controller = new AbortController();
+    const read = vi.fn(async () => {
+      controller.abort();
+      return "late content";
+    });
+    const fetch: FetchLike = async () => {
+      if (phase === "响应") controller.abort();
+      return { status: 200, headers: { get: () => "text/plain" }, text: read };
+    };
+    const result = await tool(fetch).execute({ url: "https://entry.example/" }, { signal: controller.signal } as never);
+    expect(result).toMatchObject({ isError: true, outcome: "aborted" });
+    expect(result.content).not.toContain("late content");
+    expect(read).toHaveBeenCalledTimes(phase === "响应" ? 0 : 1);
+  });
+
+  it.each(["响应前", "读取中"])("%s中止会释放响应流，不把残留字节当成成功", async phase => {
+    const controller = new AbortController();
+    const cancel = vi.fn();
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const fetch: FetchLike = async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(value) { stream = value; },
+        cancel,
+      });
+      if (phase === "响应前") controller.abort();
+      return { status: 200, headers: { get: () => "text/plain" }, body, text: async () => "" };
+    };
+    const work = tool(fetch).execute({ url: "https://entry.example/" }, { signal: controller.signal } as never);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    controller.abort();
+    if (!cancel.mock.calls.length) stream.close();
+    expect(await work).toMatchObject({ isError: true, outcome: "aborted" });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["首跳解析", "重定向解析", "传输", "正文读取"])("%s 在总时限后才完成时，超时先于后到的中止", async phase => {
+    vi.useFakeTimers();
+    try {
+      const url = "https://entry.example/";
+      const controller = new AbortController();
+      const delay = () => new Promise<void>(resolve => setTimeout(resolve, 100));
+      const dns: DnsLookupLike = async (...args) => {
+        if (phase === "首跳解析" || args[0] === "other.example") await delay();
+        return publicDns(...args);
+      };
+      const fetchImpl: FetchLike = async () => {
+        if (phase === "传输") await delay();
+        return {
+          status: phase === "重定向解析" ? 302 : 200,
+          headers: { get: name => name === "location" ? "https://other.example/" : "text/plain" },
+          async text() {
+            if (phase === "正文读取") await delay();
+            return "late content";
+          },
+        };
+      };
+      const fetch = createWebFetchTool({ fetchImpl, dnsLookup: dns, timeoutMs: 40 });
+      const work = fetch.execute({ url }, { signal: controller.signal } as never);
+      await vi.advanceTimersByTimeAsync(50);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await work).toMatchObject({ isError: true, outcome: "timeout" });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["aborted", "timeout"])("传输延迟退出时始终按先到的 %s 区分中止和超时", async first => {
+    vi.useFakeTimers();
+    try {
+      let reject!: (error: Error) => void;
+      const fetchImpl: FetchLike = () => new Promise((_resolve, fail) => { reject = fail; });
+      const controller = new AbortController();
+      const fetch = createWebFetchTool({ fetchImpl, dnsLookup: publicDns, timeoutMs: 80 });
+      const work = fetch.execute({ url: "https://public.example/" }, { signal: controller.signal } as never);
+      await vi.advanceTimersByTimeAsync(first === "aborted" ? 1 : 85);
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(90);
+      reject(new Error("closed"));
+      expect(await work).toMatchObject({ isError: true, outcome: first });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
   });
 
   it("truncates oversized bodies at the byte budget with a marker", async () => {
@@ -503,14 +664,15 @@ describe("resolved-address re-screening", () => {
     expect(calls).toEqual(["https://ok.example/"]);
   });
 
-  it("rejects when resolution fails (fail closed)", async () => {
+  it.each(["getaddrinfo ENOTFOUND nope.example", "解析超时"])("resolution errors stay failures regardless of text (%s)", async message => {
     const { impl, calls } = fakeFetch({});
     const dns: DnsLookupLike = async () => {
-      throw new Error("getaddrinfo ENOTFOUND nope.example");
+      throw new Error(message);
     };
     const res = await tool(impl, dns).execute({ url: "https://nope.example/" }, ctx);
     expect(res.isError).toBe(true);
     expect(res.content).toContain("解析失败");
+    expect(res.outcome).toBeUndefined();
     expect(calls).toEqual([]);
   });
 
@@ -525,6 +687,7 @@ describe("resolved-address re-screening", () => {
     }).execute({ url: "https://slow-dns.example/" }, ctx);
     expect(res.isError).toBe(true);
     expect(res.content).toContain("解析超时");
+    expect(res.outcome).toBe("timeout");
     expect(calls).toEqual([]);
   });
 

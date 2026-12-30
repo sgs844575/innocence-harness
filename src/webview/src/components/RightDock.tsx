@@ -1,6 +1,6 @@
 // 右侧 dock：固定四页签 + 实例 chip 两行结构。无激活实例时展示「打开标签页」首页。
 import { useState } from "react";
-import { Bot, FileSearch, FileText, Globe, Image, MessagesSquare, SquareTerminal, X } from "lucide-react";
+import { Bot, ChevronLeft, FileSearch, FileText, Globe, Image, MessagesSquare, SquareTerminal, X } from "lucide-react";
 import { isDocumentPreview } from "../../../shared/ipc";
 import type { SubagentRun } from "../state/subagentRuns";
 import {
@@ -21,7 +21,7 @@ import { FileCodeView } from "./chat/FileCodeView";
 import { FileImagePreview } from "./chat/FileImagePreview";
 import { DocumentPreview, documentIconForName } from "./chat/DocumentPreview";
 import type { CodeAppearance } from "./chat/MarkdownView";
-import type { ToolGroupingOptions } from "./chat/toolGrouping";
+import type { StreamDisplayOptions } from "./chat/toolGrouping";
 import type { TodoItem, ToolRowModel } from "./chat/toolRows";
 
 export type { DockTabInstance, DockTabKind, PrimaryDockTab } from "../state/dockTabs";
@@ -39,6 +39,8 @@ interface Props {
   selectedChildId?: string | null;
   onSelect?: (childId: string | null) => void;
   onOpenFile?: (row: ToolRowModel) => void;
+  onReturnToTool?: () => void;
+  subagentBehindFile?: boolean;
   subagentsArchive?: boolean;
   onSubagentsArchive?: (open: boolean) => void;
   onCancelRun?: (childId: string) => void;
@@ -56,7 +58,7 @@ interface Props {
   renderTerminalTab: (tab: DockTabInstance) => React.ReactNode;
   renderBrowserTab: (tab: DockTabInstance) => React.ReactNode;
   code?: CodeAppearance;
-  grouping?: ToolGroupingOptions;
+  stream?: StreamDisplayOptions;
   onResizeStart?: (event: React.PointerEvent) => void;
 }
 
@@ -135,9 +137,9 @@ function DockFileView({ t, tab, code }: { t: (key: string) => string; tab: DockT
 
 export function RightDock({
   t, tabs, activeTabId, onActivateTab, onCloseTab, onNewTab, runs, subagentSource, selectedChildId, onSelect,
-  onOpenFile, subagentsArchive, onSubagentsArchive, onCancelRun, activeTerminalId, badges,
+  onOpenFile, onReturnToTool, subagentBehindFile, subagentsArchive, onSubagentsArchive, onCancelRun, activeTerminalId, badges,
   todos = [], onCloseDock, onShowHome, renderAuxTab, renderReviewTab, renderTerminalTab, renderBrowserTab,
-  onResizeStart, code, grouping,
+  onResizeStart, code, stream,
 }: Props): React.JSX.Element {
   const [homeKey, resetHome] = useState(0);
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
@@ -173,7 +175,10 @@ export function RightDock({
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
             !event.currentTarget.contains(event.target as Node)) return;
-        if (activePrimary === "subagents" && subagentSource?.state !== "gone" && (selected || subagentsArchive)) {
+        if (activeTab?.kind === "file" && onReturnToTool) {
+          event.preventDefault();
+          if (!event.repeat) onReturnToTool();
+        } else if (activePrimary === "subagents" && subagentSource?.state !== "gone" && (selected || subagentsArchive)) {
           event.preventDefault();
           if (event.repeat) return;
           if (selected) back();
@@ -193,13 +198,20 @@ export function RightDock({
       {activeTab === null && <DockHome key={homeKey} t={t} onNewTab={onNewTab} />}
       {activeTab?.kind === "review" && panel("review", renderReviewTab())}
       {activeTab?.kind === "todo" && panel("todo", <TodoPanel t={t} todos={todos} />)}
-      {activeTab?.kind === "subagents" && panel("subagents",
-        <SubagentPanel t={t} source={subagentSource} runs={scoped} selected={selected}
-          onSelect={onSelect} onBack={back} archive={subagentsArchive} onArchive={onSubagentsArchive}
-          onCancelRun={onCancelRun} code={code} onOpenFile={onOpenFile} grouping={grouping} />,
+      {(activeTab?.kind === "subagents" || subagentBehindFile) && (
+        <div role={subagentBehindFile ? undefined : "tabpanel"} aria-label={primaryLabel(t, "subagents")}
+          className={subagentBehindFile ? "hidden" : "flex min-h-0 flex-1 flex-col"} inert={subagentBehindFile}>
+          <SubagentPanel t={t} source={subagentSource} runs={scoped} selected={selected}
+            onSelect={onSelect} onBack={back} archive={subagentsArchive} onArchive={onSubagentsArchive}
+            onCancelRun={onCancelRun} code={code} onOpenFile={onOpenFile} stream={stream} />
+        </div>
       )}
       {activeTab?.kind === "file" && (
         <div role="tabpanel" aria-label={dockTabTitle(t, activeTab, tabs)} className="flex min-h-0 flex-1 flex-col">
+          {onReturnToTool && <button type="button" autoFocus data-testid="tool-return" onClick={onReturnToTool}
+            className="flex min-h-8 shrink-0 items-center gap-1 self-start rounded-(--radius-control-sm) px-2 text-(length:--font-size-small) text-(--color-muted) hover:bg-(--color-hover) focus-visible:outline-(--color-accent)">
+            <ChevronLeft size={14} strokeWidth={1.5} aria-hidden />{t("tool.fileReturn")}
+          </button>}
           <DockFileView t={t} tab={activeTab} code={code} />
         </div>
       )}

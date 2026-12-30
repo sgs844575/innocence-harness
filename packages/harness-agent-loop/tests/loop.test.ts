@@ -809,6 +809,7 @@ describe("runLoop", () => {
     const tr = history[2].parts[0] as { isError?: boolean; content: string };
     expect(tr.isError).toBe(true);
     expect(tr.content).toContain("TOOL_UNSTABLE");
+    expect(tr).toMatchObject({ outcome: "unstable" });
     const resultEvent = events.find((e) => e.type === "toolResult");
     expect(resultEvent && resultEvent.type === "toolResult" && resultEvent.outcome).toBe("unstable");
   });
@@ -839,6 +840,7 @@ describe("runLoop", () => {
     const tr = history[2].parts[0] as { isError?: boolean; content: string };
     expect(tr.isError).toBe(true);
     expect(tr.content).toBe("This operation was aborted");
+    expect(tr).toMatchObject({ outcome: "aborted" });
     const resultEvent = events.find((e) => e.type === "toolResult");
     expect(resultEvent && resultEvent.type === "toolResult" && resultEvent.outcome).toBe("aborted");
     expect(result.finalText).toBe("");

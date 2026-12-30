@@ -5,9 +5,12 @@ import {
   estimateTokens,
   findSplitIndex,
   textMessage,
+  toTranscript,
   type Delta,
+  type Message,
   type Provider,
 } from "../src";
+import { estimateInputTokens } from "../src/request-budget";
 
 function summarizingProvider(seen: string[] = []): Provider {
   return {
@@ -67,6 +70,32 @@ describe("estimateTokens / findSplitIndex", () => {
 });
 
 describe("ContextManager.maybeCompact", () => {
+  it("显示终态不会跨过旧压缩阈值，参数中同名字段仍计入请求", async () => {
+    const result = { type: "toolResult" as const, toolCallId: "c", content: "abc" };
+    const original: Message[] = [
+      textMessage("user", "one"),
+      { role: "assistant", parts: [{
+        type: "toolCall", id: "c", toolName: "Read", args: { outcome: "keep", meta: { outcome: "visible" } },
+      }] },
+      { role: "user", parts: [result] },
+      textMessage("user", "two"),
+    ];
+    const messages = original.slice();
+    messages[2] = { role: "user", parts: [{ ...result, outcome: "success" }] };
+    const before = JSON.stringify(messages);
+    expect(Math.ceil(before.length / 4)).toBe(87);
+    expect(estimateTokens(original)).toBe(82);
+    expect(estimateInputTokens(messages)).toBe(estimateInputTokens(original));
+    expect(toTranscript(messages)).toBe(toTranscript(original));
+    expect(toTranscript(messages)).toContain('"outcome":"visible"');
+    const seen: string[] = [];
+    const manager = new ContextManager({ maxContextTokens: 82, keepRecent: 1 });
+    expect(await manager.maybeCompact(messages, summarizingProvider(seen))).toBe(false);
+    expect(seen).toEqual([]);
+    expect(estimateTokens(messages)).toBe(82);
+    expect(JSON.stringify(messages)).toBe(before);
+  });
+
   it("does nothing under threshold", async () => {
     const cm = new ContextManager({ maxContextTokens: 1_000_000 });
     const messages = [textMessage("user", "hi")];

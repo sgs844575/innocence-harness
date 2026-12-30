@@ -7,6 +7,7 @@ import type {
 } from "../../../shared/ipc";
 import { api } from "../lib/ipc";
 import { endsWithReply } from "./chatStream";
+import { ChildToolQuestions } from "./childToolQuestions";
 
 interface PermissionDrafts {
   permissionNotes: Record<string, string>;
@@ -44,6 +45,8 @@ const emptyDrafts = (): PermissionDrafts => ({ permissionNotes: {}, permissionDe
  * 失败响应不改状态，结算守卫仅存在于恢复期间。
  */
 export class PermissionRequestLifecycle {
+  /** 与会话流共享生命周期，独立于权限请求登记、草稿及结算。 */
+  readonly childQuestions = new ChildToolQuestions();
   private readonly sessions = new Map<string, SessionRequests>();
   private readonly restores = new Map<string, RestoreSession>();
   private readonly requestListeners = new Set<(sessionId: string) => void>();
@@ -198,6 +201,7 @@ export class PermissionRequestLifecycle {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.childQuestions.dispose();
     this.sessions.clear();
     this.restores.clear();
     this.requestListeners.clear();

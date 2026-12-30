@@ -139,6 +139,7 @@ export function createBashTool(config: ShellPluginConfig = {}): Tool {
       return {
         content: parts.join("\n") || (result.exitCode === null ? "[无输出，退出码未知]" : `[无输出，退出码 ${result.exitCode}]`),
         isError: !ok,
+        ...(result.aborted ? { outcome: "aborted" } : result.timedOut ? { outcome: "timeout" } : {}),
       };
     },
   };

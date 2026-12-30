@@ -33,6 +33,22 @@ const started: SubagentLifecycleEvent = {
 };
 
 describe("subagentHistoryStore", () => {
+  it("工具回执保留明确取消，损坏、矛盾或缺失的记录不推断终态", () => {
+    const file = path.join(dir, "s1.subagents.jsonl");
+    const tool = { name: "Read", phase: "result", invocationId: "one", result: "cancelled", isError: true };
+    const variants = [
+      { outcome: "aborted" }, { outcome: "timeout" }, { outcome: "unstable" }, { outcome: "error" },
+      { isError: false, outcome: "success" }, {}, { outcome: "cancelled" }, { isError: false, outcome: "aborted" },
+      { outcome: "success" }, { phase: "call", outcome: "aborted" },
+    ];
+    writeFileSync(file, variants.map((variant, at) => JSON.stringify({
+      at, event: { ...started, status: "running", tool: { ...tool, ...variant } },
+    })).join("\n"), "utf8");
+    expect(readSubagentHistory(file).map(entry => entry.event.tool?.outcome)).toEqual([
+      "aborted", "timeout", "unstable", "error", "success", undefined, undefined, undefined, undefined, undefined,
+    ]);
+  });
+
   it("档案路径与主转录同目录（<id>.subagents.jsonl）；null 主文件无路径", () => {
     const mainFile = path.join(dir, "2026", "09", "04", "s1.jsonl");
     expect(subagentHistoryFile(mainFile, "s1")).toBe(path.join(dir, "2026", "09", "04", "s1.subagents.jsonl"));

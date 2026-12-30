@@ -1,7 +1,7 @@
 // Harness-event → host-hook translation (split from runtime.ts by
 // responsibility): maps one AgentSession event onto the streaming UI hooks
 // (text deltas, thinking, structured tool parts, compaction/error notices).
-import type { HarnessEvent } from "@innocenceharness/harness-session";
+import { validToolOutcome, type HarnessEvent } from "@innocenceharness/harness-session";
 import type { ContextUsageSnapshot } from "@innocenceharness/harness-context-meter";
 import type { RuntimeHooks, RuntimePermissionEvent } from "./runtime-types";
 
@@ -51,6 +51,7 @@ export function forwardHarnessEvent(
         type: "toolResult",
         toolCallId: event.toolCallId,
         content: event.content,
+        ...(validToolOutcome(event.outcome, event.isError) && { outcome: event.outcome }),
         ...(event.previewRef ? { previewRef: event.previewRef } : {}),
         isError: event.isError === true,
         durationMs: event.durationMs,

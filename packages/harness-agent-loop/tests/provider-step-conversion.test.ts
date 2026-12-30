@@ -43,6 +43,26 @@ async function run(step: ProviderStep, history: Message[] = []) {
 }
 
 describe("模型步的实际转换", () => {
+  it("真实模型请求不携带本地执行终态，保留原参数中同名字段和错误文本", async () => {
+    const runtime = value();
+    const provider = {
+      id: "current",
+      model: { providerId: "current", modelId: "m", value: runtime, capabilities: { streaming: false } },
+      async *chat(): AsyncGenerator<never> { throw new Error("Unexpected fallback"); },
+    };
+    const history: Message[] = [
+      { role: "assistant", parts: [{ type: "toolCall", id: "a", toolName: "Inspect", args: { outcome: "existing" } }] },
+      { role: "user", parts: [{ type: "toolResult", toolCallId: "a", content: "kept", isError: true, outcome: "aborted" }] },
+    ];
+    const { result } = await run({ provider }, history);
+    expect(result.finalText).toBe("Done");
+    const prompt = JSON.stringify(runtime.doGenerateCalls[0]!.prompt);
+    expect(prompt).toContain('"outcome":"existing"');
+    expect(prompt).not.toContain("aborted");
+    expect(prompt).toContain("kept");
+    expect(history[1]!.parts[0]).toHaveProperty("outcome", "aborted");
+  });
+
   it.each([
     { model: true, provider: true, step: false, enabled: false },
     { model: false, provider: true, step: true, enabled: false },

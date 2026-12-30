@@ -1,5 +1,6 @@
 // Canonical, provider-agnostic message model. Providers translate this to
 // their own wire formats; the kernel only ever sees these types.
+import type { ToolOutcome } from "@innocenceharness/harness-tools";
 
 /** Loose alias for JSON Schema objects supplied by tools. */
 export interface JsonSchema {
@@ -34,6 +35,8 @@ export interface ToolResultImage {
 
 export interface ToolResultPart {
   type: "toolResult";
+  /** 宿主回放的实际终态，不进入模型请求。 */
+  outcome?: ToolOutcome;
   toolCallId: string;
   content: string;
   /** 随工具结果进历史并映射到 provider 的图像；事件/UI 面不携带。 */
@@ -43,6 +46,12 @@ export interface ToolResultPart {
   isError?: boolean;
   /** Matches the toolCall part of the same invocation, when known. */
   invocationId?: string;
+}
+
+/** 不采纳与原始错误标识矛盾的终态，也不替旧回执推测原因。 */
+export function validToolOutcome(value: unknown, isError: unknown): value is ToolOutcome {
+  return value === "success" ? isError === undefined || isError === false :
+    isError === true && (value === "error" || value === "aborted" || value === "timeout" || value === "unstable");
 }
 
 /**

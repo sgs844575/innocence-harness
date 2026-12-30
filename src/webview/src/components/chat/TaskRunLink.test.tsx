@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import type { SubagentRun } from "../../state/subagentRuns";
 import { TaskRunProvider } from "./TaskRunLink";
 import { ToolRow } from "./ToolRow";
 import { buildToolRows } from "./toolRows";
+
+afterEach(cleanup);
 
 const run: SubagentRun = {
   parentSessionId: "parent", childId: "child", shortId: "#ABC1", parentInvocationId: "current",
@@ -54,4 +56,33 @@ it("失败的任务行仍标记失败，但不在运行详情外渲染回显指�
     isError: true, resultText: "【Check: do not show.】\nFailure" }} />);
   expect(screen.getByText("tool.status.failed")).toBeVisible();
   expect(document.body).not.toHaveTextContent("do not show.");
+});
+
+it("终止的任务使用取消标记，不重复报错，完整调用标识仍定位同一运行", () => {
+  const open = vi.fn();
+  const row = buildToolRows([
+    { type: "toolCall", toolName: "Task", id: "t", invocationId: "current", args: { description: "Review" } },
+    { type: "toolResult", toolCallId: "t", invocationId: "current", isError: true, outcome: "aborted", content: "Private result" },
+  ])[0]!;
+  render(<TaskRunProvider sessionId="parent" runs={[run]}>
+    <ToolRow row={row} t={key => key} onOpenSubagent={open} />
+  </TaskRunProvider>);
+  const link = screen.getByTestId("task-run-link");
+  expect(link).toHaveTextContent("tool.result.cancelled");
+  expect(link).toHaveAccessibleName(/Selected.*ABC1.*tool.result.cancelled/);
+  expect(link.querySelector('[data-status="cancelled"]')).toBeTruthy();
+  expect(document.body).not.toHaveTextContent(/tool.status.failed|Private result/);
+  fireEvent.click(link);
+  expect(open).toHaveBeenCalledExactlyOnceWith({ invocationId: "current" });
+});
+
+it("旧任务没有回执和真实运行时明确缺失，不标进行中", () => {
+  const row = buildToolRows([{
+    type: "toolCall", toolName: "Task", id: "t", args: { description: "Review" },
+  }])[0]!;
+  render(<ToolRow row={row} t={key => key} onOpenSubagent={vi.fn()} />);
+  const link = screen.getByTestId("task-run-link");
+  expect(link).toHaveAccessibleName(/tool.result.missing/);
+  expect(link).toHaveTextContent("tool.result.missing");
+  expect(link.querySelector(".task-run-progress")).toBeNull();
 });

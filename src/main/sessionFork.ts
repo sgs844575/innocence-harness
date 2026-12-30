@@ -102,6 +102,7 @@ function toCanonicalPart(part: MessagePart): CanonicalPart {
     toolCallId: part.toolCallId,
     ...(part.invocationId !== undefined ? { invocationId: part.invocationId } : {}),
     content: part.content,
+    ...(part.outcome !== undefined && { outcome: part.outcome }),
     ...(part.previewRef ? { previewRef: part.previewRef } : {}),
     isError: part.isError,
   };

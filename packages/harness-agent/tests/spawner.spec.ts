@@ -337,6 +337,8 @@ describe("spawner lifecycle port", () => {
         { type: "toolCall", name: "Read", invocationId: "two" },
         { type: "toolResult", name: "Read", invocationId: "two", isError: false, result: "second", previewRef },
         { type: "toolResult", name: "Read", invocationId: "one", isError: true, result: "first" },
+        { type: "toolCall", name: "Read", invocationId: "empty" },
+        { type: "toolResult", name: "Read", invocationId: "empty", isError: true, result: "", outcome: "aborted" },
         { type: "toolCall", name: "Read" },
         { type: "toolResult", name: "Read", isError: false },
       ],
@@ -348,6 +350,8 @@ describe("spawner lifecycle port", () => {
       { name: "Read", phase: "call", invocationId: "two" },
       { name: "Read", phase: "result", invocationId: "two", isError: false, result: "second", previewRef },
       { name: "Read", phase: "result", invocationId: "one", isError: true, result: "first" },
+      { name: "Read", phase: "call", invocationId: "empty" },
+      { name: "Read", phase: "result", invocationId: "empty", isError: true, result: "", outcome: "aborted" },
       { name: "Read", phase: "call" },
       { name: "Read", phase: "result", isError: false },
     ]);
@@ -446,8 +450,9 @@ describe("spawner lifecycle port", () => {
     const completedIndex = lifecycle.findIndex((event) => event.status === "completed");
     // 思考→正文边界：闭合思考段先于首个正文 delta。
     expect(lifecycle[firstDeltaIndex - 1]).toMatchObject({ status: "running", thinkingSegment: "先想一下" });
-    // 正文→思考→工具边界：先闭合正文段再闭合思考段（对话时间顺序）。
-    expect(lifecycle[toolCallIndex - 2]).toMatchObject({ status: "running", textSegment: "正文" });
+    // 正文→思考→工具边界：先闭合正文、再推送思考增量，最后闭合思考段。
+    expect(lifecycle[toolCallIndex - 3]).toMatchObject({ status: "running", textSegment: "正文" });
+    expect(lifecycle[toolCallIndex - 2]).toMatchObject({ status: "running", thinkingDelta: "再想想" });
     expect(lifecycle[toolCallIndex - 1]).toMatchObject({ status: "running", thinkingSegment: "再想想" });
     expect(toolResultIndex).toBeGreaterThan(toolCallIndex);
     // 终态前闭合残余思考段。
@@ -455,6 +460,39 @@ describe("spawner lifecycle port", () => {
     // thinkingSegment 事件不携带 thinkingDelta 字段（落盘判定依赖这一点）。
     for (const event of lifecycle.filter((item) => item.thinkingSegment !== undefined)) {
       expect(event.thinkingDelta).toBeUndefined();
+    }
+  });
+
+  it("两次调用之间的正文与思考按原位闭合，实时增量和可回放段一一对应", async () => {
+    const lifecycle: SubagentLifecycleEvent[] = [];
+    const { factory, gates } = makeFactory({
+      childEvents: [
+        { type: "toolCall", name: "Read", invocationId: "a" },
+        { type: "text", text: "First " }, { type: "text", text: "part" },
+        { type: "thinking", text: "Compare" },
+        { type: "text", text: "Second" },
+        { type: "toolCall", name: "Read", invocationId: "b" },
+        { type: "toolResult", name: "Read", invocationId: "b", isError: false, result: "B" },
+        { type: "toolResult", name: "Read", invocationId: "a", isError: false, result: "A" },
+      ],
+    });
+    const ctx = await withSpawner({ sessionFactory: factory, lifecycle: { emit: event => lifecycle.push(event) } });
+    try {
+      await runOne(ctx, gates);
+      const events = lifecycle.flatMap(event => {
+        if (event.tool) return [event.tool.phase + ":" + event.tool.invocationId];
+        if (event.delta) return ["text:" + event.delta];
+        if (event.thinkingDelta) return ["thinking:" + event.thinkingDelta];
+        if (event.textSegment) return ["saved-text:" + event.textSegment];
+        if (event.thinkingSegment) return ["saved-thinking:" + event.thinkingSegment];
+        return [];
+      });
+      expect(events).toEqual([
+        "call:a", "text:First ", "text:part", "saved-text:First part", "thinking:Compare", "saved-thinking:Compare",
+        "text:Second", "saved-text:Second", "call:b", "result:b", "result:a",
+      ]);
+    } finally {
+      await ctx.fiber.dispose();
     }
   });
 

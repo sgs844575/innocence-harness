@@ -12,6 +12,31 @@ import {
 import { modelFromPreset } from "../src/modelPresets";
 
 describe("mergeSettings", () => {
+  it("新装默认启用四类连续操作分组，整轮摘要保持独立", () => {
+    const defaults = {
+      groupExploreTools: true, groupTerminalCommands: true, groupFileChanges: true, groupRepeatedTools: true,
+      aggregateResponse: false,
+    };
+    expect(DEFAULT_SETTINGS).toMatchObject(defaults);
+    expect(mergeSettings(null)).toMatchObject(defaults);
+  });
+
+  it.each([{ providerId: "legacy" }, { workspaceRoot: "local" }, { profiles: [] }])(
+    "迁移 %j 保留既有文件偏好，新增同工具偏好可单独关闭",
+    seed => {
+      expect(mergeSettings(seed)).toMatchObject({ groupFileChanges: false, groupRepeatedTools: true });
+      const old = { ...seed, groupExploreTools: false, groupTerminalCommands: false, groupFileChanges: false };
+      expect(mergeSettings(old)).toMatchObject({
+        groupExploreTools: false, groupTerminalCommands: false, groupFileChanges: false, groupRepeatedTools: true,
+      });
+      const next = { ...old, groupFileChanges: true, groupRepeatedTools: false, aggregateResponse: true };
+      expect(mergeSettings(JSON.parse(JSON.stringify(mergeSettings(next))))).toMatchObject({
+        groupExploreTools: false, groupTerminalCommands: false, groupFileChanges: true, groupRepeatedTools: false,
+        aggregateResponse: true,
+      });
+    },
+  );
+
   it("garbage input falls back to defaults with presets", () => {
     expect(mergeSettings(null).profiles).toHaveLength(PROVIDER_PRESETS.length);
     expect(mergeSettings(undefined).activeProfileId).toBe(MOCK_PROFILE_ID);
@@ -134,6 +159,7 @@ describe("mergeSettings", () => {
       groupExploreTools: false,
       groupTerminalCommands: false,
       groupFileChanges: true,
+      groupRepeatedTools: false,
       aggregateResponse: true,
       autoArchiveTasks: true,
       archiveRetentionDays: 30,
@@ -274,7 +300,7 @@ describe("mergeSettings", () => {
     ).toEqual({ example: false, todo: true });
   });
 
-  it("常规页功能项缺失时物化出厂默认（onboarded 例外：缺失 = 老用户 = true）", () => {
+  it("旧常规设置缺省时维持已引导、文件分组关闭，其他项物化出厂默认", () => {
     expect(mergeSettings({ profiles: [] })).toMatchObject({
       terminalInheritProfile: true,
       terminalFontFamily: "",
@@ -297,6 +323,7 @@ describe("mergeSettings", () => {
       groupExploreTools: true,
       groupTerminalCommands: true,
       groupFileChanges: false,
+      groupRepeatedTools: true,
       aggregateResponse: false,
       autoArchiveTasks: false,
       archiveRetentionDays: 7,

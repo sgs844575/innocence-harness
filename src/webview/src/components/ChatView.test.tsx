@@ -417,7 +417,7 @@ describe("ChatView", () => {
     expect(screen.getByText("再想")).toBeTruthy();
   });
 
-  it("工具分组默认开启（explore/terminal）：连续读取行聚合，连续写入行不聚合", () => {
+  it("连续读取和写入分别按默认偏好分组，旧的关闭偏好仍生效", () => {
     const assistant = {
       ...message({ id: "a1", role: "assistant", streaming: false }),
       parts: [
@@ -428,9 +428,14 @@ describe("ChatView", () => {
       ],
       completion: { finishReason: "stop", aborted: false },
     } as ChatMessage;
-    renderChat([message({ id: "u1", role: "user" }), assistant], { settings: settingsWith({}) });
-    expect(screen.getByRole("button", { name: "展开探索" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "展开更改" })).toBeNull();
+    const messages = [message({ id: "u1", role: "user" }), assistant];
+    renderChat(messages, { settings: settingsWith({}) });
+    expect(screen.getByRole("button", { name: "读取与搜索，共 2 次操作" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "文件更改，共 2 次操作" })).toHaveAttribute("aria-expanded", "false");
+    cleanup();
+    renderChat(messages, { settings: settingsWith({ groupFileChanges: false }) });
+    expect(screen.getAllByTestId("tool-group-toggle")).toHaveLength(1);
+    expect(screen.getAllByTestId("tool-row")).toHaveLength(2);
   });
 });
 

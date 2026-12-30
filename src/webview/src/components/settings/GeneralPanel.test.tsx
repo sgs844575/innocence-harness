@@ -62,6 +62,7 @@ describe("GeneralPanel 渲染", () => {
       "settings.general.groupExplore",
       "settings.general.groupTerminal",
       "settings.general.groupChanges",
+      "settings.general.groupRepeated",
       "settings.general.autoArchive",
       "settings.general.archiveRetention",
       "settings.general.telemetry",
@@ -113,7 +114,9 @@ describe("GeneralPanel 开关", () => {
     fireEvent.click(screen.getByRole("switch", { name: "settings.general.keepAwake" }));
     expect(onPatchSettings).toHaveBeenCalledWith({ keepAwake: true });
     fireEvent.click(screen.getByRole("switch", { name: "settings.general.groupChanges" }));
-    expect(onPatchSettings).toHaveBeenCalledWith({ groupFileChanges: true });
+    expect(onPatchSettings).toHaveBeenCalledWith({ groupFileChanges: false });
+    fireEvent.click(screen.getByRole("switch", { name: "settings.general.groupRepeated" }));
+    expect(onPatchSettings).toHaveBeenCalledWith({ groupRepeatedTools: false });
     fireEvent.click(screen.getByRole("switch", { name: "settings.general.autoArchive" }));
     expect(onPatchSettings).toHaveBeenCalledWith({ autoArchiveTasks: true });
     fireEvent.click(screen.getByRole("switch", { name: "settings.general.telemetry" }));

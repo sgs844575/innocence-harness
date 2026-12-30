@@ -1,0 +1,183 @@
+.tool-timeline,
+.tool-group,
+.tool-row {
+  --tool-sub: color-mix(in srgb, var(--color-foreground) 74%, var(--color-background));
+  --tool-ink: color-mix(in srgb, var(--color-accent) 45%, var(--color-foreground));
+  --tool-problem: color-mix(in srgb, var(--color-tool-err) 65%, var(--color-foreground));
+  --tool-success: color-mix(in srgb, var(--color-tool-ok) 65%, var(--color-foreground));
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+}
+
+.tool-timeline {
+  container-type: inline-size;
+  width: 100%;
+  gap: var(--layout-capsule-gap);
+}
+
+.tool-group-header, .tool-group-toggle, .tool-flags, .tool-row-line,
+.tool-row-toggle, .tool-row-file, .tool-verb, .tool-delta, .tool-flag,
+.tool-indicator, .tool-working, .tool-note, .tool-group-back, .tool-output-error {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.tool-group-header, .tool-row-line, .tool-flags { flex-wrap: wrap; }
+.tool-group-header { gap: var(--space-1) var(--space-3); min-height: var(--space-8); }
+.tool-flags { row-gap: var(--space-1); }
+.tool-flags:empty { display: none; }
+
+.tool-group-toggle, .tool-row-toggle, .tool-row-file, .tool-flag, .tool-group-back {
+  text-align: left;
+  padding: var(--space-1);
+  max-width: 100%;
+  border-radius: var(--radius-control-sm);
+  transition: background-color var(--duration-quick) var(--ease-smooth-out);
+}
+
+:is(.tool-group-toggle, .tool-row-toggle, .tool-row-file, .tool-flag, .tool-group-back):enabled:hover {
+  background-color: var(--color-hover);
+}
+
+:is(.tool-group-toggle, .tool-row-toggle, .tool-row-file, .tool-flag, .tool-group-back):enabled:active {
+  background-color: var(--color-selected);
+}
+
+:is(.tool-group-toggle, .tool-row-toggle, .tool-row-file, .tool-flag, .tool-group-back):focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-accent);
+  outline-offset: calc(-1 * var(--focus-ring-width));
+}
+
+.tool-group-toggle {
+  min-height: var(--space-8);
+  font-weight: var(--font-weight-emphasis);
+  color: var(--color-foreground-strong);
+}
+
+.tool-group-toggle > svg, .tool-arrow, .tool-verb, .tool-note, .tool-extra { color: var(--tool-sub); }
+.tool-group-toggle svg, .tool-row-line svg, .tool-flags svg { flex: none; }
+.tool-arrow {
+  flex: none;
+  transition: transform var(--duration-fast) var(--ease-smooth-out);
+}
+[aria-expanded="true"] > .tool-arrow { transform: rotate(90deg); }
+.tool-group-count, .tool-delta {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-medium);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tool-group-count { min-width: var(--space-4); text-align: center; color: var(--tool-sub); }
+.tool-delta { gap: var(--space-1); }
+.tool-added { color: var(--tool-success); }
+.tool-deleted, .tool-failed, .tool-flag[data-kind="failed"] { color: var(--tool-problem); }
+
+.tool-flag, .tool-working, .tool-indicator, .tool-note, .tool-extra, .tool-group-back {
+  font-size: var(--font-size-meta);
+  min-height: var(--space-6);
+  line-height: var(--line-height-small);
+  gap: var(--space-1);
+}
+.tool-flag { padding: 0 var(--layout-capsule-gap); }
+.tool-flag:enabled:hover, .tool-group-back:enabled:hover {
+  text-decoration: underline;
+  text-underline-offset: var(--focus-ring-width);
+}
+.tool-flag[data-kind="failed"] { background-color: color-mix(in srgb, var(--color-tool-err) 8%, transparent); }
+.tool-flag:is([data-kind="approval"], [data-kind="preview"], [data-kind="precheck"]),
+.tool-indicator, .tool-working, .tool-group-back { color: var(--tool-ink); }
+.tool-working svg { animation: spin var(--duration-slow) linear infinite; }
+
+.tool-row-toggle, .tool-row-file, .tool-row-line, .tool-verb { gap: var(--layout-capsule-gap); }
+.tool-row-toggle, .tool-row-file { min-height: var(--space-7); }
+.tool-row-file { font-weight: var(--font-weight-medium); }
+.tool-verb { overflow: hidden; }
+.tool-target {
+  min-width: 0;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-foreground);
+}
+.tool-extra { display: flex; align-items: center; }
+
+.tool-group-body, .tool-row-result {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-block: var(--space-1) var(--space-2);
+  margin-inline-start: var(--space-3);
+  border-inline-start: var(--border-width-hairline) solid var(--color-border);
+  padding-inline-start: var(--space-4);
+}
+.tool-approval, .tool-row-result {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  margin-inline-end: var(--space-1);
+  padding-block: var(--space-1);
+}
+.tool-row-result { gap: var(--space-2); }
+.tool-approval { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+.tool-row-result:focus, .tool-approval:focus {
+  outline: var(--focus-ring-width) solid var(--color-accent);
+  outline-offset: 0;
+}
+.tool-group-back { align-self: flex-start; }
+.tool-row-result mark {
+  color: var(--color-foreground-strong);
+  background: color-mix(in srgb, var(--color-tool-warn) 27%, transparent);
+}
+.tool-command, .tool-result-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-body);
+}
+.tool-command { color: var(--tool-sub); }
+.tool-command::before { content: "$ "; }
+.tool-result-text {
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-control);
+  color: var(--color-foreground);
+  background: var(--color-panel);
+}
+.tool-result-text[data-error] { color: var(--tool-problem); }
+.tool-row-result :is(.diff-line-add, .diff-line-del) {
+  width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tool-row-result :focus-visible { outline-offset: calc(-1 * var(--focus-ring-width)); }
+
+/* 直达时本帧即可滚动到具体回执，不对准动画开始时仍收起的高度。 */
+.tool-group[data-located] > .acc-panel,
+.tool-row[data-located] > .acc-panel { transition: none; }
+
+@container (max-width: 430px) {
+  .tool-group-header { gap: var(--space-1); }
+  .tool-group-body, .tool-row-result {
+    margin-inline-start: var(--space-2);
+    padding-inline-start: var(--space-2);
+  }
+  .tool-row-line { row-gap: 0; }
+  .tool-row-line .tool-verb { font-size: var(--font-size-meta); }
+  .tool-group-toggle { gap: var(--layout-capsule-gap); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-working svg { animation: none; }
+  .tool-group-toggle, .tool-arrow, .tool-row-toggle, .tool-row-file, .tool-flag, .tool-group-back { transition: none; }
+}

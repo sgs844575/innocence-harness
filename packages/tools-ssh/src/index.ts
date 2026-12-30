@@ -90,10 +90,12 @@ export function createRemoteShellTool(deps: RemoteShellToolDependencies = {}): T
         );
         parts.push(`[命令超时被终止（>${seconds}s）]`);
       }
-      const ok = !result.timedOut && result.exitCode === 0;
+      if (result.aborted) parts.push("Remote command cancelled.");
+      const ok = !result.timedOut && !result.aborted && result.exitCode === 0;
       return {
         content: parts.join("\n") || "[无输出，退出码 0]",
         isError: !ok,
+        ...(result.aborted ? { outcome: "aborted" } : result.timedOut ? { outcome: "timeout" } : {}),
       };
     },
   };

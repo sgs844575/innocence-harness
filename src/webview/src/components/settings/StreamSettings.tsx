@@ -56,18 +56,25 @@ export function StreamSettings({ t, settings, onPatchSettings }: {
             label={t("settings.general.groupTerminal")}
           />
         </SettingsRow>
+        <SettingsRow title={t("settings.general.groupChanges")} desc={t("settings.general.groupChanges.desc")}>
+          <Switch
+            checked={settings.groupFileChanges !== false}
+            onChange={(next) => onPatchSettings({ groupFileChanges: next })}
+            label={t("settings.general.groupChanges")}
+          />
+        </SettingsRow>
+        <SettingsRow title={t("settings.general.groupRepeated")} desc={t("settings.general.groupRepeated.desc")}>
+          <Switch
+            checked={settings.groupRepeatedTools !== false}
+            onChange={(next) => onPatchSettings({ groupRepeatedTools: next })}
+            label={t("settings.general.groupRepeated")}
+          />
+        </SettingsRow>
         <SettingsRow title={t("settings.general.aggregateResponse")} desc={t("settings.general.aggregateResponse.desc")}>
           <Switch
             checked={settings.aggregateResponse === true}
             onChange={(next) => onPatchSettings({ aggregateResponse: next })}
             label={t("settings.general.aggregateResponse")}
-          />
-        </SettingsRow>
-        <SettingsRow title={t("settings.general.groupChanges")} desc={t("settings.general.groupChanges.desc")}>
-          <Switch
-            checked={settings.groupFileChanges === true}
-            onChange={(next) => onPatchSettings({ groupFileChanges: next })}
-            label={t("settings.general.groupChanges")}
           />
         </SettingsRow>
       </div>);

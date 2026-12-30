@@ -136,6 +136,11 @@ export function createAskUserPort(
         (scope?.routeId && scope.routeId !== routeId) || (scope?.taskId && scope.taskId !== taskId))
       return Promise.resolve({ status: "skipped" });
     const messageId = source?.messageId ?? (!deps.requests ? deps.resolveMessageId?.(sessionId) : undefined) ?? "";
+    // 仅映射本次实际执行的扩展，不能借用连接构建期的编号或另一张卡的消息归属。
+    const grant = authorization?.kind === "question" && authorization.extension && scope
+      ? deps.requests?.origins.extension(route, scope) : undefined;
+    const invocationId = grant && grant.messageId === messageId && grant.origin.kind === source?.origin?.kind &&
+      grant.origin.childId === source.origin.childId ? grant.invocationId : undefined;
     const expected = toEventQuestions(questions);
 
     return new Promise<AskUserOutcome>((resolve) => {
@@ -174,6 +179,7 @@ export function createAskUserPort(
         const event: ChatQuestionEvent = {
           sessionId, messageId, requestId, toolName: ASK_USER_TOOL_NAME,
           kind: authorization ? authorization.kind ?? "authorization" : "question",
+          ...(invocationId && { invocationId }),
           ...(authorization?.extension && { extension: { ...authorization.extension } }),
           ...(source?.origin && { origin: source.origin }),
           questions: toEventQuestions(expected),

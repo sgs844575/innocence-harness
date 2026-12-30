@@ -139,10 +139,12 @@ export interface HarnessSettings extends BrowserSettings, ComputerSettings {
   showTodos?: boolean;
   /** 连续读取/搜索工具聚合为 Explore 分组；默认开。 */
   groupExploreTools?: boolean;
-  /** 连续非只读 Shell 命令聚合为 Terminal 分组；默认开。 */
+  /** 连续终端命令分组，包含只读命令，默认开。 */
   groupTerminalCommands?: boolean;
-  /** 连续 Write/Edit/ApplyPatch 聚合为 Changes 分组；默认关。 */
+  /** 连续文件变更分组，默认开，保留已有偏好。 */
   groupFileChanges?: boolean;
+  /** 其他同一工具的连续调用分组，默认开。 */
+  groupRepeatedTools?: boolean;
   /** Collapse completed responses into their conclusion and file changes. Default off. */
   aggregateResponse?: boolean;
   /** 定时自动归档已完成、无未读、未置顶且超过保留期的任务；默认关。 */
@@ -284,7 +286,9 @@ function mergeGeneralFeatures(src: Partial<HarnessSettings>): Partial<HarnessSet
     showTodos: boolOr(src.showTodos, true),
     groupExploreTools: boolOr(src.groupExploreTools, true),
     groupTerminalCommands: boolOr(src.groupTerminalCommands, true),
+    // 缺少该字段的旧设置继续按旧版关闭。新装或重置使用下方出厂默认。
     groupFileChanges: boolOr(src.groupFileChanges, false),
+    groupRepeatedTools: boolOr(src.groupRepeatedTools, true),
     aggregateResponse: boolOr(src.aggregateResponse, false),
     autoArchiveTasks: boolOr(src.autoArchiveTasks, false),
     archiveRetentionDays: normalizeArchiveRetentionDays(src.archiveRetentionDays),
@@ -362,7 +366,8 @@ export const GENERAL_FEATURE_DEFAULTS = {
   showTodos: true,
   groupExploreTools: true,
   groupTerminalCommands: true,
-  groupFileChanges: false,
+  groupFileChanges: true,
+  groupRepeatedTools: true,
   aggregateResponse: false,
   autoArchiveTasks: false,
   archiveRetentionDays: 7,

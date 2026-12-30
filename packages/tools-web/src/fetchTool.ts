@@ -3,6 +3,7 @@ import { EnvHttpProxyAgent, fetch as dispatcherFetch, type Dispatcher } from "un
 import type { Tool } from "@innocenceharness/harness-tools";
 import {
   DEFAULT_DNS_LOOKUP_TIMEOUT_MS,
+  DnsScreenTimeout,
   defaultDnsLookup,
   parseWebTarget,
   screenResolvedHost,
@@ -124,32 +125,43 @@ function discardBody(response: FetchResponseLike): void {
  * Responses without a body stream (test doubles, real empty bodies) fall
  * back to text() and truncate afterwards.
  */
-async function readBodyWithinBudget(response: FetchResponseLike, maxBytes: number): Promise<BodyRead> {
+async function readBodyWithinBudget(response: FetchResponseLike, maxBytes: number, signal: AbortSignal): Promise<BodyRead> {
   const stream = response.body;
   if (!stream) {
-    const buffer = Buffer.from(await response.text(), "utf8");
+    const body = await response.text();
+    signal.throwIfAborted();
+    const buffer = Buffer.from(body, "utf8");
     if (buffer.byteLength <= maxBytes) {
       return { text: buffer.toString("utf8"), bytes: buffer.byteLength, truncated: false };
     }
     return { text: sliceUtf8(buffer, maxBytes), bytes: buffer.byteLength, truncated: true };
   }
   const reader = stream.getReader();
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    // Zero-copy view of the chunk; concat happens once, bounded by budget+chunk.
-    const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-    chunks.push(chunk);
-    bytes += chunk.byteLength;
-    if (bytes > maxBytes) {
-      await reader.cancel();
-      return { text: sliceUtf8(Buffer.concat(chunks), maxBytes), bytes, truncated: true };
+  // 响应体已经上锁，传输未理会中止时也须让正在等待的读取退出。
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) break;
+      // Zero-copy view of the chunk; concat happens once, bounded by budget+chunk.
+      const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      chunks.push(chunk);
+      bytes += chunk.byteLength;
+      if (bytes > maxBytes) {
+        await reader.cancel();
+        return { text: sliceUtf8(Buffer.concat(chunks), maxBytes), bytes, truncated: true };
+      }
     }
+    const buffer = Buffer.concat(chunks);
+    return { text: buffer.toString("utf8"), bytes, truncated: false };
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
   }
-  const buffer = Buffer.concat(chunks);
-  return { text: buffer.toString("utf8"), bytes, truncated: false };
 }
 
 function normalizeUrl(args: Record<string, unknown>): string {
@@ -209,44 +221,62 @@ export function createWebFetchTool(deps: WebFetchToolDependencies = {}): Tool {
       }
     },
     async execute(args, ctx) {
+      if (ctx.signal.aborted) return { content: "Fetch cancelled.", isError: true, outcome: "aborted" };
       let start: URL;
       try {
         start = parseWebTarget(normalizeUrl(args)).url;
-        // Layer 2 gate: literal screening passed, now hold every address the
-        // name resolves to against the same intranet/loopback predicates
-        // (fail closed) before any transport call.
-        await screenResolvedHost(start, dnsLookup, dnsTimeoutMs);
       } catch (err) {
         return { content: (err as Error).message, isError: true };
       }
       const controller = new AbortController();
-      let timedOut = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
+      const { signal } = controller;
+      let stop: "aborted" | "timeout" | undefined;
+      const interrupt = (reason: "aborted" | "timeout") => {
+        if (stop) return;
+        stop = reason;
         controller.abort();
-      }, timeoutMs);
-      const onOuterAbort = () => controller.abort();
-      if (ctx.signal.aborted) controller.abort();
+      };
+      const timer = setTimeout(() => interrupt("timeout"), timeoutMs);
+      const onOuterAbort = () => interrupt("aborted");
+      if (ctx.signal.aborted) onOuterAbort();
       else ctx.signal.addEventListener("abort", onOuterAbort);
       let current = start;
       try {
         const entryHost = stripTrailingDots(start.hostname); // "a.example." == "a.example"
-        let hops = 0;
-        let response = await fetchImpl(current.toString(), { redirect: "manual", signal: controller.signal });
-        while (REDIRECT_STATUSES.has(response.status)) {
-          const location = response.headers.get("location");
+        let response: FetchResponseLike;
+        for (let hops = 0; ; hops++) {
+          // 首跳和后续每一跳都复核所有解析结果。同域名也可能在两次解析间换地址。
+          try {
+            await screenResolvedHost(current, dnsLookup, dnsTimeoutMs, signal);
+          } catch (err) {
+            signal.throwIfAborted();
+            if (err instanceof DnsScreenTimeout) return { content: err.message, isError: true, outcome: "timeout" };
+            return { content: (err as Error).message, isError: true };
+          }
+          signal.throwIfAborted();
+          // 权限只覆盖入口主机。发生跳转时仍先核验地址，再由调用方重新申请。
+          if (stripTrailingDots(current.hostname) !== entryHost) {
+            return {
+              content:
+                `重定向跨主机（入口 ${start.hostname} → ${current.hostname}）：已停止跟随，权限按入口域名决议不可延伸。` +
+                `请以最终 URL 重新调用：${current.toString()}`,
+              isError: true,
+            };
+          }
+          response = await fetchImpl(current.toString(), { redirect: "manual", signal });
+          if (signal.aborted) {
+            discardBody(response);
+            signal.throwIfAborted();
+          }
+          const location = REDIRECT_STATUSES.has(response.status) && response.headers.get("location");
           if (!location) break;
           discardBody(response); // the hop's response is consumed from here on
+          signal.throwIfAborted();
           if (hops >= maxRedirects) {
             return { content: `重定向次数超过上限（>${maxRedirects} 跳），停止跟随`, isError: true };
           }
-          let next: URL;
           try {
-            next = new URL(location, current);
-            const hop = parseWebTarget(next.toString());
-            // Per-hop layer 2 re-screen: the same name can be re-resolved
-            // between hops (rebinding) — hold the new addresses too.
-            await screenResolvedHost(hop.url, dnsLookup, dnsTimeoutMs);
+            current = parseWebTarget(new URL(location, current).toString()).url;
           } catch (err) {
             const message =
               err instanceof TypeError
@@ -254,34 +284,19 @@ export function createWebFetchTool(deps: WebFetchToolDependencies = {}): Tool {
                 : (err as Error).message;
             return { content: message, isError: true };
           }
-          // Domain-scope discipline: the permission decision resolved on the
-          // ENTRY host only. A hostname change terminates the follow so the
-          // caller re-enters the pipeline with the true scope instead of the
-          // tool silently hopping somewhere the user never approved.
-          // Comparison is trailing-dot normalized: fully-qualified forms of
-          // the entry host are the same DNS name, not a host change.
-          if (stripTrailingDots(next.hostname) !== entryHost) {
-            return {
-              content:
-                `重定向跨主机（入口 ${start.hostname} → ${next.hostname}）：已停止跟随，权限按入口域名决议不可延伸。` +
-                `请以最终 URL 重新调用：${next.toString()}`,
-              isError: true,
-            };
-          }
-          hops += 1;
-          current = next;
-          response = await fetchImpl(current.toString(), { redirect: "manual", signal: controller.signal });
         }
         const contentTypeHeader = response.headers.get("content-type");
         const mediaType = (contentTypeHeader ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
-        if (!mediaType.startsWith("text/") && mediaType !== "application/json") {
+        if (signal.aborted || (!mediaType.startsWith("text/") && mediaType !== "application/json")) {
           discardBody(response);
+          signal.throwIfAborted();
           return {
             content: `目标 ${current.toString()} 返回非文本响应（${mediaType || "无 Content-Type"}）：web_fetch 仅接受 text/* 与 application/json 正文`,
             isError: true,
           };
         }
-        const { text: body, bytes, truncated } = await readBodyWithinBudget(response, maxBodyBytes);
+        const { text: body, bytes, truncated } = await readBodyWithinBudget(response, maxBodyBytes, signal);
+        signal.throwIfAborted();
         const bits: string[] = [];
         if (current.toString() !== start.toString()) bits.push(`final=${current.toString()}`);
         bits.push(mediaType, `${bytes} bytes`);
@@ -290,13 +305,14 @@ export function createWebFetchTool(deps: WebFetchToolDependencies = {}): Tool {
         if (truncated) meta += " [content truncated]";
         return { content: `${meta}\n\n${body}`, isError: response.status >= 400 };
       } catch (err) {
-        if (timedOut) {
+        if (stop === "timeout") {
           return {
             content: `抓取超时（>${Math.round(timeoutMs / 1000)}s）：${current.toString()} 未在时限内完成响应`,
             isError: true,
+            outcome: "timeout",
           };
         }
-        if (ctx.signal.aborted) return { content: `抓取已被中止：${current.toString()}`, isError: true };
+        if (stop === "aborted") return { content: `抓取已被中止：${current.toString()}`, isError: true, outcome: "aborted" };
         return { content: `抓取 ${current.toString()} 失败：${String(err)}`, isError: true };
       } finally {
         clearTimeout(timer);

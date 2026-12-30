@@ -4,7 +4,7 @@ import type { Provider, ProviderStep } from "@innocenceharness/harness-providers
 import { ContextManager, requestOverhead, type Message } from "@innocenceharness/harness-session";
 import { isAbortError } from "@innocenceharness/harness-tools";
 import type { LoopOptions } from "./loop";
-import { providerForCompaction, runModelStep } from "./model-step";
+import { providerForCompaction, runModelStep, type ModelStepOutput } from "./model-step";
 import { modelForStep, requestPolicy, type RequestPolicy } from "./request-policy";
 import type { TurnUsage } from "./turn-usage";
 
@@ -57,7 +57,8 @@ function snapshot(step: ProviderStep) {
 }
 
 async function perform(
-  opts: LoopOptions, usage: TurnUsage, history: Message[], provider: Provider, policy: RequestPolicy, dynamic: boolean,
+  opts: LoopOptions, usage: TurnUsage, history: Message[], output: ModelStepOutput,
+  provider: Provider, policy: RequestPolicy, dynamic: boolean,
 ) {
   const { systemPrompt, signal, onEvent, telemetry, resolveAttachment } = opts;
   const specs = policy.tools ? opts.tools.specs() : [];
@@ -95,7 +96,7 @@ async function perform(
     messages,
     tools: specs,
     signal,
-    onEvent,
+    output,
     telemetry,
     resolveAttachment: dynamic && resolveAttachment ? (part) => resolveAttachment(part, inputImage) : resolveAttachment,
   });
@@ -126,14 +127,14 @@ export function createStepRunner(opts: LoopOptions, usage: TurnUsage) {
     return async () => { throw unavailable(); };
   }
   const fixed = !resolve && requestPolicy(provider, opts.compactor);
-  return async (history: Message[]) => {
+  return async (history: Message[], output: ModelStepOutput) => {
     let handle: ProviderStep | undefined;
     try {
-      if (fixed) return await perform(opts, usage, history, provider, fixed, false);
+      if (fixed) return await perform(opts, usage, history, output, provider, fixed, false);
       handle = await acquire(resolve!, signal);
       if (!handle || signal?.aborted) return;
       const current = snapshot(handle);
-      return await perform(opts, usage, history, current.provider, current.policy, true);
+      return await perform(opts, usage, history, output, current.provider, current.policy, true);
     } finally {
       if (handle) await release(handle);
       // 摘要之后本步可能未发出，或实际调用没有可用输入数，均不可替换上次容量。

@@ -417,6 +417,8 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
         emit({ status: "running", delta: event.text });
       }
       if (event.type === "thinking" && event.text) {
+        // 先闭合工具之间的上一段正文。否则实况思考会先于正文入列，回放也会把两端正文接在一起。
+        closePendingText();
         pendingThinking += event.text;
         emit({ status: "running", thinkingDelta: event.text });
       }
@@ -443,7 +445,8 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
             phase: "result",
             ...(event.invocationId ? { invocationId: event.invocationId } : {}),
             isError: event.isError,
-            ...(event.result ? { result: event.result } : {}),
+            ...(event.outcome && { outcome: event.outcome }),
+            ...(event.result !== undefined ? { result: event.result } : {}),
             ...(event.previewRef ? { previewRef: event.previewRef } : {}),
           },
         });

@@ -5,18 +5,19 @@
 // 为末尾整段正文）、运行空档的无转圈耐心提示与错误块。段间距同主时间线：轮内
 // 16px、prompt 气泡相邻 32px；滚动同主时间线方向感知钉底（上滚释放、<48px
 // 回钉、钉底时后续消息与异步高度增长即时跟踪到底）。
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { runName, type SubagentSource } from "../../state/subagentIdentity";
-import { pairedRunTools, runConversationChunks, type SubagentRun } from "../../state/subagentRuns";
-import { runToolsToTimelineRows, type ToolRowModel } from "../chat/toolRows";
-import type { ToolGroupingOptions } from "../chat/toolGrouping";
+import type { SubagentRun } from "../../state/subagentRuns";
+import type { ToolRowModel } from "../chat/toolRows";
+import type { StreamDisplayOptions, ToolGroupingOptions } from "../chat/toolGrouping";
 import { MarkdownView, type CodeAppearance } from "../chat/MarkdownView";
 import { ThinkingRow } from "../chat/ThinkingRow";
 import { WaitingRow } from "../chat/WaitingRow";
-import { ToolTimeline } from "../chat/ToolRow";
+import { ToolTimeline, type ToolRowTarget } from "../chat/ToolRow";
 import { CopyButton } from "../MessageItem";
 import { RunDetailHeader } from "./RunDetailHeader";
 import { isRunning, subtext } from "./RunPresentation";
+import { runTimeline } from "./runTimeline";
 
 /** prompt 用户气泡（右对齐、3px 尾角、hover 复制）：初始 prompt 与续跑
  *  prompt 共用同一形态。 */
@@ -82,6 +83,8 @@ export function RunConversation({
   code,
   onOpenFile,
   grouping,
+  stream,
+  target,
 }: {
   t: (key: string) => string;
   run: SubagentRun;
@@ -93,61 +96,74 @@ export function RunConversation({
   onOpenFile?: (row: ToolRowModel) => void;
   /** 工具分组开关（与主时间线同一 ToolTimeline 管线）；缺省 = 平铺。 */
   grouping?: ToolGroupingOptions;
+  stream?: StreamDisplayOptions;
+  target?: ToolRowTarget;
 }): React.JSX.Element {
   const running = isRunning(run);
   const stamp = run.endedAt && Number.isFinite(new Date(run.endedAt).getTime()) ? new Date(run.endedAt) : undefined;
   const scrollRef = useRef<HTMLDivElement>(null);
-  const chunks = runConversationChunks(run.entries);
+  const { segments: chunks, rows } = useMemo(() => runTimeline(run, stream), [
+    run.parentSessionId, run.childId, run.status, run.entries, stream?.showThinking, stream?.showTodos, stream?.pendingInvocations,
+  ]);
+  const located = target?.rowKey && rows.filter(row => row.rowKey === target.rowKey).length === 1 ? target : undefined;
   const lastIndex = chunks.length - 1;
   // 未闭合流式尾部：run.text 扣除已入 text 条目的闭合段；仅运行中渲染。
-  const openText = running ? run.text.slice(run.closedTextLength ?? 0) : "";
+  const tail = running ? run.text.slice(run.closedTextLength ?? 0) : "";
+  const openText = tail.trim() ? tail : "";
   const textChunkIndexes = chunks.flatMap((chunk, index) => (chunk.kind === "text" ? [index] : []));
   const lastTextIndex = textChunkIndexes[textChunkIndexes.length - 1];
   // 旧档案回退：终态且没有任何闭合正文段时维持末尾整段正文。
   const fallbackBody = !running && lastTextIndex === undefined ? (run.final ?? run.text) : "";
-  const thinkingLive = running && !openText;
+  const thinkingLive = running && !openText && chunks.at(-1)?.kind === "thinking" && chunks.at(-1) === run.entries.at(-1);
 
   // 贴底策略与主时间线同律：用户上滚（scrollTop 减小）→ 暂停跟随；回到底部
   //（距底 <48px）→ 恢复跟随。钉底期间后续事件/流式正文即时跟踪到底。
-  const [pinned, setPinned] = useState(true);
+  const pinned = useRef(true);
   const lastScrollTop = useRef(0);
-  const pinnedRef = useRef(pinned);
-  pinnedRef.current = pinned;
 
   const scrollToBottom = (): void => {
     const el = scrollRef.current;
     // scrollTop = scrollHeight 直达内容真底部（含列 padding）。
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && !el.closest("[hidden], [inert]")) {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTop.current = el.scrollTop;
+    }
   };
 
   const onScroll = (): void => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || el.closest("[hidden], [inert]")) return;
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
     const wentUp = el.scrollTop < lastScrollTop.current;
     lastScrollTop.current = el.scrollTop;
-    if (wentUp && !atBottom) setPinned(false);
-    else if (atBottom) setPinned(true);
+    if (wentUp && !atBottom) pinned.current = false;
+    else if (atBottom && !pinned.current) {
+      pinned.current = true;
+      scrollToBottom();
+    }
   };
 
-  // 切运行回到贴底并直达末尾（与主时间线切会话同律）。
-  useEffect(() => {
-    setPinned(true);
-    scrollToBottom();
+  // 切运行默认贴底。定位原回执时让出滚动权，避免流式更新或展开后的尺寸变化覆盖位置。
+  useLayoutEffect(() => {
+    pinned.current = true;
+    lastScrollTop.current = 0;
   }, [run.parentSessionId, run.childId]);
+  useLayoutEffect(() => {
+    if (located) pinned.current = false;
+  }, [located?.rowKey, located?.sequence]);
 
   // 钉底时内容更新（新条目/流式正文/终态）即时跟随到底——流式增长快，
   // 不用 smooth 动画。
   useEffect(() => {
-    if (pinned) scrollToBottom();
-  }, [pinned, run]);
+    if (pinned.current) scrollToBottom();
+  }, [run]);
 
   // 不改变 run 引用的高度增长（异步代码高亮等）同样跟随到底。
   useEffect(() => {
     const column = scrollRef.current?.firstElementChild;
     if (!column || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (pinnedRef.current) scrollToBottom();
+      if (pinned.current) scrollToBottom();
     });
     observer.observe(column);
     return () => observer.disconnect();
@@ -156,21 +172,24 @@ export function RunConversation({
     <section aria-label={t("subagent.detail")} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <RunDetailHeader t={t} run={run} source={source} onBack={onBack} onCancelRun={onCancelRun} />
       <div className="min-h-0 flex-1">
-        <div ref={scrollRef} onScroll={onScroll} className="scrollbar-thin h-full min-w-0 overflow-y-auto">
+        <div ref={scrollRef} onScroll={onScroll} className="scrollbar-thin h-full min-w-0 overflow-y-auto"
+          onFocusCapture={event => {
+            if (event.target.closest('[data-row-key][data-located="true"], [data-testid="tool-row-file"]')) pinned.current = false;
+          }}>
           {/* 段间距与主时间线同律：轮内（思考幽灵行/正文段帧/富工具时间线）统一
               16px；prompt 气泡（初始/续跑）与相邻内容之间为消息级 32px。未闭合
               尾部 = 流式 Markdown 帧（流式光标），错误 = ⚠ 前缀正文行，运行空档 =
               无转圈的轮换耐心提示（末段 live 思考幽灵行自带动态标签时不重复）。 */}
           <div className="py-5 pr-6 pl-4 text-(length:--font-size-small) [overflow-wrap:anywhere]"
             role="region" data-testid="subagent-timeline" aria-label={t("subagent.detailsOf").replace("{name}", () => runName(run, t))}>
-            {run.prompt && <PromptBubble t={t} text={run.prompt} />}
+            {run.prompt?.trim() && <PromptBubble t={t} text={run.prompt} />}
             {chunks.map((chunk, index) => {
               const prevKind = index > 0 ? chunks[index - 1]!.kind : run.prompt ? ("prompt" as const) : undefined;
               const gap =
                 prevKind === undefined ? "" : chunk.kind === "prompt" || prevKind === "prompt" ? "mt-8" : "mt-4";
               return (
                 <div
-                  key={`${chunk.kind}-${index}`}
+                  key={chunk.kind === "tools" ? chunk.rows[0]!.rowKey : `${chunk.kind}-${index}`}
                   className={gap}
                 >
                   {chunk.kind === "thinking" ? (
@@ -188,10 +207,11 @@ export function RunConversation({
                   ) : (
                     <ToolTimeline
                       t={t}
-                      rows={runToolsToTimelineRows(pairedRunTools(chunk.tools))}
+                      rows={chunk.rows}
+                      target={located && chunk.rows.some(row => row.rowKey === located.rowKey) ? located : undefined}
                       code={code}
                       onOpenFile={onOpenFile}
-                      grouping={grouping}
+                      grouping={stream?.grouping ?? grouping}
                     />
                   )}
                 </div>
@@ -203,7 +223,7 @@ export function RunConversation({
               // 运行中且无未闭合流式正文时给出轮换耐心提示：末段为 thinking 时
               // 幽灵行自身已带 live「正在思考」渐变标签，等待行不重复；提示只留
               // 文案（无转圈加载）。
-              const waiting = running && !openText && lastKind !== "thinking";
+              const waiting = running && !openText && !thinkingLive;
               return (
                 <>
                   {openText && (
@@ -214,7 +234,7 @@ export function RunConversation({
                       </div>
                     </div>
                   )}
-                  {fallbackBody && (
+                  {fallbackBody.trim() && (
                     <div className={tailGap}>
                       <AssistantFrame t={t} text={fallbackBody} code={code} stamp={stamp} hoverActions />
                     </div>

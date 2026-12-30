@@ -37,15 +37,18 @@ export const DEFAULT_COMPACTION: CompactionOptions = {
 
 /** 序列化内容按约 4 字符一个 token 粗估。工具图像只存引用，需另计其像素估值。 */
 export function estimateTokens(messages: Message[]): number {
-  let total = Math.ceil(JSON.stringify(messages).length / 4);
-  for (const message of messages) {
-    for (const part of message.parts) {
-      if (part.type !== "toolResult") continue;
+  let images = 0;
+  const history = messages.map(message => ({
+    ...message,
+    parts: message.parts.map(part => {
+      if (part.type !== "toolResult") return part;
       const imageTokens = part.previewRef?.estimatedTokens ?? 0;
-      if (Number.isSafeInteger(imageTokens) && imageTokens > 0) total += imageTokens;
-    }
-  }
-  return total;
+      if (Number.isSafeInteger(imageTokens) && imageTokens > 0) images += imageTokens;
+      // 旧估值不含展示终态。仅略过结果自身的字段，工具参数等原文仍按原方式计入。
+      return part.outcome === undefined ? part : { ...part, outcome: undefined };
+    }),
+  }));
+  return Math.ceil(JSON.stringify(history).length / 4) + images;
 }
 
 /**

@@ -10,6 +10,7 @@ import type { ComposerDrafts } from "../state/composerDrafts";
 import { useRequestSurface } from "./pendingRequests/cards/useRequestSurface";
 import { Composer } from "./Composer";
 import { HistoryRecoveryNotice, useHistoryControls } from "./chat/HistoryRecoveryNotice";
+import type { ToolRowModel } from "./chat/toolRows";
 import { streamDisplayFromSettings } from "./chat/toolGrouping";
 import { activeModelVision } from "../lib/modelVision";
 import { DEFAULT_CODE_THEME_DARK, DEFAULT_CODE_THEME_LIGHT } from "../../../shared/codeThemes";
@@ -18,6 +19,7 @@ interface Props {
   t: (key: string) => string;
   /** 该标签绑定的 aux 会话 id（创建标签时即建）。 */
   sessionId: string;
+  onOpenFile?: (row: ToolRowModel) => void;
   onOpenSubagent?: (clue: TaskRowClue) => void;
   permissionLifecycle?: PermissionRequestLifecycle;
   composerDrafts?: ComposerDrafts;
@@ -27,7 +29,7 @@ interface Props {
   onError: (message: string) => void;
 }
 
-export function AuxChatView({ t, sessionId, onOpenSubagent, permissionLifecycle, composerDrafts, settings, onPatchSettings, onManageModels, onError }: Props): React.JSX.Element {
+export function AuxChatView({ t, sessionId, onOpenSubagent, onOpenFile, permissionLifecycle, composerDrafts, settings, onPatchSettings, onManageModels, onError }: Props): React.JSX.Element {
   const chat = useChatStream({
     activeId: sessionId,
     permissionLifecycle,
@@ -60,15 +62,19 @@ export function AuxChatView({ t, sessionId, onOpenSubagent, permissionLifecycle,
     lineNumbers: settings?.codeLineNumbers !== false,
   };
   // 消息流显示开关（思考/todo/工具分组），与主时间线同律。
-  const streamDisplay = streamDisplayFromSettings(settings);
+  const streamDisplay = streamDisplayFromSettings(settings, {
+    sessionId, permissions: chat.pendingPermissions, question: chat.question,
+  });
   return (
     <div data-testid="aux-chat" className="flex min-h-0 flex-1 flex-col">
       {waiting.header}
-      <div ref={scrollRef} onScroll={onScroll} className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
+      <div ref={scrollRef} onScroll={onScroll} onFocusCapture={event => {
+        if (event.target.closest('[data-row-key][data-located="true"], [data-testid="tool-row-file"]')) pinnedRef.current = false;
+      }} className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
         <div className="space-y-5 px-3 py-4">
           <HistoryRecoveryNotice key={sessionId} {...history.notice}>
             {chat.messages.map((message) => (
-              <MessageItem key={message.id} t={t} message={message} code={code} stream={streamDisplay} onOpenSubagent={onOpenSubagent} />
+              <MessageItem key={message.id} t={t} message={message} code={code} stream={streamDisplay} onOpenFile={onOpenFile} onOpenSubagent={onOpenSubagent} />
             ))}
           </HistoryRecoveryNotice>
         </div>

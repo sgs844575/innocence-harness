@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { ConnectionForm } from "@innocenceharness/plugin-mcp/connections";
 import type { AccountAuthServiceDeps } from "../accountAuth";
+import { createAskUserPort } from "../askUserPort";
 import { createPendingRequestsHost } from "../pendingRequestsHost";
 import { createConnectionInteraction } from "./interaction";
 
@@ -42,10 +43,10 @@ it("同一调用可按顺序提问，窗口只回复标签，主机重建原枚�
   const work = f.ask();
   await Promise.resolve();
   const { event, finish } = f.card();
-  expect(event).toMatchObject({ kind: "question", messageId: "turn", origin: { kind: "subagent", childId: "kid" },
+  expect(event).toMatchObject({ kind: "question", messageId: "turn", invocationId: "exact", origin: { kind: "subagent", childId: "kid" },
     extension: { service: "docs", connectionId: "link", purpose: "Choose the scope." } });
   expect(f.pending.list().items).toMatchObject([{ sessionId: "chat", service: "docs", connectionId: "link", connectionCreatedAt: 1 }]);
-  expect(JSON.stringify(f.pending.list())).not.toMatch(/Choose|recent|older|Published/);
+  expect(JSON.stringify(f.pending.list())).not.toMatch(/Choose|recent|older|Published|exact/);
   const answer = (value: string) => ({ answers: [
     { question: sample.fields[0].question, answers: [value] },
     { question: sample.fields[1].question, answers: ["否"] },
@@ -57,6 +58,7 @@ it("同一调用可按顺序提问，窗口只回复标签，主机重建原枚�
   const again = f.ask();
   await Promise.resolve();
   expect(f.card().event.requestId).not.toBe(event.requestId);
+  expect(f.card().event.invocationId).toBe("exact");
   f.card().finish(null);
   expect(await again).toEqual({ action: "decline" });
   expect(f.deps.openExternal).not.toHaveBeenCalled();
@@ -71,6 +73,26 @@ it("无可靠授权、调用结束、路由或工具不匹配，一律不猜测�
   f.pending.origins.finish("chat", "exact");
   expect(await f.ask()).toEqual({ action: "cancel" });
   expect(f.deps.send).not.toHaveBeenCalled();
+});
+
+it("构建授权、接口自带的编号或伪造的问题归属不提供扩展调用定位", async () => {
+  const f = scenario();
+  f.grant();
+  const build = {
+    invocationId: "exact", messageId: "turn", origin: { kind: "subagent" as const, childId: "kid" },
+    extension: { service: "docs", connectionId: "link" },
+  };
+  for (const source of [
+    build, { ...build, kind: "question" as const, messageId: "other" },
+    { ...build, kind: "question" as const, origin: { kind: "main" as const } },
+  ]) {
+    const ask = createAskUserPort(f.deps, f.owner, source);
+    const work = ask([{ question: "Select", options: [{ label: "One" }] }], { scope, signal: new AbortController().signal });
+    await Promise.resolve();
+    expect(f.card().event).not.toHaveProperty("invocationId");
+    f.card().finish(null);
+    expect(await work).toEqual({ status: "skipped" });
+  }
 });
 
 it.each(["stop", "closed", "replaced"])("撤回或迟到的回答不可进入服务 %s", async mode => {

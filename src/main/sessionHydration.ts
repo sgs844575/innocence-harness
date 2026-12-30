@@ -7,7 +7,7 @@
 // injected so the module stays free of store wiring.
 import fs from "node:fs";
 import { decodeTranscript, type SessionMetaRecord } from "@innocenceharness/harness-electron";
-import { isContentRef } from "@innocenceharness/harness-session";
+import { isContentRef, validToolOutcome } from "@innocenceharness/harness-session";
 import type { SessionRecord } from "./sessionIndexStore";
 import { bindPromptTurn, bindSessionTurn } from "./sessionTurnIdentity";
 import { validToolId } from "../shared/toolIdentity";
@@ -56,13 +56,14 @@ function toMessagePart(p: unknown): MessagePart | null {
     };
   }
   if (t === "toolResult") {
-    const part = p as { toolCallId?: unknown; content?: unknown; isError?: unknown; previewRef?: unknown };
+    const part = p as { toolCallId?: unknown; content?: unknown; isError?: unknown; previewRef?: unknown; outcome?: unknown };
     return {
       type: "toolResult",
       toolCallId: validToolId(part.toolCallId) ? part.toolCallId : "",
       ...instance,
       content: String(part.content ?? ""),
       isError: part.isError === true,
+      ...(validToolOutcome(part.outcome, part.isError) && { outcome: part.outcome }),
       ...(isContentRef(part.previewRef) ? { previewRef: part.previewRef } : {}),
     };
   }

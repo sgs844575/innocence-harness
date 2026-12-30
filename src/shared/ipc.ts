@@ -204,8 +204,11 @@ export type PermissionSource =
   | "projectAllow" | "projectDeny" | "sessionGrant"
   | "savedAllow" | "savedDeny" | "savedDenyNote"
   | "planApproved" | "allowOnce" | "allowedSession" | "denied" | "deniedNote";
+/** 工具实际终态。旧回执可能缺省，不能从错误正文推断取消。 */
+export type ToolOutcome = "success" | "error" | "aborted" | "timeout" | "unstable";
 export interface ToolResultPart {
   type: "toolResult";
+  outcome?: ToolOutcome;
   /** 实时工具事件的预审依据，主进程不写入会话记录。 */
   precheck?: PermissionPrecheck;
   /** 本次人工决定或命中的规则，旧记录没有回执时不推断。 */
@@ -549,6 +552,7 @@ export interface SubagentLifecycleEvent {
   tool?: {
     name: string;
     phase: "call" | "result";
+    outcome?: ToolOutcome;
     /** 子代理内的调用标识。旧档案可缺省。 */
     invocationId?: string;
     /** 以下回执仅随实时结果发送，档案中不保存。 */
@@ -731,6 +735,8 @@ export interface PermissionResourceInfo {
 }
 
 export interface ChatPermissionEvent {
+  /** 仅供定位真实工具行，批准仍通过原始 requestId。 */
+  invocationId?: string;
   origin?: PermissionOrigin;
   precheck?: PermissionPrecheck;
   ruleUnavailable?: PermissionRuleErrorCode;
@@ -766,6 +772,8 @@ export interface ChatQuestionAnswerItem {
 }
 
 export interface ChatQuestionEvent {
+  /** 仅宿主核实的扩展提问携带调用编号，答复仍只使用 requestId。 */
+  invocationId?: string;
   /** 扩展问题只在原卡显示用途。 */
   extension?: { connectionId: string; service: string; purpose?: string; serviceOrigin?: ServiceOrigin };
   kind?: "question" | "authorization";
@@ -897,10 +905,12 @@ export interface HarnessSettings {
   showTodos?: boolean;
   /** 连续读取/搜索聚合为 Explore 分组；默认开。与 harness-electron 同步。 */
   groupExploreTools?: boolean;
-  /** 连续非只读 Shell 聚合为 Terminal 分组；默认开。与 harness-electron 同步。 */
+  /** 连续终端命令分组，包含只读命令，默认开。 */
   groupTerminalCommands?: boolean;
-  /** 连续 Write/Edit/ApplyPatch 聚合为 Changes 分组；默认关。与 harness-electron 同步。 */
+  /** 连续文件变更分组，默认开，保留已有偏好。 */
   groupFileChanges?: boolean;
+  /** 其他同一工具的连续调用分组，默认开。 */
+  groupRepeatedTools?: boolean;
   /** Collapse completed responses into their conclusion and file changes. Default off. */
   aggregateResponse?: boolean;
   /** 自动归档过期任务；默认关。与 harness-electron 同步。 */

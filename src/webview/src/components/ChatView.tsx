@@ -231,7 +231,7 @@ export function ChatView({
     lineNumbers: settings?.codeLineNumbers !== false,
   };
   // 消息流显示开关（思考/todo/工具分组）。
-  const streamDisplay = streamDisplayFromSettings(settings);
+  const streamDisplay = streamDisplayFromSettings(settings, { sessionId, permissions: requests, question });
   const { byMessage: costByMessage, summary: sessionCost } = useMemo(
     () => projectChatCost(messages, cost, isFork),
     [messages, cost, isFork],
@@ -258,6 +258,11 @@ export function ChatView({
         <div
           ref={scrollRef}
           onScroll={onScroll}
+          onFocusCapture={event => {
+            if (!event.target.closest('[data-row-key][data-located="true"], [data-testid="tool-row-file"]')) return;
+            pinnedRef.current = false;
+            setPinned(false);
+          }}
           className="scrollbar-thin h-full min-w-0 overflow-y-auto"
           style={{ paddingLeft: 24, paddingRight: 24 }}
         >

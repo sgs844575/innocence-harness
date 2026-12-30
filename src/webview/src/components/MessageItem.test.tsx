@@ -390,6 +390,7 @@ describe("MessageItem G-09a 真实工具事件预审", () => {
       ],
     });
     const view = render(<MessageItem t={createT("zh-CN")} message={messageWithReceipts} stream={STREAM_DEFAULTS} />);
+    fireEvent.click(screen.getByTestId("tool-group-approval"));
     const rows = document.querySelectorAll(".group\\/tool-row");
     expect(rows[0]).toHaveTextContent("智能预审 · 失败回落");
     expect(rows[0]).toHaveTextContent("模型服务不可用。");

@@ -7,6 +7,8 @@
 import { randomUUID } from "node:crypto";
 import type { BrowserWindow } from "electron";
 import type { RuntimeHooks } from "@innocenceharness/harness-electron";
+import { validToolOutcome } from "@innocenceharness/harness-session";
+import { validToolId } from "../shared/toolIdentity";
 import {
   IPC,
   appendText,
@@ -113,6 +115,7 @@ export function createRuntimeHooks(
               content: part.content,
               ...(part.previewRef ? { previewRef: part.previewRef } : {}),
               isError: part.isError === true,
+              ...(validToolOutcome(part.outcome, part.isError) && { outcome: part.outcome }),
               durationMs: part.durationMs,
               invocationId: part.invocationId,
             };
@@ -204,6 +207,7 @@ export function createRuntimeHooks(
         sessionId,
         messageId,
         requestId: ask.requestId,
+        ...(validToolId(ask.call.invocationId) && { invocationId: ask.call.invocationId }),
         ...(origin ? { origin } : {}),
         ...(ask.call.precheck ? { precheck: ask.call.precheck } : {}),
         toolName: ask.call.toolName,

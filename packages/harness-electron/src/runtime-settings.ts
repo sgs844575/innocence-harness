@@ -8,7 +8,7 @@ import type { HarnessSettings } from "./settings";
 const displayOnly = [
   "themeMode", "uiFontSize", "codeFontSize", "codeThemeLight", "codeThemeDark",
   "codeLineNumbers", "codeWordWrap", "terminalFontFamily", "showThinking", "showTodos",
-  "groupExploreTools", "groupTerminalCommands", "groupFileChanges", "aggregateResponse",
+  "groupExploreTools", "groupTerminalCommands", "groupFileChanges", "groupRepeatedTools", "aggregateResponse",
 ] as const satisfies readonly (keyof HarnessSettings)[];
 
 // 当前模型和权限随运行时更新，实际根目录单独比较，其余由宿主和界面现读或在重启时生效。

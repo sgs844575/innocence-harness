@@ -3,7 +3,7 @@ import { ChevronLeft } from "lucide-react";
 import type { SubagentSource } from "../../state/subagentIdentity";
 import type { SubagentRun } from "../../state/subagentRuns";
 import type { CodeAppearance } from "../chat/MarkdownView";
-import type { ToolGroupingOptions } from "../chat/toolGrouping";
+import type { StreamDisplayOptions } from "../chat/toolGrouping";
 import type { ToolRowModel } from "../chat/toolRows";
 import { RunConversation } from "./RunConversation";
 import { SubagentsList } from "./SubagentsView";
@@ -20,12 +20,12 @@ export interface SubagentPanelProps {
   archive?: boolean;
   onArchive?: (open: boolean) => void;
   code?: CodeAppearance;
-  grouping?: ToolGroupingOptions;
+  stream?: StreamDisplayOptions;
   onOpenFile?: (row: ToolRowModel) => void;
 }
 
 export function SubagentPanel({
-  t, source, runs, selected, archive, onSelect, onBack, onArchive, onCancelRun, code, onOpenFile, grouping,
+  t, source, runs, selected, archive, onSelect, onBack, onArchive, onCancelRun, code, onOpenFile, stream,
 }: SubagentPanelProps) {
   const panel = useRef<HTMLDivElement>(null);
   const previous = useRef<{ child?: string; archive?: boolean; owner?: string; gone: boolean }>(undefined);
@@ -69,7 +69,7 @@ export function SubagentPanel({
     </div>}
     {selected ? (
       <RunConversation key={JSON.stringify([owner, selected.childId])} t={t} source={source} run={selected}
-        onBack={onBack} onCancelRun={onCancelRun} code={code} onOpenFile={onOpenFile} grouping={grouping} />
+        onBack={onBack} onCancelRun={onCancelRun} code={code} onOpenFile={onOpenFile} grouping={stream?.grouping} stream={stream} />
     ) : (
       <SubagentsList key={owner} t={t} source={source} runs={runs} onOpen={id => onSelect?.(id)}
         archive={archive} onArchive={onArchive} onCancelRun={onCancelRun} />

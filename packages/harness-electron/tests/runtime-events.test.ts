@@ -20,6 +20,18 @@ function captureHooks(): RuntimeHooks & { parts: unknown[] } {
 }
 
 describe("forwardHarnessEvent", () => {
+  it.each(["success", "error", "aborted", "timeout", "unstable"] as const)(
+    "逐次透传工具终态 %s，不按正文猜测结果",
+    outcome => {
+      const hooks = captureHooks();
+      forwardHarnessEvent(hooks, "s1", "m1", {
+        type: "toolResult", toolCallId: "same", invocationId: "first", content: "cancelled",
+        durationMs: 1, isError: outcome !== "success", outcome,
+      });
+      expect(hooks.parts).toMatchObject([{ invocationId: "first", outcome }]);
+    },
+  );
+
   it("显式空编号不降级为旧事件", () => {
     const hooks = captureHooks();
     const receipts: unknown[] = [];

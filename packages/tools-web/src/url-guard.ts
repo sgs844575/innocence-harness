@@ -176,7 +176,8 @@ export const DEFAULT_DNS_LOOKUP_TIMEOUT_MS = 3000;
 export const defaultDnsLookup: DnsLookupLike = (hostname, options) => nodeDnsLookup(hostname, options);
 
 /** Marker distinguishing the race timer from a lookup-side rejection. */
-class DnsScreenTimeout extends Error {}
+const DNS_TIMEOUT = Symbol();
+export class DnsScreenTimeout extends Error {}
 
 /**
  * Post-resolution re-screen for a hostname that passed the literal layer:
@@ -190,7 +191,9 @@ export async function screenResolvedHost(
   target: URL,
   lookup: DnsLookupLike = defaultDnsLookup,
   timeoutMs: number = DEFAULT_DNS_LOOKUP_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<void> {
+  signal?.throwIfAborted();
   const host = stripTrailingDots(target.hostname);
   if (host === "") throw new Error(`目标地址不允许：域名为空；收到 ${target.toString()}`);
   if (isIpLiteralHost(host)) return;
@@ -200,22 +203,32 @@ export async function screenResolvedHost(
   // rejection while the caller already saw the timeout.
   lookupPromise.catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let cancel: (() => void) | undefined;
   let resolved: ResolvedAddress[];
   try {
     resolved = await Promise.race([
       lookupPromise,
       new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new DnsScreenTimeout()), timeoutMs);
+        timer = setTimeout(() => reject(DNS_TIMEOUT), timeoutMs);
+        // 解析本身不能取消。撤销等待并继续吸收迟到结果，不再使用它建立连接。
+        if (signal) {
+          cancel = () => reject(signal.reason);
+          if (signal.aborted) cancel();
+          else signal.addEventListener("abort", cancel, { once: true });
+        }
       }),
     ]);
   } catch (err) {
-    if (err instanceof DnsScreenTimeout) {
-      throw new Error(`目标地址不允许：${target.toString()} 的域名 ${host} 解析超时（>${Math.round(timeoutMs / 1000)}s）`);
+    signal?.throwIfAborted();
+    if (err === DNS_TIMEOUT) {
+      throw new DnsScreenTimeout(`目标地址不允许：${target.toString()} 的域名 ${host} 解析超时（>${Math.round(timeoutMs / 1000)}s）`);
     }
     throw new Error(`目标地址不允许：${target.toString()} 的域名 ${host} 解析失败：${String(err)}`);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+    if (cancel) signal?.removeEventListener("abort", cancel);
   }
+  signal?.throwIfAborted();
   if (resolved.length === 0) throw new Error(`目标地址不允许：${target.toString()} 的域名 ${host} 未返回解析结果`);
   if (resolved.some((entry) => isPrivateIpLiteral(stripTrailingDots(entry.address)))) {
     throw new Error(`目标地址不允许：${target.toString()} 的域名 ${host} 解析结果 ${JSON.stringify(resolved)} 命中内网/环回地址`);

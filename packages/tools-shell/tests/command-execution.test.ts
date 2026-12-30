@@ -102,6 +102,7 @@ describe("工作区命令执行", () => {
     const tool = createBashTool({ commandShell: { file: process.execPath, args: ["-e"] } });
     const result = await tool.execute({ command: record }, context(AbortSignal.abort()));
     expect(result.isError).toBe(true);
+    expect(result.outcome).toBe("aborted");
     await expect(readFile(path.join(root, "calls"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(events.map(e => e.type)).toEqual(["started", "completed"]);
     expect(events.at(-1)).toMatchObject({ exitCode: null, timedOut: false, error: "command aborted" });
@@ -117,6 +118,7 @@ describe("工作区命令执行", () => {
       const command = 'require("node:fs").appendFileSync("calls","once"); console.log("ready"); setInterval(() => {}, 1000)';
       const result = await tool.execute({ command, timeoutMs: 10_000 }, context(controller.signal));
       expect(result.isError).toBe(true);
+      expect(result.outcome).toBe("aborted");
       expect(result.content).toContain("ready");
       expect(events.at(-1)).toMatchObject({ type: "completed", timedOut: false, error: "command aborted" });
       expect(await readFile(path.join(root, "calls"), "utf8")).toEqual("once");

@@ -1,6 +1,5 @@
 // 远程命令执行核心：ssh2 客户端的薄封装。连接工厂可注入（测试用假连接），
-// 超时与中止语义与本地 shell 工具一致——超时/中止都结束连接并按
-// timedOut 标记返回，绝不把远程进程留在不可观测状态。
+// 超时或中止都结束连接，并按最先触发的原因回报。
 import { Client, type ConnectConfig, type ExecStream } from "ssh2";
 
 export const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
@@ -31,6 +30,7 @@ export interface SshExecResult {
   stderr: string;
   exitCode: number | null;
   timedOut: boolean;
+  aborted?: true;
 }
 
 /** 连接面：真实实现包着 ssh2 Client；测试注入假连接。 */
@@ -112,34 +112,30 @@ export const nodeSshConnectionFactory: SshConnectionFactory = (target) => {
 
 /** 单命令远程执行：连接 → 执行 → 结束；超时与中止都走同一结束路径。 */
 export function runRemoteCommand(options: SshExecOptions, factory: SshConnectionFactory = nodeSshConnectionFactory): Promise<SshExecResult> {
+  if (options.signal?.aborted) {
+    return Promise.resolve({ stdout: "", stderr: "", exitCode: null, timedOut: false, aborted: true });
+  }
   const timeoutMs = options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
   const max = options.maxOutputChars ?? MAX_OUTPUT_CHARS;
   const capture = truncatingCapture(max);
 
   return new Promise((resolve) => {
     let settled = false;
-    let timedOut = false;
     const connection = factory(options.target);
 
-    const finish = (exitCode: number | null) => {
+    const finish = (exitCode: number | null, stop?: "timeout" | "aborted") => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onAbort);
       connection.end();
       const partial = capture.result();
-      resolve({ ...partial, exitCode, timedOut });
+      resolve({ ...partial, exitCode, timedOut: stop === "timeout", ...(stop === "aborted" && { aborted: true }) });
     };
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      finish(null);
-    }, timeoutMs);
-
-    const onAbort = () => {
-      timedOut = false;
-      finish(null);
-    };
+    const timer = setTimeout(() => finish(null, "timeout"), timeoutMs);
+    const onAbort = () => finish(null, "aborted");
+    if (options.signal?.aborted) return onAbort();
     options.signal?.addEventListener("abort", onAbort, { once: true });
 
     connection

@@ -3,12 +3,12 @@
 // 工具活动是硬边界；工具段区间内思考与正文各自归并成一段——交错推理模型
 // （思考增量夹在正文增量之间逐条推送）不会把正文撕成碎片 markdown（代码
 // 围栏跨段后永远配不上对），也不会把思考行刷成一片。
-import type { MessagePart, ToolCallPart, ToolResultPart } from "../../../../shared/ipc";
+import type { MessagePart, ToolCallPart } from "../../../../shared/ipc";
 
 export type Segment =
   | { kind: "thinking"; text: string }
   | { kind: "text"; text: string }
-  | { kind: "tools"; parts: (ToolCallPart | ToolResultPart)[] };
+  | { kind: "tools"; parts: ToolCallPart[] };
 
 export function segmentParts(parts: readonly MessagePart[]): Segment[] {
   const segments: Segment[] = [];
@@ -30,8 +30,8 @@ export function segmentParts(parts: readonly MessagePart[]): Segment[] {
       const target = findMergable("text");
       if (target) target.text += part.text;
       else segments.push({ kind: "text", text: part.text });
-    } else if (part.type === "attachment") {
-      // 附件 part 属于用户消息（气泡侧渲染）；助手分段防御性跳过。
+    } else if (part.type === "attachment" || part.type === "toolResult") {
+      // 附件属于用户气泡，回执已按实例关联到调用；晚到的结果不能截断正在生成的正文。
       continue;
     } else {
       const last = segments[segments.length - 1];

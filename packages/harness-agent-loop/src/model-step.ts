@@ -22,9 +22,46 @@ interface ModelStepRequest {
   messages: Message[];
   tools: ToolSpec[];
   signal?: AbortSignal;
-  onEvent?: HarnessEventListener;
+  output?: ModelStepOutput;
   telemetry?: TraceAdapter;
   resolveAttachment?: AttachmentResolver;
+}
+
+/** 同一份原始片段供入账和实况使用。遇到完整调用先停在原位，等循环发出带
+ *  执行编号的调用事件才继续。只按出现顺序前进，不依赖模型编号或结果时序。 */
+export class ModelStepOutput {
+  readonly parts: MessagePart[] = [];
+  private readonly emit?: HarnessEventListener;
+  private next = 0;
+
+  constructor(emit?: HarnessEventListener) {
+    this.emit = emit;
+  }
+
+  append(part: MessagePart): void {
+    this.parts.push(part);
+    this.publishText();
+  }
+
+  private publishText(): void {
+    while (this.next < this.parts.length) {
+      const part = this.parts[this.next]!;
+      if (part.type === "toolCall") return;
+      this.next++;
+      if (part.type === "text") this.emit?.({ type: "token", text: part.text });
+      if (part.type === "thinking") this.emit?.({ type: "thinking", text: part.text });
+    }
+  }
+
+  afterCall(): void {
+    if (this.parts[this.next]?.type === "toolCall") this.next++;
+    this.publishText();
+  }
+
+  /** 未进入工具调度就中止时只补发已接收的文字，不发布未执行的调用。 */
+  drain(): void {
+    while (this.next < this.parts.length) this.afterCall();
+  }
 }
 
 /** 旧提供方直接读取消息，剥离宿主关联字段，保留模型原编号以及同名的工具参数。 */
@@ -41,6 +78,7 @@ function legacyProviderHistory(messages: Message[], inputImage?: boolean): Messa
       }
       if (part.type !== "toolCall" && part.type !== "toolResult") return part;
       const { invocationId: _invocationId, ...modelPart } = part;
+      if (modelPart.type === "toolResult") delete modelPart.outcome;
       if (inputImage === false && modelPart.type === "toolResult") {
         delete modelPart.images;
         if (modelPart.previewRef?.mediaType?.startsWith("image/")) delete modelPart.previewRef;
@@ -57,9 +95,7 @@ function legacyProviderHistory(messages: Message[], inputImage?: boolean): Messa
  * persistence, permission, and execution policy stays below this boundary.
  */
 export async function runModelStep(request: ModelStepRequest): Promise<ModelStep> {
-  const emitToken = (text: string): void => {
-    request.onEvent?.({ type: "token", text });
-  };
+  const output = request.output ?? new ModelStepOutput();
   const model = request.model;
   const trace = model
     ? request.telemetry?.startModelStep({
@@ -78,7 +114,7 @@ export async function runModelStep(request: ModelStepRequest): Promise<ModelStep
       ...(metadata?.responseId ? { responseId: metadata.responseId } : {}),
     });
   };
-  const parts: MessagePart[] = [];
+  const { parts } = output;
 
   if (!model) {
     try {
@@ -92,18 +128,10 @@ export async function runModelStep(request: ModelStepRequest): Promise<ModelStep
         tools: request.tools,
         signal: request.signal,
       })) {
-        if (delta.type === "text") {
-          if (delta.text) {
-            parts.push({ type: "text", text: delta.text });
-            emitToken(delta.text);
-          }
-        } else if (delta.type === "thinking") {
-          if (delta.text) {
-            parts.push({ type: "thinking", text: delta.text });
-            request.onEvent?.({ type: "thinking", text: delta.text });
-          }
+        if (delta.type === "text" || delta.type === "thinking") {
+          if (delta.text) output.append({ type: delta.type, text: delta.text });
         } else if (delta.type === "toolCall" && request.allowTools) {
-          parts.push({
+          output.append({
             type: "toolCall",
             id: delta.id,
             toolName: delta.toolName,
@@ -135,21 +163,15 @@ export async function runModelStep(request: ModelStepRequest): Promise<ModelStep
   })) {
     switch (event.type) {
       case "text":
-        if (event.text) {
-          parts.push({ type: "text", text: event.text });
-          emitToken(event.text);
-        }
+        if (event.text) output.append({ type: "text", text: event.text });
         break;
       case "reasoning":
-        if (event.text) {
-          parts.push({ type: "thinking", text: event.text });
-          request.onEvent?.({ type: "thinking", text: event.text });
-        }
+        if (event.text) output.append({ type: "thinking", text: event.text });
         break;
       case "toolCall":
         toolActivity = true;
         if (!request.allowTools) break;
-        parts.push({
+        output.append({
           type: "toolCall",
           id: event.id,
           toolName: event.toolName,
@@ -194,7 +216,7 @@ export function providerForCompaction(provider: Provider, policy: RequestPolicy,
       if (!model) {
         request.signal?.throwIfAborted();
         observed.onCacheReport({ status: "missing" });
-        for await (const delta of provider.chat(request)) {
+        for await (const delta of provider.chat({ ...request, messages: legacyProviderHistory(request.messages) })) {
           if (delta.type === "usage") observed.reported = delta;
           yield delta;
         }

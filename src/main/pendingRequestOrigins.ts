@@ -56,7 +56,7 @@ export function createQuestionOrigins() {
       if (!grant || grant.toolName !== scope.toolName) return;
       const origin = requestOrigin(grant.origin, route);
       if (!origin) return;
-      return { messageId: grant.messageId, origin };
+      return { messageId: grant.messageId, origin, invocationId: scope.invocationId };
     },
     take(route: AskUserIdentity, scope?: AskUserContext["scope"]) {
       if (!scope || scope.sessionId !== route.sessionId || scope.toolName !== "ask_user" ||

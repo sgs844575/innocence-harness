@@ -12,7 +12,7 @@ import type {
 } from "@innocenceharness/harness-agent";
 import type { SpawnerService } from "@innocenceharness/harness-agent";
 import type { MessageProcessor } from "@innocenceharness/harness-session";
-import type { HarnessEvent } from "@innocenceharness/harness-session";
+import { validToolOutcome, type HarnessEvent } from "@innocenceharness/harness-session";
 import type { ToolExecutionMiddleware } from "@innocenceharness/harness-tools";
 import type { PermissionOrigin } from "@innocenceharness/harness-permissions";
 import type { Context, ObjectPlugin } from "@innocenceharness/kernel";
@@ -185,6 +185,7 @@ export function createSpawnerChildSession(
               name,
               ...(event.invocationId ? { invocationId: event.invocationId } : {}),
               isError: event.isError === true,
+              ...(validToolOutcome(event.outcome, event.isError) && { outcome: event.outcome }),
               result: event.content,
               ...(event.previewRef ? { previewRef: event.previewRef } : {}),
             });

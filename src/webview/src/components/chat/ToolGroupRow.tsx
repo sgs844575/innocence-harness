@@ -1,86 +1,113 @@
-// 工具分组行（对齐工具行视觉语言）：类别图标 + i18n 类别名 + 行数 + 常显
-// chevron（分组的主操作，不做悬停显现）；点击标题区
-// 或 chevron 经 .acc-panel 手风琴展开/收起（默认收起）。展开内容 = 原工具行序列（由
-// ToolTimeline 以既有行渲染器渲染后作为 children 传入，运行中扫光/onOpenFile/子代理
-// 行等交互不受影响）；组内有行运行中时类别名走运行中渐变文字。
-import { useState } from "react";
-import { ChevronRight, FileDiff, FolderSearch, SquareTerminal } from "lucide-react";
-import type { ToolGroupCategory } from "./toolGrouping";
+import { useId, useRef, type ReactNode } from "react";
+import {
+  ChevronRight, CircleSlash, CircleX, FileDiff, FileImage, FolderSearch, LoaderCircle,
+  ShieldCheck, SquareTerminal, Wrench,
+} from "lucide-react";
+import { escapeTool, type ToolDestination, type ToolEntry, type ToolGroup } from "./useToolExpansion";
+import "./toolFolding.css";
 
-const GROUP_ICONS = {
-  explore: FolderSearch,
-  terminal: SquareTerminal,
-  changes: FileDiff,
-} as const;
+const icons = { explore: FolderSearch, terminal: SquareTerminal, changes: FileDiff, repeated: Wrench };
+type Translate = (key: string) => string;
 
-const GROUP_LABEL_KEYS = {
-  explore: "tool.group.explore",
-  terminal: "tool.group.terminal",
-  changes: "tool.group.changes",
-} as const;
+function summarize(entries: ToolEntry[]) {
+  let failed = 0, cancelled = 0, running = 0, waiting = 0, additions = 0, deletions = 0;
+  let failure: ToolEntry | undefined, cancellation: ToolEntry | undefined, preview: ToolEntry | undefined;
+  let approval: ToolEntry | undefined, precheck: ToolEntry | undefined;
+  for (const entry of entries) {
+    const { row } = entry;
+    if (row.cancelled) {
+      cancelled++;
+      cancellation ??= entry;
+    } else if (row.isError) {
+      failed++;
+      failure ??= entry;
+    } else if (row.waiting) waiting++;
+    else if (row.running) running++;
+    additions += row.additions ?? 0;
+    deletions += row.deletions ?? 0;
+    if (row.previewRef) preview ??= entry;
+    if (row.precheck) precheck ??= entry;
+    if (row.permissionSource) approval ??= entry;
+  }
+  return { additions, deletions, failed, cancelled, running, waiting, failure, cancellation, preview, approval, precheck };
+}
 
-export function ToolGroupRow({
-  category,
-  t,
-  count,
-  running,
-  children,
-}: {
-  category: ToolGroupCategory;
-  t: (key: string) => string;
-  /** 组内行数。 */
-  count: number;
-  /** 组内存在运行中行（类别名走渐变文字）。 */
-  running: boolean;
-  /** 原工具行序列（既有 ToolRow 渲染，交互原样保留）。 */
-  children: React.ReactNode;
-}): React.JSX.Element {
-  const [open, setOpen] = useState(false);
-  const Icon = GROUP_ICONS[category];
-  const label = t(GROUP_LABEL_KEYS[category]);
-  const toggle = (): void => setOpen((value) => !value);
-  return (
-    <div className="group/tool-group w-full">
-      <div className="group/tool-summary inline-flex max-w-full items-center gap-2 self-start text-left">
-        <button
-          type="button"
-          onClick={toggle}
-          aria-expanded={open}
-          title={`${label} (${count})`}
-          className="inline-flex min-w-0 cursor-pointer items-center gap-2 transition-colors"
-        >
-          <Icon size={16} className="size-4 shrink-0 text-(--color-muted)" aria-hidden />
-          <span
-            className={`shrink-0 font-medium whitespace-nowrap ${
-              running ? "animated-gradient-text" : "text-(--color-faint)"
-            }`}
-          >
-            {label}
-          </span>
-          <span className="shrink-0 font-mono leading-none whitespace-nowrap tabular-nums text-(--color-faint)">{count}</span>
-        </button>
-        <button
-          type="button"
-          onClick={toggle}
-          aria-expanded={open}
-          aria-label={t(open ? "tool.group.collapse" : "tool.group.expand").replace("{name}", label)}
-          title={t(open ? "tool.group.collapse" : "tool.group.expand").replace("{name}", label)}
-          className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-(--color-faint) transition-colors hover:bg-(--color-hover) hover:text-(--color-foreground)"
-        >
-          <ChevronRight
-            size={16}
-            aria-hidden
-            className={`size-4 transition-[transform] duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none ${
-              open ? "rotate-90" : ""
-            }`}
-          />
-        </button>
-      </div>
-      <div className="acc-panel" data-open={open}>
-        <div className="acc-panel-inner">
-          <div className="flex flex-col gap-4 pt-2">{children}</div>
-        </div>
+export function ToolDelta({ additions = 0, deletions = 0 }: { additions?: number; deletions?: number }) {
+  return additions > 0 || deletions > 0 ? <span className="tool-delta">
+    {additions > 0 && <span className="tool-added">+{additions}</span>}
+    {deletions > 0 && <span className="tool-deleted">−{deletions}</span>}
+  </span> : null;
+}
+
+export function ToolGroupRow({ group, t, open, located, onChange, onJump, renderRow }: {
+  group: ToolGroup;
+  t: Translate;
+  open: boolean;
+  located: boolean;
+  onChange: (value: boolean) => void;
+  onJump: (key: string, where: ToolDestination) => void;
+  renderRow: (entry: ToolEntry, back: () => void) => ReactNode;
+}) {
+  const toggle = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  const { entries, category } = group;
+  const { running, waiting, failure, cancellation, failed, cancelled, preview, approval, precheck, ...delta } = summarize(entries);
+  const Icon = icons[category];
+  const name = (category === "repeated" && entries[0]?.row.toolName) || t("tool.group." + category);
+  const meta = t("tool.group.count").replace("{n}", String(entries.length)).replace("{name}", () => name);
+  const back = () => {
+    onChange(false);
+    toggle.current?.focus();
+  };
+  const flag = (kind: string, entry: ToolEntry, Badge: typeof CircleX, jump: string, text: string) => {
+    const label = t(jump) + " · " + text;
+    return <button type="button" className="tool-flag" data-kind={kind} data-testid={"tool-group-" + kind}
+      aria-label={label} title={label} aria-controls={id}
+      onClick={() => onJump(entry.key, kind === "approval" || kind === "precheck" ? "approval" : "result")}>
+      <Badge size={13} strokeWidth={1.5} aria-hidden />{text}
+    </button>;
+  };
+  return <section className="group/tool-group tool-group" data-testid="tool-group" data-group-id={group.id}
+    data-category={category} data-size={entries.length} data-located={located || undefined}
+    onKeyDown={event => {
+      if (!open || !escapeTool(event)) return;
+      event.preventDefault();
+      back();
+    }}>
+    <div className="tool-group-header">
+      <button type="button" ref={toggle} className="tool-group-toggle" data-testid="tool-group-toggle"
+        aria-label={meta} aria-expanded={open} aria-controls={id} title={name + " (" + entries.length + ")"}
+        onClick={() => onChange(!open)}>
+        <Icon size={16} strokeWidth={1.5} aria-hidden />
+        <span className={running ? "truncate animated-gradient-text" : "truncate"}>{name}</span>
+        <span className="tool-group-count">{entries.length}</span>
+        <ToolDelta {...delta} />
+        <span className="tool-arrow" aria-hidden
+          title={t(open ? "tool.group.collapse" : "tool.group.expand").replace("{name}", () => name)}>
+          <ChevronRight size={14} strokeWidth={1.5} />
+        </span>
+      </button>
+      <div className="tool-flags">
+        {failure && flag("failed", failure, CircleX, "tool.group.jumpFailed",
+          t("tool.group.failures").replace("{n}", String(failed)))}
+        {cancellation && flag("cancelled", cancellation, CircleSlash, "tool.group.jumpCancelled",
+          t("tool.group.cancellations").replace("{n}", String(cancelled)))}
+        {running > 0 && <span className="tool-working" data-testid="tool-group-running">
+          <LoaderCircle size={13} strokeWidth={1.5} aria-hidden />
+          {t("tool.group.running").replace("{n}", String(running))}
+        </span>}
+        {waiting > 0 && <span className="tool-note">{t("tool.group.waiting").replace("{n}", String(waiting))}</span>}
+        {approval && flag("approval", approval, ShieldCheck, "tool.group.jumpApproval", t("tool.group.approval"))}
+        {precheck && precheck !== approval && flag(approval ? "precheck" : "approval", precheck, ShieldCheck,
+          "tool.group.jumpPrecheck", t("tool.group.precheck"))}
+        {preview && flag("preview", preview, FileImage, "tool.group.jumpPreview", t("tool.group.preview"))}
       </div>
     </div>
-  );
+    <div id={id} className="acc-panel" data-testid="tool-group-children" data-open={open}
+      aria-hidden={!open} inert={!open}>
+      <div className="acc-panel-inner">
+        {open && <div className="tool-group-body">{entries.map(entry => renderRow(entry, back))}</div>}
+      </div>
+    </div>
+  </section>;
 }

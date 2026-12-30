@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ToolGroupRow } from "./ToolGroupRow";
 import { ToolTimeline } from "./ToolRow";
 import type { ToolGroupingOptions } from "./toolGrouping";
 import type { ToolRowModel } from "./toolRows";
@@ -30,37 +29,30 @@ const reads: ToolRowModel[] = [
 ];
 
 describe("ToolGroupRow", () => {
-  it("标题行：类别图标 + 英文类别名 + 行数，默认收起", () => {
-    const { container } = render(
-      <ToolGroupRow t={t} category="explore" count={3} running={false}>
-        <div>rows</div>
-      </ToolGroupRow>,
-    );
+  it("标题行：类别图标 + 类别名 + 行数，默认收起", () => {
+    const { container } = render(<ToolTimeline t={t} rows={reads} grouping={ALL_ON} />);
     expect(screen.getByText("探索")).toBeTruthy();
     expect(screen.getByText("3")).toBeTruthy();
     expect(container.querySelector(".acc-panel")?.getAttribute("data-open")).toBe("false");
   });
 
   it("点击标题区展开手风琴渲染子行，chevron 同步开合", () => {
-    const { container } = render(
-      <ToolGroupRow t={t} category="terminal" count={2} running={false}>
-        <div>inner rows</div>
-      </ToolGroupRow>,
-    );
+    const rows = ["inner rows", "second"].map(title =>
+      row({ id: title, toolName: "Bash", verbKey: "tool.verb.bash", title }));
+    const { container } = render(<ToolTimeline t={t} rows={rows} grouping={ALL_ON} />);
+    expect(screen.getAllByRole("button")).toHaveLength(1);
     fireEvent.click(screen.getByTitle("终端 (2)"));
     expect(container.querySelector(".acc-panel")?.getAttribute("data-open")).toBe("true");
     expect(screen.getByText("inner rows")).toBeTruthy();
-    // chevron 钮收起
+    // chevron 与标题共用同一个按钮。
+    expect(screen.getByTitle("收起终端").closest("button")).toBe(screen.getByTitle("终端 (2)"));
     fireEvent.click(screen.getByTitle("收起终端"));
     expect(container.querySelector(".acc-panel")?.getAttribute("data-open")).toBe("false");
   });
 
   it("组内有运行中行时类别名走渐变文字", () => {
-    const { container } = render(
-      <ToolGroupRow t={t} category="changes" count={2} running>
-        <div />
-      </ToolGroupRow>,
-    );
+    const rows = ["a", "b"].map(id => row({ id, toolName: "Edit", verbKey: "tool.verb.edit", running: true }));
+    const { container } = render(<ToolTimeline t={t} rows={rows} grouping={ALL_ON} />);
     expect(container.querySelector(".animated-gradient-text")?.textContent).toBe("更改");
   });
 });
@@ -99,7 +91,7 @@ describe("ToolTimeline 分组", () => {
     expect(onOpenSubagent).toHaveBeenCalledWith({ invocationId: "inv-1" });
   });
 
-  it("terminal 组只收非只读命令；只读命令行独立平铺", () => {
+  it("terminal 组保留包括只读命令在内的全部调用，明确展开才渲染原行", () => {
     const rows: ToolRowModel[] = [
       row({ id: "s1", toolName: "Bash", verbKey: "tool.verb.bash", title: "npm test", command: "npm test" }),
       row({ id: "s2", toolName: "Bash", verbKey: "tool.verb.bash", title: "npm run build", command: "npm run build" }),
@@ -107,11 +99,12 @@ describe("ToolTimeline 分组", () => {
     ];
     const { container } = render(<ToolTimeline t={t} rows={rows} grouping={ALL_ON} />);
     expect(screen.getByText("终端")).toBeTruthy();
-    expect(screen.getByText("2")).toBeTruthy();
-    // 只读 ls 行保持独立工具行（组外平铺；标题与收起态命令块各一处文本）。
-    expect(screen.getAllByText("ls").length).toBeGreaterThan(0);
+    expect(screen.getByText("3")).toBeTruthy();
+    expect(screen.queryByText("ls")).toBeNull();
     expect(container.querySelectorAll(".group\\/tool-group")).toHaveLength(1);
-    // 三行全渲染：组内两行 + 组外一行。
+    expect(container.querySelectorAll(".group\\/tool-row")).toHaveLength(0);
+    fireEvent.click(screen.getByTitle("终端 (3)"));
+    expect(screen.getByText("ls")).toBeTruthy();
     expect(container.querySelectorAll(".group\\/tool-row")).toHaveLength(3);
   });
 

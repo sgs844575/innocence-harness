@@ -391,13 +391,12 @@ describe("RightDock 子代理标签", () => {
     );
     expect(screen.getByText("tool.verb.grep")).toBeTruthy();
     expect(screen.getByText("pairedRunTools")).toBeTruthy();
-    // acc-panel 为 CSS 高度动画（内容常驻 DOM），展开态经 aria-expanded 断言；
-    // 结果摘录在 DOM 中且点击后行进入展开态。
-    const row = screen.getByRole("button", { name: /tool\.verb\.grep/ });
-    expect(row.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.getByText("src/a.ts:10")).toBeTruthy();
+    const row = screen.getByRole("button", { name: "tool.preview" });
+    expect(row).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("src/a.ts:10")).toBeNull();
     fireEvent.click(row);
-    expect(row.getAttribute("aria-expanded")).toBe("true");
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("src/a.ts:10")).toBeTruthy();
   });
 
   it("对话视图与主聊天同语言：思考幽灵行 + 等待行 + prompt hover 复制", () => {

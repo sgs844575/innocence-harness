@@ -12,7 +12,7 @@ export type {
   ToolResultImage,
   ToolResultPart,
 } from "./types";
-export { DOCUMENT_PREVIEW_TYPE, textMessage, isContentRef, isPlainText, messageText, toTranscript } from "./types";
+export { DOCUMENT_PREVIEW_TYPE, textMessage, isContentRef, isPlainText, messageText, toTranscript, validToolOutcome } from "./types";
 export type { ChatRequest, Delta, Provider, ToolSpec } from "@innocenceharness/harness-providers";
 export {
   processMessage,

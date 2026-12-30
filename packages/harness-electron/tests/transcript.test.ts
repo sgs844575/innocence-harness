@@ -116,6 +116,19 @@ describe("legacy transcript decoding", () => {
     expect(history[4]?.parts).toEqual([result("next")]);
   });
 
+  it("回放只保留明确且与原错误标志一致的终态，损坏标记不影响原始内容", () => {
+    const result = { type: "toolResult", toolCallId: "x", content: "cancelled" };
+    const parts = canonicalizeHistory([{ role: "user", parts: [
+      { ...result, isError: true, outcome: "aborted" }, { ...result, outcome: "success" },
+      { ...result, isError: true, outcome: "success" }, { ...result, isError: false, outcome: "aborted" },
+      { ...result, isError: true, outcome: "cancelled", previewRef: {} }, { ...result, isError: true },
+    ] }])[0]!.parts;
+    expect(parts.map(part => part.type === "toolResult" && part.outcome)).toEqual([
+      "aborted", "success", undefined, undefined, undefined, undefined,
+    ]);
+    expect(parts.every(part => part.type === "toolResult" && part.content === "cancelled")).toBe(true);
+  });
+
   it("无效或失败的预览降级为文字，不能把附带字节当成旧版独立图片", () => {
     const images = [{ mediaType: "image/png", data: "WQ==" }];
     const result = { type: "toolResult", toolCallId: "x", content: "read", images };

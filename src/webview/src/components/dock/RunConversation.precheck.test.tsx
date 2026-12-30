@@ -45,6 +45,9 @@ describe("子代理工具预审", () => {
       { name: "Read", phase: "result", invocationId: "b", at: 4, result: "denied", isError: true,
         precheck: { decision: "deny", reason: "超出范围", cached: true } },
     ], locale);
+    expect(screen.getByTestId("tool-group-approval")).toHaveTextContent(t("tool.group.precheck"));
+    expect(screen.queryByTestId("permission-precheck")).toBeNull();
+    fireEvent.click(screen.getByTestId("tool-group-toggle"));
     const cards = screen.getAllByTestId("permission-precheck");
     expect(cards).toHaveLength(2);
     expect(cards[0]).toHaveTextContent(t("chat.precheck.allowed"));
@@ -95,6 +98,8 @@ describe("子代理工具预审", () => {
       { name: "Read", phase: "call", at: 5 },
       { name: "Read", phase: "result", at: 6, precheck: { decision: "deny", reason: "无依据" } },
     ]);
+    fireEvent.click(screen.getByTestId("tool-group-approval"));
+    expect(screen.getByTestId("tool-row-approval")).toHaveFocus();
     expect(screen.getByTestId("permission-precheck")).toHaveAttribute("data-precheck-fallback", "error");
     expect(screen.queryByTestId("permission-receipt")).toBeNull();
     expect(screen.queryByText("无依据")).toBeNull();

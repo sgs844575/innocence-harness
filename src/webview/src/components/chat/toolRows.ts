@@ -2,8 +2,10 @@ import { safeSubagentSummary } from "@innocenceharness/harness-agent";
 // 工具行模型（纯函数，可单测）：toolCall/toolResult 配对成紧凑行——
 // 动词（编辑/写入/读取/终端…）+ 标题（文件名/命令）+ 路径 + ±diff 计数。
 import { normalizePermissionPrecheck } from "../../../../shared/permissionRulesIpc";
-import type { MessagePart, PermissionPrecheck, PermissionSource, ToolCallPart, ToolResultPart } from "../../../../shared/ipc";
+import type { MessagePart, PermissionPrecheck, PermissionSource, ToolCallPart, ToolOutcome, ToolResultPart } from "../../../../shared/ipc";
 import { pairToolCalls } from "../../../../shared/toolPairing";
+import { rowKeys, verbKeyFor } from "./toolIdentityView";
+export { verbKeyFor } from "./toolIdentityView";
 
 export const HUMAN_DECISION_SOURCES: ReadonlySet<PermissionSource> = new Set<PermissionSource>([
   "allowOnce", "allowedSession", "denied", "deniedNote", "savedAllow", "savedDeny", "savedDenyNote",
@@ -11,6 +13,11 @@ export const HUMAN_DECISION_SOURCES: ReadonlySet<PermissionSource> = new Set<Per
 
 export interface ToolRowModel {
   id: string;
+  /** 当前展示轨迹内的稳定键，不用作调用或审批凭据。 */
+  rowKey?: string;
+  standalone?: boolean;
+  cancelled?: boolean;
+  waiting?: boolean;
   toolName: string;
   verbKey: string;
   /** 行标题：文件名 / 命令摘要 / 模式。 */
@@ -43,22 +50,6 @@ export interface ToolRowModel {
   command?: string;
   /** todo 清单（todo 工具的展开内容）。 */
   todos?: TodoItem[];
-}
-
-/** 工具名 → 动词 i18n key（时间线工具行与子代理面板轨迹共用）。 */
-export function verbKeyFor(toolName: string): string {
-  const name = toolName.toLowerCase();
-  // 顺序敏感：todowrite 同时含 write/read 子串，todo/task 必须先判。
-  if (name.includes("todo")) return "tool.verb.todo";
-  if (name.includes("task") || name.includes("agent")) return "tool.verb.task";
-  if (name.includes("ask")) return "tool.verb.ask";
-  if (name.includes("edit")) return "tool.verb.edit";
-  if (name.includes("write")) return "tool.verb.write";
-  if (name.includes("read")) return "tool.verb.read";
-  if (name.includes("bash") || name.includes("shell") || name.includes("terminal")) return "tool.verb.bash";
-  if (name.includes("glob")) return "tool.verb.glob";
-  if (name.includes("grep") || name.includes("search")) return "tool.verb.grep";
-  return "tool.verb.default";
 }
 
 function countLines(text: string): number {
@@ -187,16 +178,25 @@ function permissionProjection(call: ToolCallPart, source: PermissionSource | und
   };
 }
 
+function displayState(active: boolean, done: boolean, error?: boolean, outcome?: ToolOutcome) {
+  if (!done) return { running: active, isError: false, ...(!active ? { waiting: true } : {}) };
+  // 与持久化校验一致：终态只细分已证实的失败，矛盾数据不能把成功改为取消。
+  const isError = error === true;
+  return { running: false, isError, ...(isError && outcome === "aborted" ? { cancelled: true } : {}) };
+}
+
 export function buildToolRows(parts: readonly MessagePart[], streaming = false): ToolRowModel[] {
+  const key = rowKeys();
   return pairToolCalls(parts, streaming).map(({ call, result }) => {
     const summary = summarize(call);
+    const state = displayState(streaming, !!result, result?.isError, result?.outcome);
     const precheck = normalizePermissionPrecheck(result?.precheck);
     return {
       ...summary,
-      running: result === undefined,
-      isError: result?.isError === true,
+      rowKey: key(call.id, call.invocationId),
+      ...state,
       resultText: result?.content,
-      ...(summary.verbKey === "tool.verb.read" && result?.previewRef && !result.isError ? { previewRef: result.previewRef } : {}),
+      ...(summary.verbKey === "tool.verb.read" && result?.previewRef && !state.isError ? { previewRef: result.previewRef } : {}),
       ...(result?.permissionSource ? permissionProjection(call, result.permissionSource, result.content, result.permissionNoteStart) : {}),
       ...(precheck ? { precheck, precheckTarget: summary.filePath ?? summary.command ?? summary.title } : {}),
     };
@@ -211,6 +211,10 @@ export interface TodoItem {
 /** 面板轨迹行的最小形状（state/subagentRuns 的 SubagentRunToolRow 同构，
  *  结构化入参避免本模块反向依赖 state 层）。 */
 export interface RunToolRowInput {
+  rowKey?: string;
+  standalone?: boolean;
+  waiting?: boolean;
+  outcome?: ToolOutcome;
   invocationId?: string;
   precheck?: PermissionPrecheck;
   name: string;
@@ -230,19 +234,23 @@ export interface RunToolRowInput {
 /** 子代理运行的轨迹 → 时间线工具行模型（与主聊天同一 ToolRow 渲染）：
  *  有 args 时构造临时 ToolCallPart 走 summarize() 得到动词/文件路径/±diff
  *  计数/展开明细（title 为空回退轨迹摘要），无 args 的旧档案保持简版行：
- *  摘要作标题、未配对 = 运行中、result 摘录作展开内容。 */
-export function runToolsToTimelineRows(tools: readonly RunToolRowInput[]): ToolRowModel[] {
+ *  摘要作标题、未配对按运行状态显示、result 摘录作展开内容。 */
+export function runToolsToTimelineRows(tools: readonly RunToolRowInput[], active = true): ToolRowModel[] {
+  const key = rowKeys();
   return tools.map((tool, index) => {
     const call: ToolCallPart = { type: "toolCall", id: `run-tool-${index}`, toolName: tool.name, args: tool.args ?? {} };
     const summary: Omit<ToolRowModel, "running" | "isError"> = tool.args
       ? summarize(call)
       : { id: call.id, toolName: tool.name, verbKey: verbKeyFor(tool.name), title: "" };
+    const state = displayState(active && !tool.waiting, tool.done, tool.isError, tool.outcome);
     const row: ToolRowModel = {
       ...summary,
       title: summary.title || tool.title || "",
-      running: !tool.done,
-      isError: tool.isError === true,
-      ...(tool.done && summary.verbKey === "tool.verb.read" && tool.previewRef && !tool.isError ? { previewRef: tool.previewRef } : {}),
+      invocationId: tool.invocationId,
+      rowKey: tool.rowKey ?? key(call.id, tool.invocationId),
+      ...(tool.standalone ? { standalone: true } : {}),
+      ...state,
+      ...(tool.done && summary.verbKey === "tool.verb.read" && tool.previewRef && !state.isError ? { previewRef: tool.previewRef } : {}),
       ...(tool.result !== undefined ? { resultText: tool.result } : {}),
     };
     if (!tool.done) return row;
@@ -270,7 +278,7 @@ export function latestTodos(messages: readonly { parts: MessagePart[] }[]): Todo
     const parts = messages[i]!.parts;
     for (let j = parts.length - 1; j >= 0; j -= 1) {
       const part = parts[j]!;
-      if (part.type === "toolCall" && part.toolName.toLowerCase().includes("todo") && Array.isArray(part.args.todos)) {
+      if (part.type === "toolCall" && part.toolName === "TodoWrite" && Array.isArray(part.args.todos)) {
         return (part.args.todos as { content?: unknown; status?: unknown }[])
           .filter((todo) => typeof todo.content === "string")
           .map((todo) => ({

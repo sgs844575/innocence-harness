@@ -6,7 +6,7 @@
 // 跳过不阻断启动。本模块不依赖 Electron（Node 可测）。
 import fs from "node:fs";
 import path from "node:path";
-import { isContentRef } from "@innocenceharness/harness-session";
+import { isContentRef, validToolOutcome } from "@innocenceharness/harness-session";
 import type { SubagentHistoryEntry, SubagentLifecycleEvent } from "../shared/ipc";
 import { safeSubagentSummary } from "@innocenceharness/harness-agent";
 import { archivedSubagentEvent } from "../shared/subagentIpc";
@@ -81,7 +81,11 @@ function historyEntry(raw: unknown, parent?: string): SubagentHistoryEntry | und
     if (typeof value !== "string") return;
     archived[field] = value;
   }
-  return { at, event: archivedSubagentEvent(archived) };
+  const clean = archivedSubagentEvent(archived);
+  if (clean.tool && (clean.tool.phase !== "result" || !validToolOutcome(clean.tool.outcome, clean.tool.isError))) {
+    delete clean.tool.outcome;
+  }
+  return { at, event: clean };
 }
 
 /** 缺文件返回空，读取失败单独告知宿主，不能把不可读的档案误当成空记录。 */

@@ -110,6 +110,18 @@ describe("命令生命周期", () => {
     clean();
   });
 
+  it.each(["timeout", "aborted", "success"])("工具回执沿用已确认的 %s，迟到取消不能改判", async expected => {
+    const work = createBashTool().execute(options, context());
+    await vi.advanceTimersByTimeAsync(expected === "timeout" ? 100 : 1);
+    if (expected === "success") child.emit("close", 0);
+    controller.abort();
+    if (expected !== "success") child.emit("close", null);
+    const result = await work;
+    expect(result.isError).toBe(expected !== "success");
+    expect(result.outcome).toBe(expected === "success" ? undefined : expected);
+    clean();
+  });
+
   it("启动调用内同步触发的中止也会终止本次进程", async () => {
     launch.mockReset().mockImplementationOnce(() => { controller.abort(); return child; }).mockReturnValue(helper);
     const work = runCommand({ ...options, signal: controller.signal });

@@ -29,6 +29,35 @@ vi.mock("./logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.f
 import { createRuntimeHooks, cancelPendingAsks, QUESTION_AUTO_CONTINUE_TIMEOUT_MS, type PendingPermissionRegistry } from "./runtimeHooks";
 
 describe("runtime completion bridge", () => {
+  it.each(["success", "error", "aborted", "timeout", "unstable"] as const)("实况工具终态 %s 原样通知并保存", outcome => {
+    const hooks = createRuntimeHooks(new Map());
+    hooks.onTool("s", "assistant", {
+      type: "toolResult", toolCallId: "same", invocationId: "once", durationMs: 5,
+      content: "cancelled", outcome, isError: outcome !== "success",
+    });
+    const part = state.messages.get("assistant")!.parts.pop();
+    expect(part).toMatchObject({ outcome, invocationId: "once", isError: outcome !== "success" });
+    expect(state.send).toHaveBeenLastCalledWith(IPC.chatTool, { sessionId: "s", messageId: "assistant", part });
+  });
+
+  it.each(["instance", "", " invalid ", undefined])("权限原卡只携带真实有效的执行编号 %j", async invocationId => {
+    const pending: PendingPermissionRegistry = new Map();
+    const hooks = createRuntimeHooks(pending);
+    const response = hooks.askPermission("s", "m", {
+      requestId: "ask", call: {
+        toolCallId: "model", toolName: "Write", invocationId,
+        resource: { action: "write", kind: "path", scope: "x" }, args: { invocationId: "untrusted" },
+      },
+    });
+    const event = pending.get("ask")!.event;
+    const delivered = state.send.mock.calls.at(-1)!;
+    pending.get("ask")!.finish("deny");
+    await response;
+    expect(delivered).toEqual([IPC.chatPermission, event]);
+    if (invocationId === "instance") expect(event.invocationId).toBe(invocationId);
+    else expect(event).not.toHaveProperty("invocationId");
+  });
+
   it("keeps stored image references in live messages and events without inline bytes", () => {
     const hooks = createRuntimeHooks(new Map());
     const previewRef = { key: `sha256:${"1".repeat(64)}`, mediaType: "image/png", byteLength: 3 };

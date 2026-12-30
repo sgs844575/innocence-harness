@@ -23,6 +23,7 @@ import { formatUnknownError, type AttachmentResolver, type TraceAdapter } from "
 import { appendPendingInputs, type PendingInputMailbox } from "./pending-inputs";
 import { TurnUsage, type StepUsage } from "./turn-usage";
 import { createStepRunner } from "./provider-step";
+import { ModelStepOutput } from "./model-step";
 import { appendInput, appendResults, ResultReceipts, type InputReceipt } from "./append-receipts";
 
 export interface LoopOptions {
@@ -125,6 +126,7 @@ export async function runLoop(
    *  stripped from finalText (the model's own answer text). */
   let terminalBlock: string | undefined;
   const requestStep = createStepRunner(opts, turnUsage);
+  let output: ModelStepOutput | undefined;
 
   try {
     // 无轮次上限：循环由模型的自然收尾（无工具调用的文本结论）、中止信号
@@ -143,7 +145,8 @@ export async function runLoop(
       // 持久化监听器须在压缩替换历史前捕获所有已入账的引导消息。
       onEvent({ type: "turnStart", turn });
 
-      const response = await requestStep(history);
+      output = new ModelStepOutput(onEvent);
+      const response = await requestStep(history, output);
       if (!response) {
         aborted = true;
         break;
@@ -152,12 +155,13 @@ export async function runLoop(
       lastPrimary = response.primary;
       if (step.metadata) stepMetadata.push(step.metadata);
       if (step.aborted) {
+        output.drain();
         aborted = true;
         break;
       }
       if (step.error) {
         terminalError = true;
-        terminalBlock = appendTerminalError(history, step.parts, step.error, onEvent, isChildRun);
+        terminalBlock = appendTerminalError(history, output, step.error, onEvent, isChildRun);
         onEvent({ type: "error", message: step.error, fatal: true });
         break;
       }
@@ -276,7 +280,7 @@ export async function runLoop(
           resultParts[index] = {
             type: "toolResult",
             toolCallId: part.id,
-            ...(isChildRun ? {} : { invocationId }),
+            ...(isChildRun ? {} : { invocationId, outcome }),
             content: modelContent,
             ...(images && images.length > 0 ? { images } : {}),
             ...preview,
@@ -305,6 +309,7 @@ export async function runLoop(
           call: { toolName: part.toolName, args: structuredClone(item.args) },
           invocationId,
         });
+        output.afterCall();
 
         // Stopped mid-turn: fail the remaining calls closed without touching
         // the permission chain — a stopped run must never prompt again. The
@@ -443,10 +448,13 @@ export async function runLoop(
                   : item.tool!.execute(structuredClone(item.args), ctx),
               },
             );
+            // 主动收尾的工具可能返回部分输出。只认工具明确标记的中止或超时，不能用迟到的停止改判。
+            const { outcome, isError } = result;
+            const failure = outcome === "aborted" || outcome === "timeout" ? outcome : "error";
             finish(
               result.content,
-              result.isError === true,
-              result.isError === true ? "error" : "success",
+              isError === true,
+              isError === true ? failure : "success",
               { images: result.images, previewRef: result.previewRef },
             );
             appends.track(resultParts[index], receipts);
@@ -469,12 +477,13 @@ export async function runLoop(
       appendResults(history, resultParts, receipts);
     }
   } catch (err) {
+    output?.drain();
     if (isAbortError(err)) {
       aborted = true;
     } else {
       terminalError = true;
       const message = formatUnknownError(err);
-      terminalBlock = appendTerminalError(history, [], message, onEvent, isChildRun);
+      terminalBlock = appendTerminalError(history, undefined, message, onEvent, isChildRun);
       onEvent({
         type: "error",
         message,
@@ -522,13 +531,13 @@ export async function runLoop(
  * answer-text views. */
 function appendTerminalError(
   history: Message[],
-  streamedParts: readonly MessagePart[],
+  output: ModelStepOutput | undefined,
   error: string,
   onEvent: HarnessEventListener,
   isChildRun: boolean,
 ): string {
   const block = `\n\n> ⚠️ ${error}\n`;
-  const completeParts = structuredClone([...streamedParts]);
+  const completeParts = structuredClone(output?.parts ?? []);
   // 响应中断时尚未进入工具准备阶段，已收到的每次调用仍需独立的失败回执。
   const failed = completeParts.filter((part): part is ToolCallPart => part.type === "toolCall").map((call) => {
     const invocationId = nextInvocationId();
@@ -536,7 +545,7 @@ function appendTerminalError(
     const result: ToolResultPart = {
       type: "toolResult",
       toolCallId: call.id,
-      ...(isChildRun ? {} : { invocationId }),
+      ...(isChildRun ? {} : { invocationId, outcome: "error" }),
       content: `模型响应在工具调用执行前失败：${error}`,
       isError: true,
     };
@@ -550,6 +559,7 @@ function appendTerminalError(
   history.push({ role: "user", parts: failed.map(({ result }) => result) });
   for (const { call, invocationId, result } of failed) {
     onEvent({ type: "toolCall", id: call.id, invocationId, call: { toolName: call.toolName, args: call.args } });
+    output?.afterCall();
     onEvent({
       type: "toolResult",
       toolCallId: call.id,

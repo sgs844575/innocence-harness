@@ -30,6 +30,13 @@ async function scenario(provider: Provider, child = false) {
     async execute({ path }, ctx) {
       if (path === "slow") await slow;
       executed.set(ctx.scope.invocationId, String(path));
+      if (path === "timeout") return { content: "unavailable", isError: true, outcome: "timeout" };
+      if (path === "error") return { content: "AbortError: cancelled", isError: true };
+      if (path === "interrupted") {
+        controller.abort();
+        return { content: "partial output", isError: true, outcome: "aborted" };
+      }
+      if (path === "late") controller.abort();
       return { content: String(path) };
     },
   });
@@ -68,14 +75,36 @@ async function scenario(provider: Provider, child = false) {
   expect(results.map((event) => event.invocationId).sort()).toEqual([...ids].sort());
   if (child) {
     expect(JSON.stringify(history)).not.toContain("invocationId");
+    expect(savedResults.every(result => !("outcome" in result))).toBe(true);
   } else {
     expect(savedCalls.map((part) => part.invocationId)).toEqual(ids);
     expect(savedResults.map((part) => part.invocationId)).toEqual(ids);
+    expect(savedResults.map(part => part.outcome)).toEqual(ids.map(id =>
+      results.find(event => event.invocationId === id)!.outcome));
   }
   return { calls, results, permissions, asks, executed, savedResults, ids };
 }
 
 describe("工具调用实例关联", () => {
+  it.each([
+    ["interrupted", "aborted"], ["late", "success"], ["timeout", "timeout"], ["error", "error"],
+  ])("工具主动返回 %s 时只采用实际终态，正文和迟到的信号不改变结论", async (path, outcome) => {
+    let sent = false;
+    const run = await scenario({
+      id: "scripted",
+      async *chat() {
+        if (!sent) {
+          sent = true;
+          yield call(path);
+        } else yield { type: "text", text: "done" };
+      },
+    });
+    expect(run.results).toMatchObject([{ outcome }]);
+    expect(run.savedResults).toMatchObject([{ outcome }]);
+    expect(run.executed.size).toBe(1);
+    expect(run.asks).toHaveLength(1);
+  });
+
   it("同批与跨步重号，结果乱序、拒绝附注和人工回执按实例对应，模型仍使用原编号", async () => {
     let step = 0;
     let requestParts: Message["parts"] = [];
@@ -104,6 +133,7 @@ describe("工具调用实例关联", () => {
     expect(savedResults.map((part) => part.content.includes("only denied"))).toEqual([false, true, false, false]);
     expect(executed).toEqual(new Map([[ids[0], "slow"], [ids[2], "fast"], [ids[3], "last"]]));
     expect(requestParts.some((part) => "invocationId" in part)).toBe(false);
+    expect(requestParts.some((part) => "outcome" in part)).toBe(false);
     expect(requestParts.filter((p) => p.type === "toolCall").map((p) => p.id)).toEqual(Array(4).fill("repeat"));
     expect(requestParts.filter((p) => p.type === "toolResult").map((p) => p.toolCallId)).toEqual(Array(4).fill("repeat"));
   });

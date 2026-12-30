@@ -103,6 +103,20 @@ beforeEach(() => {
 });
 
 describe("宿主设置恢复", () => {
+  it("分组开关独立跨设置桥保存，旧文件偏好不随新增开关或整轮摘要变动", async () => {
+    host.read.mockResolvedValue(JSON.stringify(saved));
+    await initHarness();
+    await expect(read()).resolves.toMatchObject({ groupFileChanges: false, groupRepeatedTools: true });
+    await invoke(IPC.settingsSet, { groupRepeatedTools: false });
+    await invoke(IPC.settingsSet, { aggregateResponse: true });
+    const persisted = host.write.mock.calls.at(-1)![1] as string;
+    const preferences = { groupFileChanges: false, groupRepeatedTools: false, aggregateResponse: true };
+    expect(JSON.parse(persisted)).toMatchObject(preferences);
+    host.read.mockResolvedValue(persisted);
+    await initHarness();
+    await expect(read()).resolves.toMatchObject(preferences);
+  });
+
   it("按完整会话计量快照播种，内部累计不经查询接口暴露", async () => {
     const snapshot = {
       inputTokens: 0, cacheOnly: true,

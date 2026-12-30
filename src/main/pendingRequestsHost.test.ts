@@ -226,6 +226,7 @@ describe("提问归属与取消", () => {
     f.receipt("second", { kind: "main" }, "two", "other");
     await flush();
     expect(f.send.mock.calls[0]![0]).toMatchObject({ messageId: "parent-a", origin: { childId: "child" } });
+    expect(f.send.mock.calls[0]![0]).not.toHaveProperty("invocationId");
     expect(f.requests.list().items).toMatchObject([{ source: "subagent", childId: "child", taskId: "task" }]);
     controller.abort();
     await expect(child).rejects.toMatchObject({ name: "AbortError" });

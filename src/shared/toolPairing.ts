@@ -7,18 +7,18 @@ interface ToolPair {
 }
 
 /** 同一个键下重复的调用或回执无法区分，撤销先前的配对。孤立回执不留给未来调用。 */
-function uniquePairs() {
-  const slots = new Map<string, ToolPair | null>();
+export function uniquePairs<T = ToolResultPart>() {
+  const slots = new Map<string, { result?: T } | null>();
   return {
-    open(key: string, pair: ToolPair) {
+    open(key: string, pair: { result?: T }) {
       const previous = slots.get(key);
       if (previous) delete previous.result;
       slots.set(key, previous === undefined ? pair : null);
     },
-    close(key: string, result: ToolResultPart) {
+    close(key: string, result: T) {
       const pair = slots.get(key);
       if (!pair) return;
-      if (!pair.result) pair.result = result;
+      if (pair.result === undefined) pair.result = result;
       else {
         delete pair.result;
         slots.set(key, null);
@@ -28,14 +28,14 @@ function uniquePairs() {
 }
 
 /** 旧实况中先返回的结果不代表整批已完成，同号调用全部结束后才能安全复用编号。 */
-function liveLegacyPairs() {
-  const slots = new Map<string, { active: number; pair?: ToolPair }>();
+export function liveLegacyPairs<T = ToolResultPart>() {
+  const slots = new Map<string, { active: number; pair?: { result?: T } }>();
   return {
-    open(key: string, pair: ToolPair) {
+    open(key: string, pair: { result?: T }) {
       const active = slots.get(key)?.active ?? 0;
       slots.set(key, { active: active + 1, pair: active === 0 ? pair : undefined });
     },
-    close(key: string, result: ToolResultPart) {
+    close(key: string, result: T) {
       const slot = slots.get(key);
       if (!slot) return;
       if (slot.pair) {
@@ -89,7 +89,7 @@ export function pairToolCalls(parts: readonly MessagePart[], streaming = false):
     const key = keyed && valid ? JSON.stringify([id, part.invocationId]) : id;
     const index = keyed ? instances : active ?? legacy;
     if (part.type === "toolCall") {
-      const pair = { call: part };
+      const pair: ToolPair = { call: part };
       pairs.push(pair);
       if (valid) index.open(key, pair);
     } else {

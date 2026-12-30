@@ -49,7 +49,11 @@ describe("工具回执与快照关联", () => {
   it.each([true, false])("旧实况调用重叠时，直到所有重号结果到达才可重新配对，流式 %s", (streaming) => {
     const reply = (name: string) => ({ ...result(name), ...(streaming ? {} : { durationMs: 1 }) });
     const parts = [call("slow"), call("fast"), reply("fast"), call("later"), reply("slow")];
-    expect(buildToolRows(parts, streaming).every((row) => row.running)).toBe(true);
+    for (const row of buildToolRows(parts, streaming)) {
+      expect(row.running).toBe(streaming);
+      expect(!!row.waiting).toBe(!streaming);
+      expect(row.resultText).toBeUndefined();
+    }
     const complete = buildToolRows([...parts, reply("later"), call("next"), reply("next")], streaming);
     expect(complete.map((row) => row.resultText)).toEqual([undefined, undefined, undefined, "next"]);
   });
@@ -85,7 +89,8 @@ describe("工具回执与快照关联", () => {
   ];
   it.each(invalid)("%s 时不猜测结果目标", (_, parts) => {
     for (const row of buildToolRows(parts)) {
-      expect(row.running).toBe(true);
+      expect(row.running).toBe(false);
+      expect(row.waiting).toBe(true);
       expect(row.resultText).toBeUndefined();
       expect(row.permissionSource).toBeUndefined();
     }

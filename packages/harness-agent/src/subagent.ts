@@ -1,7 +1,7 @@
 // Subagent spawning primitive. The kernel owns session construction, so it
 // provides the spawner; plugin-subagent's Task tool is a thin consumer.
 
-import type { ExecutionScope } from "@innocenceharness/harness-tools";
+import type { ExecutionScope, ToolOutcome } from "@innocenceharness/harness-tools";
 import type { TurnCompletion } from "@innocenceharness/harness-providers";
 import type { ContentRef, Message } from "@innocenceharness/harness-session";
 
@@ -16,6 +16,7 @@ export type SubagentStatus = "started" | "running" | "completed" | "failed" | "c
 export interface SubagentToolActivity {
   name: string;
   phase: "call" | "result";
+  outcome?: ToolOutcome;
   /** 子代理内部单次工具执行的编号，与派生它的 parentInvocationId 分开。 */
   invocationId?: string;
   isError?: boolean;
@@ -76,7 +77,7 @@ export type SubagentChildEvent =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
   | { type: "toolCall"; name: string; invocationId?: string; args?: Record<string, unknown> }
-  | { type: "toolResult"; name: string; invocationId?: string; isError: boolean; result?: string; previewRef?: ContentRef }
+  | { type: "toolResult"; name: string; invocationId?: string; isError: boolean; outcome?: ToolOutcome; result?: string; previewRef?: ContentRef }
   | { type: "error"; error: string };
 
 export type SubagentChildEventListener = (event: SubagentChildEvent) => void;

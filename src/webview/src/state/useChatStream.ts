@@ -1,5 +1,5 @@
 // 会话聊天流：按激活会话装载消息 + 订阅流式事件进 reducer。
-import { useCallback, useEffect, useReducer, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef } from "react";
 import type {
   AttachmentPart,
   ChatQuestionResponse,
@@ -73,6 +73,8 @@ export function useChatStream({
   // 恢复的消息编号可能跨会话重复。目标历史返回前不能用来源消息执行编辑或分叉。
   const { historyLoading, historyRecovery, restoreAfterResend, receiveUsage, receiveReply } = useChatHistory(activeId, dispatch);
   const state = historyLoading ? initialChatStreamState : stream;
+  useLayoutEffect(() => permissionLifecycle?.childQuestions.observe(activeId, state.question),
+    [permissionLifecycle, activeId, state.question]);
   const activeIdRef = useRef(activeId);
   const visit = useRef(0);
   if (activeIdRef.current !== activeId) visit.current++;

@@ -70,7 +70,7 @@ describe("buildToolRows", () => {
       expect(rows[0]).toMatchObject({ filePath: "a", isError: true });
       expect(rows[0]!.previewRef).toBeUndefined();
       expect(rows[1]).toMatchObject({ filePath: "b", previewRef, isError: false });
-      expect(groupToolRows(rows, { explore: true, changes: true, terminal: true }).map((item) => item.kind)).toEqual(["row", "row"]);
+      expect(groupToolRows(rows, { explore: true, changes: true, terminal: true })).toMatchObject([{ kind: "group", category: "explore", rows }]);
     }
   });
 
@@ -84,13 +84,13 @@ describe("buildToolRows", () => {
     expect(rows[1]).toMatchObject({ previewRef, filePath: "second.png", running: false });
   });
 
-  it("编辑行：文件名 + 目录 + ±行数；无结果 = 运行中", () => {
+  it("编辑行：文件名 + 目录 + ±行数；流式无结果 = 运行中", () => {
     const parts: MessagePart[] = [
       { type: "toolCall", id: "c1", toolName: "Edit", args: { file_path: "D:/x/src/app.css", old_string: "a\nb", new_string: "a\nc\nd" } },
       { type: "toolResult", toolCallId: "c1", content: "done", isError: false, durationMs: 12 },
       { type: "toolCall", id: "c2", toolName: "Bash", args: { command: "npm test" } },
     ];
-    const rows = buildToolRows(parts);
+    const rows = buildToolRows(parts, true);
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({
       verbKey: "tool.verb.edit",
@@ -381,4 +381,47 @@ describe("latestTodos", () => {
   it("没有 todo 调用时为空", () => {
     expect(latestTodos([{ parts: [{ type: "text", text: "x" }] as MessagePart[] }])).toEqual([]);
   });
+});
+
+
+it("只投影真实工具和明确的取消，历史缺报保持等待，回执乱序不改变身份", () => {
+  const parts: MessagePart[] = ["mcp__a__task", "memory_write", "dsh__b__read", "Bash", "Read"].map((toolName, i) => ({
+    type: "toolCall", id: "repeat", toolName, args: { path: "/same" }, invocationId: "run-" + i,
+  }));
+  parts.push(
+    { type: "toolResult", toolCallId: "repeat", invocationId: "run-3", isError: true, content: "stop", outcome: "aborted" },
+    { type: "toolResult", toolCallId: "repeat", invocationId: "run-2", isError: true, content: "aborted" },
+    { type: "toolResult", toolCallId: "repeat", invocationId: "run-1", isError: true, content: "aborted", outcome: "timeout" },
+  );
+  const rows = buildToolRows(parts);
+  expect(rows.slice(0, 3).map(row => row.verbKey)).toEqual(Array(3).fill("tool.verb.default"));
+  expect(rows.slice(0, 3).every(row => !row.filePath && !row.cancelled)).toBe(true);
+  expect(rows[3]).toMatchObject({ cancelled: true, running: false, resultText: "stop" });
+  expect(rows[4]).toMatchObject({ waiting: true, running: false });
+  expect(new Set(rows.map(row => row.rowKey)).size).toBe(5);
+  expect(rows.map(row => row.rowKey)).toEqual(buildToolRows(parts.slice(0, 5), true).map(row => row.rowKey));
+});
+
+it("不从工具名子串推测待办，旧编号复用逐次保留独立调用", () => {
+  const parts: MessagePart[] = [0, 1, 2].map(() => ({
+    type: "toolCall", id: "same", toolName: "mcp__x__todo", args: { todos: [{ content: "Injected" }] },
+  }));
+  expect(latestTodos([{ parts }])).toEqual([]);
+  expect(new Set(buildToolRows(parts).map(row => row.rowKey)).size).toBe(3);
+});
+
+it("损坏的终态不覆盖明确的回执成功或失败，主会话和子轨迹保持一致", () => {
+  for (const outcome of ["aborted", "error", "timeout", "unstable"] as const) {
+    const [main] = buildToolRows([
+      { type: "toolCall", toolName: "Bash", id: "x", args: {} },
+      { type: "toolResult", toolCallId: "x", content: "ok", isError: false, outcome },
+    ]);
+    const [child] = runToolsToTimelineRows([{ name: "Bash", at: 0, done: true, isError: false, outcome }]);
+    for (const row of [main, child]) {
+      expect(row?.isError).toBe(false);
+      expect(row?.cancelled).toBeUndefined();
+    }
+  }
+  const [invalid] = runToolsToTimelineRows([{ name: "Bash", at: 0, done: true, isError: true, outcome: "success" }]);
+  expect(invalid?.isError).toBe(true);
 });
