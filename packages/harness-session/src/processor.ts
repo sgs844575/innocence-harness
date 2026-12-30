@@ -2,6 +2,10 @@ import type { Provider } from "@innocenceharness/harness-providers";
 import type { Message } from "./types";
 
 export interface MessageProcessorContext {
+  /** 实际发起本轮的子代理。不能从父调用编号推断。 */
+  readonly childId?: string;
+  /** 只登记本处理器追加的原片段。执行循环实际入账且文字未变时才通知。 */
+  readonly onInputAppended?: (part: { type: "text"; text: string }, ack: () => void) => void;
   signal: AbortSignal;
   provider: Provider;
   scope: {
@@ -30,6 +34,17 @@ export interface MessageProcessor {
   process(message: Message, context: MessageProcessorContext): Promise<Message>;
 }
 
+// 处理器可能保留登记函数。返回时断开转发，后续处理器不能替它补登。
+function inputRegistration(forward: MessageProcessorContext["onInputAppended"]) {
+  const register: NonNullable<typeof forward> = (part, ack) => {
+    if (!forward) return;
+    try {
+      void Promise.resolve(forward(part, ack)).catch(() => {});
+    } catch { /* 观察失败不改变处理结果 */ }
+  };
+  return { register, close() { forward = undefined; } };
+}
+
 export async function processMessage(
   message: Message,
   processors: readonly MessageProcessor[],
@@ -41,7 +56,16 @@ export async function processMessage(
 
   let current = message;
   for (const { processor } of ordered) {
-    current = await processor.process(current, context);
+    if (!context.onInputAppended) {
+      current = await processor.process(current, context);
+      continue;
+    }
+    const registration = inputRegistration(context.onInputAppended);
+    try {
+      current = await processor.process(current, { ...context, onInputAppended: registration.register });
+    } finally {
+      registration.close();
+    }
   }
   return current;
 }

@@ -1,5 +1,5 @@
 import { textMessage, type Message } from "@innocenceharness/harness-session";
-import type { RunLoopFunction } from "@innocenceharness/harness-agent-loop";
+import type { LoopRunOptions, RunLoopFunction } from "@innocenceharness/harness-agent-loop";
 import type { ExecutionScopeIdentity } from "@innocenceharness/harness-tools";
 import type { PermissionOrigin } from "@innocenceharness/harness-permissions";
 import type { SessionKernel } from "./session-kernel";
@@ -22,8 +22,18 @@ export async function executeSessionRun(
   abort: AbortController,
   permissionOrigin?: PermissionOrigin,
 ) {
-  const processed = await kernel.services.session.processUserInput(canonical, abort.signal);
+  const childId = permissionOrigin?.kind === "subagent" ? permissionOrigin.childId : undefined;
+  const inputReceipts: NonNullable<LoopRunOptions["inputReceipts"]> = [];
+  const processed = await kernel.services.session.processUserInput(canonical, abort.signal, {
+    ...(childId ? { childId } : {}),
+    onInputAppended(part, ack) {
+      if (part?.type === "text" && typeof part.text === "string" && typeof ack === "function") {
+        inputReceipts.push({ part, expected: part.text, ack });
+      }
+    },
+  });
   return loop(processed, {
+    ...(inputReceipts.length ? { inputReceipts } : {}),
     signal: abort.signal,
     scope: runScope,
     ...(permissionOrigin ? { permissionOrigin } : {}),

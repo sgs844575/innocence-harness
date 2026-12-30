@@ -8,8 +8,7 @@
 // and the bounded detail; failures degrade to short warning lines.
 // The stop-face section (batch 5) is deliberately outside that envelope
 // discipline: the session is over when it fires, so its lines are host log
-// copy only — command output is summarized to the log and never injected
-// anywhere.
+// copy only. They omit command arguments and process output.
 import type { HookDefinition } from "./config";
 import type { HookRunResult } from "./runner";
 
@@ -165,55 +164,16 @@ export function appendHookNote(content: string, output: string): string {
   return content.length > 0 ? `${content}\n${note}` : note;
 }
 
-// ---------------------------------------------------------------------------
-// Stop face (batch 5): the sessionStop event has no conversation left to
-// address — the session is being torn down, command output is discarded
-// rather than injected, and every line below is host LOG copy, never a
-// model-facing block. The budget for one excerpt of a finished stop
-// command's output.
-const STOP_LOG_EXCERPT_CHARS = 200;
-
-/** Collapses one output excerpt to a single bounded log-friendly line. */
-function stopExcerpt(output: string): string {
-  const flat = output.trim().replace(/\s+/g, " ");
-  if (flat.length <= STOP_LOG_EXCERPT_CHARS) return flat;
-  return `${flat.slice(0, STOP_LOG_EXCERPT_CHARS)}...`;
+// 会话结束的日志只保留命令短名与退出信息，永远不记录进程输出。
+export function formatStopHookSummary(command: string, _output?: string): string {
+  return `stop command "${command}" completed`;
 }
 
-/**
- * Info line for one finished stop command: names the command and carries a
- * flattened excerpt of its output so operators can see what a teardown
- * sweep printed without the conversation ever receiving it.
- */
-export function formatStopHookSummary(command: string, output: string): string {
-  const excerpt = stopExcerpt(output);
-  return excerpt.length > 0
-    ? `stop command "${command}" completed; output excerpt: ${excerpt}`
-    : `stop command "${command}" completed without output`;
-}
-
-/**
- * Warn line for one stop command that did not finish cleanly. A non-zero
- * exit names the status (an explicit refusal has no conversation to block,
- * so it is only reported); a deadline kill or spawn failure names that
- * instead. Teardown is never delayed or failed by any of these.
- */
 export function formatStopHookFailure(command: string, result: HookRunResult): string {
-  if (result.timedOut) {
-    return `stop command "${command}" was killed at its deadline`;
-  }
-  if (result.aborted) {
-    return `stop command "${command}" was aborted mid-run`;
-  }
-  const excerpt = stopExcerpt(result.output);
-  if (typeof result.exitCode === "number") {
-    return excerpt.length > 0
-      ? `stop command "${command}" exited ${result.exitCode}: ${excerpt}`
-      : `stop command "${command}" exited ${result.exitCode} without output`;
-  }
-  return excerpt.length > 0
-    ? `stop command "${command}" could not start: ${excerpt}`
-    : `stop command "${command}" could not start`;
+  if (result.timedOut) return `stop command "${command}" was killed at its deadline`;
+  if (result.aborted) return `stop command "${command}" was aborted mid-run`;
+  if (Number.isSafeInteger(result.exitCode) && result.exitCode !== 0) return `stop command "${command}" exited ${result.exitCode}`;
+  return `stop command "${command}" failed`;
 }
 
 /**

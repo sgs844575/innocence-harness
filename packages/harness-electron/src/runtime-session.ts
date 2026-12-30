@@ -155,6 +155,7 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
       routeId,
       taskId: taskId || undefined,
       messageId,
+      currentMessageId: () => host.attribution.currentMessageId(owner),
       origin: { ...origin },
       buildSignal: context.buildSignal,
       settings,

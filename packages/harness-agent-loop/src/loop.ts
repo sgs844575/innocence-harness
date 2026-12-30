@@ -23,8 +23,11 @@ import { formatUnknownError, type AttachmentResolver, type TraceAdapter } from "
 import { appendPendingInputs, type PendingInputMailbox } from "./pending-inputs";
 import { TurnUsage, type StepUsage } from "./turn-usage";
 import { createStepRunner } from "./provider-step";
+import { appendInput, appendResults, ResultReceipts, type InputReceipt } from "./append-receipts";
 
 export interface LoopOptions {
+  /** 随当前输入移交的回执，入账即消费。 */
+  inputReceipts?: InputReceipt[];
   provider: Provider;
   tools: ToolsService;
   permission: PermissionEngine;
@@ -104,9 +107,7 @@ export async function runLoop(
   const toolTimeoutMs = opts.toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
   const isChildRun = opts.permissionOrigin?.kind === "subagent";
 
-  // Shallow copy: history owns its entries even when the caller reuses the
-  // canonical Message object it passed in.
-  history.push({ role: input.role, parts: [...input.parts] });
+  appendInput(history, input, opts.inputReceipts);
 
   const baseToolCtx = {
     workspaceRoot,
@@ -239,6 +240,7 @@ export async function runLoop(
       // 本身保持调用顺序：权限询问一次只浮出一张卡（webview 单卡 UI），工具
       // 结果仍按调用序入账（finish 按下标落位，事件按完成时刻流出）。
       const resultParts: ToolResultPart[] = [];
+      const receipts = new Map<ToolResultPart, ResultReceipts>();
       const inflight: Promise<void>[] = [];
       for (const [index, part] of calls.entries()) {
         const item = prepared.get(part)!;
@@ -401,8 +403,12 @@ export async function runLoop(
         }
         const execution = (async () => {
           try {
+            const appends = new ResultReceipts();
+            const childId = isChildRun ? opts.permissionOrigin?.childId : undefined;
             const result = await executeToolInvocation(
               {
+                ...(childId ? { childId } : {}),
+                onResultAppended: appends.register,
                 toolName: item.tool!.name,
                 args: structuredClone(item.args),
                 ctx: item.ctx,
@@ -424,6 +430,7 @@ export async function runLoop(
               result.isError === true ? "error" : "success",
               { images: result.images, previewRef: result.previewRef },
             );
+            appends.track(resultParts[index], receipts);
           } catch (err) {
             // Tool failures feed back to the model instead of killing the loop.
             // With the run stopped, any failure shape counts as aborted.
@@ -440,7 +447,7 @@ export async function runLoop(
         }
       }
       await Promise.allSettled(inflight);
-      history.push({ role: "user", parts: resultParts });
+      appendResults(history, resultParts, receipts);
     }
   } catch (err) {
     if (isAbortError(err)) {

@@ -1,5 +1,6 @@
 import type { ExecutionScope } from "./execution-scope";
 import type { ToolContext, ToolResult } from "./tool";
+import { ResultRegistration } from "./result-registration";
 
 /**
  * Standardized terminal outcome of one tool invocation. The loop stamps it on
@@ -32,6 +33,10 @@ export const DEFAULT_ABORT_GRACE_MS = 5_000;
  * invocationId plus the run identity inherited from the session).
  */
 export interface ToolExecutionInvocation {
+  /** 实际发起本轮的子代理，普通调用省略。 */
+  readonly childId?: string;
+  /** 登记本次追加后的完整内容。仅在账本保留该前缀后通知。 */
+  readonly onResultAppended?: (expected: string, ack: () => void) => void;
   readonly invocationId: string;
   readonly toolName: string;
   readonly args: Record<string, unknown>;
@@ -69,7 +74,7 @@ export interface ToolExecutionOptions {
  * the fresh per-call scope (`ctx.scope.invocationId`); the executor derives a
  * dedicated AbortController per invocation and replaces `ctx.signal` with it.
  */
-export interface ToolInvocation {
+export interface ToolInvocation extends Pick<ToolExecutionInvocation, "childId" | "onResultAppended"> {
   readonly toolName: string;
   /** Complete persisted args — the only shape middleware ever sees. */
   readonly args: Record<string, unknown>;
@@ -146,7 +151,9 @@ export function executeToolInvocation(
     else parent.addEventListener("abort", propagateParentAbort, { once: true });
   }
 
+  const registration = invocation.onResultAppended && middleware.length ? new ResultRegistration() : undefined;
   const view: ToolExecutionInvocation = {
+    ...(invocation.childId ? { childId: invocation.childId } : {}),
     invocationId: invocation.ctx.scope.invocationId,
     toolName: invocation.toolName,
     args: invocation.args,
@@ -156,13 +163,17 @@ export function executeToolInvocation(
   const ctx: ToolContext = { ...invocation.ctx, signal: controller.signal };
 
   const runChain = (): Promise<ToolResult> => {
-    let next: () => Promise<ToolResult> = () => options.execute(controller.signal, ctx);
+    let next: (branch?: ResultRegistration) => Promise<ToolResult> = () => {
+      // 等待中间件期间可能已被停止。执行器在最后一次交接时仍须阻止已撤销的调用。
+      controller.signal.throwIfAborted();
+      return options.execute(controller.signal, ctx);
+    };
     for (let i = middleware.length - 1; i >= 0; i -= 1) {
       const layer = middleware[i];
       const inner = next;
-      next = () => layer.execute(view, inner);
+      next = (branch) => branch ? branch.invoke(layer, view, inner) : layer.execute(view, () => inner());
     }
-    return next();
+    return next(registration);
   };
 
   const graceMs = options.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS;
@@ -183,6 +194,7 @@ export function executeToolInvocation(
       if (settled) return;
       settled = true;
       cleanup();
+      registration?.finish(ok && !controller.signal.aborted ? invocation.onResultAppended : undefined);
       if (ok) resolve(value as ToolResult);
       else reject(value);
     };
@@ -195,9 +207,12 @@ export function executeToolInvocation(
     };
     // Any abort of the derived signal — deadline or parent stop — starts the
     // grace countdown for a chain that refuses to exit.
-    const onDerivedAbort = () => armGraceWindow();
+    const onDerivedAbort = () => {
+      registration?.finish();
+      armGraceWindow();
+    };
     controller.signal.addEventListener("abort", onDerivedAbort, { once: true });
-    if (controller.signal.aborted) armGraceWindow();
+    if (controller.signal.aborted) onDerivedAbort();
 
     // A positive finite timeoutMs arms the deadline; 0/Infinity means the
     // caller (e.g. a delegated subagent run) owns its own budget and only

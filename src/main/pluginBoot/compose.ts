@@ -12,6 +12,7 @@ import path from "node:path";
 import type * as KernelModule from "@innocenceharness/kernel";
 import type { SessionSpineSuite } from "@innocenceharness/harness-electron";
 import type { EntryOptions } from "@innocenceharness/kernel-loader";
+import { effectiveHooks, type HookLayer } from "./hookSetup";
 import { loadKernelSuite } from "./spineLoader";
 import type { Kernel } from "./kernelLoader";
 import {
@@ -35,7 +36,7 @@ type KernelScope = KernelModule.ScopeHandle;
  * 不是条目投影（不进 loader），由宿主 sessionComposition 的 hooks 工厂
  * 分支消费；无声明时缺省。
  */
-export type BuiltinSetResolution = ResolvedEntries & { hooks?: unknown };
+export type BuiltinSetResolution = ResolvedEntries & HookLayer;
 
 /** One booted plugin host: the root context, loader and resolution helpers. */
 export interface PluginBoot {
@@ -373,8 +374,7 @@ export async function createPluginBoot(options: PluginBootOptions): Promise<Plug
     );
     // 顶层 hooks 声明随同一次读取面合并（项目覆盖用户），与 toggles 同一
     // 层快照——不二次读盘，避免解析间隙的撕裂视图。
-    const hooks = project?.hooks ?? user.hooks;
-    return { ...resolveEntries(merged, user, project, builtinConfigSpecs), ...(hooks !== undefined ? { hooks } : {}) };
+    return { ...resolveEntries(merged, user, project, builtinConfigSpecs), ...effectiveHooks(project?.hooks, user.hooks) };
   };
 
   return {

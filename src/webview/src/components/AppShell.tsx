@@ -74,7 +74,7 @@ export function AppShell({
   const guardClick = useActivationPointer();
   const guardKey = useHeldActivation();
   const guardActivation = (target: EventTarget) =>
-    view === "automation" || (target instanceof Element && !!target.closest("[data-budget-dialog], [data-budget-action], [data-pending-requests], [data-pending-overlay], [data-pending-entry], [data-request-id], [data-testid=pending-request-back]"));
+    view === "automation" || (target instanceof Element && !!target.closest("[data-budget-dialog], [data-budget-action], [data-hook-clear], [data-hook-clear-action], [data-pending-requests], [data-pending-overlay], [data-pending-entry], [data-request-id], [data-testid=pending-request-back]"));
   const changeView = useCallback(
     (next: ShellView) => {
       onViewChange?.(next);
@@ -162,7 +162,7 @@ export function AppShell({
       }
       if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
-      if (["k", "n", "o"].includes(key) && document.querySelector("[data-budget-dialog], [data-pending-requests]")) {
+      if (["k", "n", "o"].includes(key) && document.querySelector("[data-budget-dialog], [data-hook-clear], [data-pending-requests]")) {
         event.preventDefault();
         return;
       }

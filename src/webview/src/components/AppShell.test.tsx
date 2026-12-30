@@ -183,3 +183,26 @@ it("隐藏的常驻菜单不拦截辅助抽屉取消键，遮罩关闭后的第�
   fireEvent.click(screen.getByText("Send"), { detail: 1 });
   expect(send).toHaveBeenCalledOnce();
 });
+
+it("清理记录时拦截切页，连击不能从遮罩打到背后的按钮，单击仍可用", () => {
+  const change = vi.fn();
+  const button = vi.fn();
+  const { unmount } = renderShell({
+    onNewSession: change, onOpenWorkspace: change, onOpenSearch: change,
+    main: () => <button onClick={button}>Settings</button>,
+    overlay: <><div data-hook-clear="" data-testid="shade" />
+      <div role="dialog" data-hook-clear=""><button type="button">Cancel</button></div></>,
+  });
+  for (const key of ["k", "n", "o"]) {
+    expect(fireEvent.keyDown(screen.getByText("Cancel"), { key, ctrlKey: true })).toBe(false);
+  }
+  expect(change).not.toHaveBeenCalled();
+  for (const target of [screen.getByTestId("shade"), screen.getByText("Cancel")]) {
+    fireEvent.click(target, { detail: 1 });
+    fireEvent.click(screen.getByText("Settings"), { detail: 2 });
+    expect(button).not.toHaveBeenCalled();
+  }
+  fireEvent.click(screen.getByText("Settings"), { detail: 1 });
+  expect(button).toHaveBeenCalledOnce();
+  unmount();
+});

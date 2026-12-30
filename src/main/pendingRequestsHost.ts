@@ -1,3 +1,4 @@
+import { sessionDisplayLabel as label } from "./sessionDisplayLabel";
 import { win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ChatPermissionEvent, ChatQuestionEvent, Session } from "../shared/ipc";
@@ -20,16 +21,6 @@ interface Options {
 
 interface Stamp extends PendingRequestRef {
   createdAt: number;
-}
-
-/** 自动标题可能来自输入首行。疑似凭据、路径、命令或补丁整段舍弃，不在清单保留片段。 */
-function label(raw: string | undefined) {
-  const value = raw?.trim();
-  if (!value || value.length > 240 || /[\p{Cc}\p{Cf}\\/=$|;<>@`]/u.test(value)) return;
-  if (/(?:^|[\s:：])(?:[+-]{2,}|[\w.-]+\s+-{1,2}\w|(?:diff|echo|export|set|exec)\s)/i.test(value)) return;
-  if (/["{}]|(?:authorization|bearer|password|passwd|secret|api[ _-]?key|token|credential|cookie|口令|密码|令牌|密钥)\s*[:：\s]/iu.test(value)) return;
-  if (/(?:[A-Za-z\d_-]{32,}|(?:^|\W)(?:sk|pk|key|token)[_-][\w-]{8,}|\bwww\.)/i.test(value)) return;
-  return value;
 }
 
 function display(owner: Owner, event: ChatQuestionEvent | ChatPermissionEvent, stamp: Stamp, archived: boolean) {

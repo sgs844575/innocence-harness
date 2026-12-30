@@ -32,6 +32,8 @@ export * from "./config";
 export * from "./condition";
 export * from "./ecosystem";
 export * from "./gate";
+export * from "./history";
+export { sanitizeHookOutput } from "./projection";
 export * from "./matching";
 export * from "./runner";
 export * from "./stop";

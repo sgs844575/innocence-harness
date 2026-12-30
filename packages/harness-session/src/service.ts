@@ -2,7 +2,7 @@ import type { Context } from "@innocenceharness/kernel";
 import type { Provider } from "@innocenceharness/harness-providers";
 import { ContextManager, type CompactionOptions } from "./context-manager";
 import type { HarnessEvent } from "./events";
-import { processMessage, type MessageProcessor } from "./processor";
+import { processMessage, type MessageProcessor, type MessageProcessorContext } from "./processor";
 import type { Message } from "./types";
 
 // Services are typed on `Context` through declaration merging by their
@@ -49,7 +49,11 @@ export interface SessionService {
    * subagent inputs never pass through here, and the returned message is
    * NOT stored into {@link history} (the caller stores it).
    */
-  processUserInput(input: Message, signal?: AbortSignal): Promise<Message>;
+  processUserInput(
+    input: Message,
+    signal?: AbortSignal,
+    context?: Pick<MessageProcessorContext, "childId" | "onInputAppended">,
+  ): Promise<Message>;
   /** Broadcasts one HarnessEvent on the kernel bus ("harness/event"). */
   emit(event: HarnessEvent): void;
   /** Compaction manager owned by the session. */
@@ -94,8 +98,10 @@ export function createSessionPlugin(options: SessionPluginOptions): SessionPlugi
       processors.push(p);
     },
     processors: () => processors,
-    processUserInput: (input, signal) =>
+    processUserInput: (input, signal, context) =>
       processMessage(input, processors, {
+        ...(context?.childId ? { childId: context.childId } : {}),
+        ...(context?.onInputAppended ? { onInputAppended: context.onInputAppended } : {}),
         signal: signal ?? new AbortController().signal,
         provider: options.provider,
         scope: { sessionId: options.sessionId },

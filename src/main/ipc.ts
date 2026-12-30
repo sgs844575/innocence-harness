@@ -9,6 +9,7 @@ import { registerBrowserIpc } from "./browserIpc";
 import { registerMemoryIpc } from "./memoryIpc";
 import { registerSkillSettingsIpc } from "./skillSettingsIpc";
 import { registerCommandSettingsIpc } from "./commandSettingsIpc";
+import { registerHookHistoryIpc } from "./hookHistoryIpc";
 import { registerHookSettingsIpc } from "./hookSettingsIpc";
 import { registerWorkbenchIpc } from "./workbenchIpc";
 import { registerSubagentSettingsIpc } from "./subagentSettingsIpc";
@@ -57,6 +58,7 @@ import {
   deleteChatSession,
   getBackgroundJobs,
   budgetHost,
+  hookHistory,
   pendingRequests,
 } from "./harnessGlue";
 import type { HarnessSettingsPatch } from "../shared/settingsPatch";
@@ -283,6 +285,7 @@ export function registerIpcHandlers(): void {
       return session ?? null;
     },
   );
+  registerHookHistoryIpc(() => getMainWindow()?.webContents, () => hookHistory);
   registerPendingRequestsIpc(() => getMainWindow()?.webContents, () => pendingRequests);
   registerBudgetIpc(() => getMainWindow()?.webContents, () => budgetHost, () => getBackgroundJobs());
   ipcMain.handle(IPC.sessionDelete, async (_e, id: string) => {

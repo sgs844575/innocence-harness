@@ -1,4 +1,5 @@
 import type { AppUpdateApi } from "./appUpdateIpc";
+import { hookHistoryChannels, type HookHistoryApi } from "./hookHistoryIpc";
 import { pendingRequestChannels, type PendingRequestsApi } from "./pendingRequestsIpc";
 import { budgetChannels, type BudgetApi, type BudgetPolicy } from "./budgetIpc";
 import type { McpSettingsApi } from "./mcpSettingsIpc";
@@ -57,6 +58,7 @@ export const IPC = {
   sessionFork: "session:fork",
   backgroundStart: "background:start",
   ...budgetChannels,
+  ...hookHistoryChannels,
   ...pendingRequestChannels,
   sessionsChanged: "sessions:changed",
   messagesList: "messages:list",
@@ -901,7 +903,7 @@ import type { SkillSettingsApi } from "./skillSettingsIpc";
 import type { CommandSettingsApi } from "./commandSettingsIpc";
 import type { HookSettingsApi } from "./hookSettingsIpc";
 import type { WorkbenchApi } from "./workbenchIpc";
-export interface InnocenceCodeApi extends AppUpdateApi, BudgetApi, PendingRequestsApi, ModelConnectionApi, PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
+export interface InnocenceCodeApi extends AppUpdateApi, BudgetApi, PendingRequestsApi, HookHistoryApi, ModelConnectionApi, PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
   getAppInfo(): Promise<AppInfo>;
   /** 进程监视器：当前各进程 CPU/内存快照（顶栏应用菜单）。 */
   getAppMetrics(): Promise<AppProcessMetric[]>;

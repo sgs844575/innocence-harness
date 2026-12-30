@@ -23,6 +23,7 @@ import { budgetDialogEnUS, budgetDialogZhCN } from "./budgetDialogI18n";
 import { pendingSourceEnUS, pendingSourceZhCN } from "./pendingSourceI18n";
 import { pendingCardEnUS, pendingCardZhCN } from "./pendingCardI18n";
 import { pendingListEnUS, pendingListZhCN } from "./pendingListI18n";
+import { hookHistoryEnUS, hookHistoryZhCN } from "./hookHistoryI18n";
 import { pendingRecoveryEnUS, pendingRecoveryZhCN } from "./pendingRecoveryI18n";
 import { forkEn, forkZh } from "./forkI18n";
 import { documentEnUS, documentZhCN } from "./documentI18n";
@@ -43,6 +44,7 @@ export const zhCN: Dict = {
   ...pendingSourceZhCN,
   ...pendingCardZhCN,
   ...pendingListZhCN,
+  ...hookHistoryZhCN,
   ...pendingRecoveryZhCN,
   ...modelCostZh,
   ...forkZh,
@@ -717,6 +719,7 @@ export const enUS: Dict = {
   ...pendingSourceEnUS,
   ...pendingCardEnUS,
   ...pendingListEnUS,
+  ...hookHistoryEnUS,
   ...pendingRecoveryEnUS,
   ...modelCostEn,
   ...forkEn,

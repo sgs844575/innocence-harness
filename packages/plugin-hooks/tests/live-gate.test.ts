@@ -198,7 +198,8 @@ describe("钩子路由释放", () => {
       const local = await started;
       stop.abort();
       finish("allowSession");
-      await pending;
+      if (event === "preToolCall") await expect(pending).rejects.toBe(stop.signal.reason);
+      else await pending;
       expect(local.aborted).toBe(true);
       expect(runHook).not.toHaveBeenCalled();
       service.engine.setMode("auto");

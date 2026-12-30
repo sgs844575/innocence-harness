@@ -10,6 +10,7 @@ import type {
 import type { ExecutionScopeIdentity, ToolsService } from "@innocenceharness/harness-tools";
 import type { Context } from "@innocenceharness/kernel";
 import { runLoop, type LoopResult } from "./loop";
+import type { InputReceipt } from "./append-receipts";
 import type { PendingInputMailbox } from "./pending-inputs";
 
 // Services are typed on `Context` through declaration merging by their
@@ -60,6 +61,8 @@ export interface LoopDeps {
 /** Per-run options; each member overrides the {@link LoopDeps} default. */
 export interface LoopRunOptions {
   signal?: AbortSignal;
+  /** 随当前输入移交的回执，入账即消费。 */
+  inputReceipts?: InputReceipt[];
   /**
    * Run-level identity inherited by every per-invocation scope minted in this
    * run (sessionId/routeId/taskId/parentInvocationId). Subagent children run
@@ -96,6 +99,7 @@ export function createRunLoop(deps: LoopDeps): RunLoopFunction {
       onEvent: deps.onEvent,
       compactor: deps.compactor,
       signal: opts.signal,
+      ...(opts.inputReceipts ? { inputReceipts: opts.inputReceipts } : {}),
       toolTimeoutMs: opts.toolTimeoutMs ?? deps.toolTimeoutMs,
       abortGraceMs: opts.abortGraceMs ?? deps.abortGraceMs,
       spawner: deps.spawner,

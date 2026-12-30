@@ -10,6 +10,9 @@
 // pipeline. Hook output is additional context for the model, never a
 // user instruction.
 import { execFile as nodeExecFile, spawn } from "node:child_process";
+import { addAbortListener } from "node:events";
+import { commandTokens } from "./projection";
+import { observedProcess, projectProcess, type ProcessCapture } from "./processProjection";
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
   MAX_HOOK_TIMEOUT_MS,
@@ -108,15 +111,16 @@ const defaultExecFile: HookExecFile = (file, args, options, callback) => {
 
 /** Kills the child tree — a hook command may leave grandchildren that a
  *  plain signal on the direct child would orphan (shell-tool precedent). */
-function killTree(child: HookChildProcess): void {
-  if (typeof child.pid === "number" && process.platform === "win32") {
+function killTree(child: HookChildProcess, system: boolean): void {
+  const direct = () => {
+    try { child.kill("SIGKILL"); } catch { /* 进程可能已退出，仍按原有宽限期收尾。 */ }
+  };
+  if (!system || !child.pid || process.platform !== "win32") return direct();
+  try {
     spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-  } else {
-    child.kill("SIGKILL");
-  }
+      stdio: "ignore", windowsHide: true,
+    }).once("error", direct);
+  } catch { direct(); }
 }
 
 /**
@@ -165,97 +169,101 @@ function buildEnvironment(hook: HookDefinition, input: HookRunInput): NodeJS.Pro
 /** Creates a hook runner; tests inject a fake process-layer entry. */
 export function createHookRunner(dependencies: HookRunnerDependencies = {}): HookRunner {
   const execFileImpl = dependencies.execFile ?? defaultExecFile;
-  return {
-    async runHook(hook, input) {
-      // Pre-split ecosystem tokens win over whitespace splitting: quoted
-      // paths with spaces only survive as explicit tokens (gate still keys
-      // on the raw command string).
-      const tokens =
-        hook.commandTokens ??
-        hook.command.trim().split(/\s+/).filter((token) => token.length > 0);
-      if (tokens.length === 0) {
-        return { ok: false, output: "hook command is empty" };
-      }
-      const [file, ...args] = tokens;
-      const target = resolveHookSpawnTarget(file, args, process.platform, process.env.ComSpec);
-      const timeoutMs = clampHookTimeoutMs(hook.timeoutMs);
-      if (input.signal?.aborted) {
-        return { ok: false, output: ABORT_BEFORE_START_OUTPUT, aborted: true };
-      }
-      return new Promise<HookRunResult>((resolve) => {
-        let timedOut = false;
-        let aborted = false;
-        let settled = false;
-        let forceTimer: ReturnType<typeof setTimeout> | undefined;
-        let child: HookChildProcess | undefined;
-        const finish = (result: HookRunResult) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          if (forceTimer !== undefined) clearTimeout(forceTimer);
-          input.signal?.removeEventListener("abort", onAbort);
-          resolve(result);
-        };
-        // Forced settlement (final-review finding): after a kill the
-        // ordinary callback gets one grace window; past it the run settles
-        // as a failed timeout/abort instead of hanging the caller.
-        const armForceSettle = (): void => {
-          if (settled || forceTimer !== undefined) return;
-          forceTimer = setTimeout(() => {
+  async function run(hook: HookDefinition, input: HookRunInput, capture?: ProcessCapture): Promise<HookRunResult> {
+    // Pre-split ecosystem tokens win over whitespace splitting: quoted
+    // paths with spaces only survive as explicit tokens (gate still keys
+    // on the raw command string).
+    const tokens = commandTokens(hook);
+    if (tokens.length === 0) {
+      return { ok: false, output: "hook command is empty" };
+    }
+    const [file, ...args] = tokens;
+    const target = resolveHookSpawnTarget(file, args, process.platform, process.env.ComSpec);
+    const timeoutMs = clampHookTimeoutMs(hook.timeoutMs);
+    if (input.signal?.aborted) {
+      return { ok: false, output: ABORT_BEFORE_START_OUTPUT, aborted: true };
+    }
+    return new Promise<HookRunResult>((resolve) => {
+      let timedOut = false;
+      let aborted = false;
+      let settled = false;
+      let forceTimer: ReturnType<typeof setTimeout> | undefined;
+      let abortListener: ReturnType<typeof addAbortListener> | undefined;
+      let child: HookChildProcess | undefined;
+      const finish = (result: HookRunResult) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (forceTimer !== undefined) clearTimeout(forceTimer);
+        abortListener?.[Symbol.dispose]();
+        resolve(result);
+      };
+      // Forced settlement (final-review finding): after a kill the
+      // ordinary callback gets one grace window; past it the run settles
+      // as a failed timeout/abort instead of hanging the caller.
+      const armForceSettle = (): void => {
+        if (settled || forceTimer !== undefined) return;
+        forceTimer = setTimeout(() => {
+          finish({
+            ok: false,
+            output: capText(SETTLEMENT_OUTPUT, MAX_HOOK_OUTPUT_CHARS, OUTPUT_TRUNCATION_MARKER),
+            ...(timedOut ? { timedOut: true } : {}),
+            ...(aborted ? { aborted: true } : {}),
+          });
+        }, HOOK_SETTLEMENT_GRACE_MS);
+      };
+      const interrupt = (deadline: boolean) => {
+        if (settled || timedOut || aborted) return;
+        timedOut = deadline;
+        aborted = !deadline;
+        armForceSettle();
+        if (child) killTree(child, execFileImpl === defaultExecFile);
+      };
+      const timer = setTimeout(() => interrupt(true), timeoutMs);
+      try {
+        const env = buildEnvironment(hook, input);
+        child = execFileImpl(
+          target.file,
+          target.args,
+          {
+            env,
+            windowsHide: true,
+            maxBuffer: SPAWN_MAX_BUFFER,
+            ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+          },
+          (error, stdout, stderr) => {
+            if (settled) return;
+            const parts: string[] = [];
+            if (stdout) parts.push(stdout);
+            if (stderr) parts.push(stderr);
+            const killed = !!(error?.killed || error?.signal);
+            const exited = !killed && Number.isSafeInteger(error?.code) && error?.code !== 0;
+            if (capture) projectProcess(capture, hook, input, env, parts.join("\n"),
+              !timedOut && !aborted && (error === null || exited), error === null);
+            if (error && !timedOut && !aborted) {
+              if (typeof error.code === "number") parts.push(`[exit ${error.code}]`);
+              else parts.push(error.message);
+            }
             finish({
-              ok: false,
-              output: capText(SETTLEMENT_OUTPUT, MAX_HOOK_OUTPUT_CHARS, OUTPUT_TRUNCATION_MARKER),
+              ok: error === null && !timedOut && !aborted,
+              output: capText(parts.join("\n"), MAX_HOOK_OUTPUT_CHARS, OUTPUT_TRUNCATION_MARKER),
               ...(timedOut ? { timedOut: true } : {}),
               ...(aborted ? { aborted: true } : {}),
+              ...(error !== null && !timedOut && !aborted && exited && typeof error.code === "number"
+                ? { exitCode: error.code }
+                : {}),
             });
-          }, HOOK_SETTLEMENT_GRACE_MS);
-        };
-        const onAbort = (): void => {
-          if (settled) return;
-          aborted = true;
-          if (child !== undefined) killTree(child);
-          armForceSettle();
-        };
-        const timer = setTimeout(() => {
-          timedOut = true;
-          if (child !== undefined) killTree(child);
-          armForceSettle();
-        }, timeoutMs);
-        try {
-          child = execFileImpl(
-            target.file,
-            target.args,
-            {
-              env: buildEnvironment(hook, input),
-              windowsHide: true,
-              maxBuffer: SPAWN_MAX_BUFFER,
-              ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
-            },
-            (error, stdout, stderr) => {
-              const parts: string[] = [];
-              if (stdout) parts.push(stdout);
-              if (stderr) parts.push(stderr);
-              if (error && !timedOut && !aborted) {
-                if (typeof error.code === "number") parts.push(`[exit ${error.code}]`);
-                else parts.push(error.message);
-              }
-              finish({
-                ok: error === null && !timedOut && !aborted,
-                output: capText(parts.join("\n"), MAX_HOOK_OUTPUT_CHARS, OUTPUT_TRUNCATION_MARKER),
-                ...(timedOut ? { timedOut: true } : {}),
-                ...(aborted ? { aborted: true } : {}),
-                ...(error !== null && !timedOut && !aborted && typeof error.code === "number"
-                  ? { exitCode: error.code }
-                  : {}),
-              });
-            },
-          );
-          input.signal?.addEventListener("abort", onAbort, { once: true });
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          finish({ ok: false, output: capText(message, MAX_HOOK_OUTPUT_CHARS, OUTPUT_TRUNCATION_MARKER) });
-        }
-      });
-    },
-  };
+          },
+        );
+        if (child.pid && child.pid > 0) capture?.started();
+        if (!settled && input.signal) abortListener = addAbortListener(input.signal, () => interrupt(false));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        finish({ ok: false, output: capText(message, MAX_HOOK_OUTPUT_CHARS, OUTPUT_TRUNCATION_MARKER) });
+      }
+    });
+  }
+  const runHook: HookRunner["runHook"] = (hook, input) => run(hook, input);
+  observedProcess.set(runHook, run);
+  return { runHook };
 }

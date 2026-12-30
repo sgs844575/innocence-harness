@@ -19,6 +19,12 @@ export class PermissionAttribution {
     return call?.owner === owner ? call.source : owner.last;
   }
 
+  /** 执行记录只接受当前实例的调用，不能借用退出审批的最近一次归属。 */
+  currentMessageId(owner: Owner): string | undefined {
+    const call = this.calls.getStore();
+    return call?.owner === owner ? call.source.messageId : undefined;
+  }
+
   run<T>(session: AgentSession, messageId: string, origin: PermissionOrigin, execute: () => T): T {
     const owner = this.instances.get(session);
     if (!owner) throw new Error("Session unavailable");

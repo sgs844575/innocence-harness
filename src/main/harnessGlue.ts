@@ -68,6 +68,7 @@ import { broadcastTheme, setTheme } from "./theme";
 import { logger } from "./logger";
 import { hostShutdownGate } from "./shutdown";
 import { broadcastSessions, broadcastSidebar, onSessionMetadataChanged } from "./sessionEvents";
+import { createHookHistoryHost } from "./hookHistoryHost";
 import { createPendingRequestsHost } from "./pendingRequestsHost";
 import { createCredentialStore } from "./credentialStore";
 import { createDesktopNotifier } from "./desktopNotify";
@@ -194,6 +195,14 @@ const pendingQuestions: PendingQuestionRegistry = new Map();
 // 会话内询问串行化尾链：同一会话一次只浮出一张卡（渲染层单卡 UI）。
 const askQueues: AskUserQueueRegistry = new Map();
 
+export const hookHistory = createHookHistoryHost({
+  session: (id) => sessions.getSession(id),
+  changed(revision) {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) win.webContents.send(IPC.hookHistoryChanged, revision);
+  },
+});
+
 export const pendingRequests = createPendingRequestsHost({
   pendingAsks, pendingQuestions,
   session: (id) => sessions.getSession(id),
@@ -205,6 +214,7 @@ export const pendingRequests = createPendingRequestsHost({
 });
 const releaseRequestMetadata = onSessionMetadataChanged(() => {
   if (pendingAsks.size || pendingQuestions.size) pendingRequests.refresh();
+  hookHistory.refresh();
 });
 
 /** 广播一张询问卡（主窗口 webContents；无窗口时仍挂起等待应答）。 */
@@ -688,6 +698,7 @@ const runtime = new HarnessRuntime({
         ...(context.taskId ? { taskId: context.taskId } : {}),
       },
       {
+        observeHooks: hookHistory.scope(context.sessionId, context.routeId, context.currentMessageId),
         authorization: { messageId: context.messageId, origin: context.origin, signal: context.buildSignal },
         isolatedWorktree: isTaskWorktreeSession(getTaskBridge(), context),
         workbenchFocus: () => getWorkbenchFocus(),
@@ -1132,6 +1143,7 @@ export async function disposeAllRuntime(): Promise<void> {
   finally {
     releaseRequestMetadata();
     pendingRequests.dispose();
+    hookHistory.dispose();
   }
   await budgetHost.dispose().catch(() => logger.warn("Budget settlement unavailable"));
   await pendingInputHost.settled();

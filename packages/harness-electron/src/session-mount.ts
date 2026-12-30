@@ -38,7 +38,7 @@ export function chokepointSession(base: Context, view: SessionRegistryView, sess
     get history() { return late().history; },
     registerProcessor: view.registerMessageProcessor,
     processors: () => late().processors(),
-    processUserInput: (input, signal) => late().processUserInput(input, signal),
+    processUserInput: (input, signal, context) => late().processUserInput(input, signal, context),
     emit: (event) => late().emit(event),
     get compactor() { return late().compactor; },
   };

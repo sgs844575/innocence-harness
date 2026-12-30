@@ -10,9 +10,8 @@
 // reject — a stop hook failure, a timing-out command or a broken config
 // read all degrade to log lines, never to a blocked or failed teardown.
 //
-// Output is NOT injected anywhere (the conversation is over by the time
-// this runs); successful commands get one info summary line with a bounded
-// flattened excerpt, and failures get one warn line. The wait for the
+// 会话结束命令的输出不回喂。日志仅标明命令短名和结果，输出只在清理后进入受限历史。
+// The wait for the
 // batch is bounded by the LARGEST single clamped per-command ceiling plus
 // one settlement grace (a deadline kill settles only after its grace
 // window): past it the teardown moves on and the still-pending commands
@@ -24,7 +23,10 @@
 // not once per config.
 import type { HookDefinition, ParsedHooks } from "./config";
 import type { HookPermissionGate } from "./gate";
-import { runAuthorizedHook, type GuardedHook } from "./execution";
+import type { GuardedHook } from "./execution";
+import type { HookRunObserver } from "./history";
+import { attemptRunner, safely } from "./observation";
+import { commandInfo } from "./projection";
 import { clampHookTimeoutMs, HOOK_SETTLEMENT_GRACE_MS } from "./runner";
 import {
   formatStopHookFailure,
@@ -38,6 +40,7 @@ export type HookLogSink = (level: "info" | "warn", message: string) => void;
 
 /** The wiring-owned pieces the stop face borrows (constructed per wiring). */
 export interface StopFaceDependencies {
+  readonly observer?: HookRunObserver;
   /** Shared first-encounter command gate (authorization cache included). */
   readonly gate: HookPermissionGate;
   /** The wiring's cached config reader; degrades to empty plus warnings. */
@@ -65,15 +68,20 @@ export interface StopFaceDependencies {
 async function runStopBatch(
   deps: StopFaceDependencies, stopHooks: readonly HookDefinition[], signal: AbortSignal,
 ): Promise<void> {
-  const log = deps.log;
+  const run = attemptRunner(deps.gate, deps.runGuarded, deps.observer);
   const cwd = deps.getWorkspaceRoot();
   for (const hook of stopHooks) {
     if (signal.aborted || deps.isHostShuttingDown?.()) break;
-    const result = await runAuthorizedHook(deps.gate, deps.runGuarded, hook, { cwd, signal });
+    const { result } = await run(hook, { cwd, signal });
     if (signal.aborted) break;
-    if (typeof result === "string") log?.("warn", result);
-    else if (result.ok) log?.("info", formatStopHookSummary(hook.command, result.output));
-    else log?.("warn", formatStopHookFailure(hook.command, result));
+    // 日志只写受限命令名和结算类型，不重复记录参数、权限理由、错误消息或输出。
+    safely(() => {
+      const name = commandInfo(hook).executable ?? "[hidden]";
+      if (typeof result === "string") deps.log?.("warn", `stop command "${name}" was not authorized`);
+      else if (result.skipped) deps.log?.("info", `stop command "${name}" did not meet its condition`);
+      else if (result.ok) deps.log?.("info", formatStopHookSummary(name));
+      else deps.log?.("warn", formatStopHookFailure(name, result));
+    });
   }
 }
 

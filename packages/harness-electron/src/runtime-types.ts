@@ -133,6 +133,8 @@ export interface PluginFactoryContext {
   taskId?: string;
   /** Id of the message/turn that triggered this session build. */
   messageId: string;
+  /** 只读当前实例的实际异步轮次，组装或退出时不回退到上一轮。 */
+  currentMessageId?: () => string | undefined;
   /** 仅在组装阶段发起交互时使用。工具调用始终使用自己的取消信号。 */
   buildSignal?: AbortSignal;
   origin?: PermissionOrigin;

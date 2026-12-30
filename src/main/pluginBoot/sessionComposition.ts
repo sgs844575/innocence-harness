@@ -69,6 +69,8 @@ import {
 import { scanUserPlugins, nativeProbe, bundleProbe, type UserPluginScanResult } from "./userPluginScan";
 import { canRecoverFileChanges } from "./approvalPlanner";
 import { createEcosystemAdapterPlugin } from "./ecosystemAdapter";
+import { prepareHookSetup, type HookSetup } from "./hookSetup";
+import type { HookObserverFactory } from "../hookHistoryHost";
 import { parseHookDefinitions } from "@innocenceharness/plugin-hooks";
 import type { HostHmrWatcher } from "./hmrWatcher";
 import type {
@@ -158,6 +160,15 @@ export interface SessionCompositionOptions {
   isHostShuttingDown?: () => boolean;
 }
 
+interface SessionSurface {
+  isolatedWorktree?: boolean;
+  workbenchFocus?: () => WorkbenchFocusInput | undefined;
+  /** 后台作业的写隔离。 */
+  backgroundIsolation?: boolean;
+  authorization?: AuthorizationBuild;
+  observeHooks?: HookObserverFactory;
+}
+
 interface AuthorizationBuild {
   messageId: string;
   origin?: PermissionOrigin;
@@ -197,13 +208,7 @@ export interface SessionComposition {
     userToggles?: PluginToggleSource,
     settings?: HarnessSettings,
     sessionIdentity?: ComposeSessionIdentity,
-    sessionSurface?: {
-      isolatedWorktree?: boolean;
-      workbenchFocus?: () => WorkbenchFocusInput | undefined;
-      /** A:58：武装会话（后台作业）的写隔离面（EnterWorktree + 围栏）。 */
-      backgroundIsolation?: boolean;
-      authorization?: AuthorizationBuild;
-    },
+    sessionSurface?: SessionSurface,
   ): Promise<SessionPlugin[]>;
   /**
    * Agent 模式目录（IPC agents:modes）：staging manifest（readManifest，
@@ -411,11 +416,7 @@ function factoryPlugin(
         isContinuationSession?: () => boolean;
       }
     | { getUserRoot: () => string; getProjectRoot: () => string }
-    | {
-        getHooksConfig: () => Promise<unknown>;
-        getWorkspaceRoot: () => string;
-        isHostShuttingDown?: () => boolean;
-      }
+    | HookSetup
     | { sendToTeammate: SendToTeammatePort }
     | { askUser: AskUserPort }
     | FsPluginConfig
@@ -617,8 +618,7 @@ async function builtinLoaderEntryFor(
   workspaceRoot: string,
   resolveUserPluginRoot: () => string,
   resolvePermissionMode: () => string,
-  hooksConfig: unknown,
-  isHostShuttingDown: (() => boolean) | undefined,
+  hookSetup: () => HookSetup,
   ecosystemPlugin?: ObjectPlugin,
   sessionIdentity?: ComposeSessionIdentity,
   createTeammatePort?: (identity: ComposeSessionIdentity) => SendToTeammatePort,
@@ -732,11 +732,7 @@ async function builtinLoaderEntryFor(
     // (batch 5 fix 1) rides the same getter channel: while the host's quit
     // handshake has started, the stop face skips entirely so an exiting
     // process never spawns fresh hook children during session unwind.
-    plugin = factoryPlugin(boot, "hooks", () => ({
-      getHooksConfig: () => Promise.resolve(hooksConfig),
-      getWorkspaceRoot: () => workspaceRoot,
-      ...(isHostShuttingDown ? { isHostShuttingDown } : {}),
-    }));
+    plugin = factoryPlugin(boot, "hooks", hookSetup);
   } else if (!entry.disabled && id === "team") {
     // Same factory shape as creation/reminders/memory/hooks: the staged
     // default export is the team plugin factory. The host injects the
@@ -933,12 +929,7 @@ export function createSessionComposition(
       userToggles?: PluginToggleSource,
       settings?: HarnessSettings,
       sessionIdentity?: ComposeSessionIdentity,
-      sessionSurface?: {
-        isolatedWorktree?: boolean;
-        workbenchFocus?: () => WorkbenchFocusInput | undefined;
-        backgroundIsolation?: boolean;
-        authorization?: AuthorizationBuild;
-      },
+      sessionSurface?: SessionSurface,
     ): Promise<SessionPlugin[]> {
       const boot = await ensureBoot();
       // creation 工厂入参与用户根扫描共用同一路径解析：宿主钩子优先，
@@ -1044,6 +1035,7 @@ export function createSessionComposition(
         return dir && !entry.disabled ? [{ id: entry.id, dir }] : [];
       }), (level, channel, detail) => options.log(level, channel, detail));
       const isComputerEnabled = computerAccessFor(settings, options.isComputerEnabled);
+      const hookSetup = prepareHookSetup(resolved, workspaceRoot, options.isHostShuttingDown, sessionSurface?.observeHooks);
       for (const resolvedEntry of sessionEntries) {
         const entry = configureComputerEntry(resolvedEntry, isComputerEnabled);
         // A user's memory opt-out also wins over a project's enabled default.
@@ -1060,8 +1052,7 @@ export function createSessionComposition(
           // 顶层 hooks 声明（项目覆盖用户的合并值，同一次 resolveBuiltinSet
           // 层快照）——hooks 工厂分支经 getter 注入插件，不进 entry.config；
           // 宿主关机旗标 getter（批次 5 修复 1）同经该通道进 stop 面。
-          resolved.hooks,
-          options.isHostShuttingDown,
+          hookSetup.top,
           ecosystemDir !== undefined
             ? createEcosystemAdapterPlugin(
               entry.id,
@@ -1078,11 +1069,7 @@ export function createSessionComposition(
                 // 生态 hooks 声明 → staged hooks 工厂（turnEnd 波）：与顶层
                 // hooks 工厂同一装配面（getters 现读，授权/条件/结算机制
                 // 共享），声明本身来自适配器解析的生态词汇表。
-                createHooks: (hooks) => factoryPlugin(boot, "hooks", () => ({
-                  getHooksConfig: () => Promise.resolve(hooks),
-                  getWorkspaceRoot: () => workspaceRoot,
-                  ...(options.isHostShuttingDown ? { isHostShuttingDown: options.isHostShuttingDown } : {}),
-                })),
+                createHooks: (hooks) => factoryPlugin(boot, "hooks", () => hookSetup.contributed(entry.id, hooks)),
               },
             )
             : undefined,

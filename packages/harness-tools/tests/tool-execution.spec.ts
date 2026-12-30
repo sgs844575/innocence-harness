@@ -281,3 +281,20 @@ describe("tool outcome classification", () => {
     expect(toolErrorOutcome("string")).toBe("error");
   });
 });
+
+it("中间件等候时停止，迟到的调用不得首次进入工具体", async () => {
+  const parent = new AbortController();
+  const invoked: string[] = [];
+  await expect(executeToolInvocation(fakeInvocation({ parentSignal: parent.signal }), [{
+    name: "guard",
+    async execute(_view, next) {
+      await Promise.resolve();
+      parent.abort();
+      return next();
+    },
+  }], {
+    timeoutMs: 0,
+    execute: async () => { invoked.push("called"); return ok(); },
+  })).rejects.toMatchObject({ name: "AbortError" });
+  expect(invoked).toEqual([]);
+});

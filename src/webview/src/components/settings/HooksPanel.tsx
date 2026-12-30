@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Anchor, Folder, Monitor, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import type { HookListEntry, HookPluginGroup, HookSettingsApi } from "../../../../shared/hookSettingsIpc";
+import type { HookHistoryApi } from "../../../../shared/hookHistoryIpc";
 import { Select } from "../ui/Select";
 import { HookCreateDialog } from "./HooksDialogs";
+import { HookHistoryTabs } from "./hookHistory/HookHistoryTabs";
 
 export type HooksApi = HookSettingsApi & { subagentWorkspaces(): Promise<{ root: string; name: string }[]> };
 const hookButton = "rounded-lg border border-(--color-border) p-1.5 text-(--color-muted) hover:bg-(--color-hover) focus-visible:outline-2 focus-visible:outline-(--color-accent) disabled:opacity-45";
@@ -26,7 +28,14 @@ function rowDetails(row: HookListEntry, label: (key: string) => string): string 
   ].filter(Boolean).join(" · ");
 }
 
-export function HooksPanel({ api, t }: { api?: HooksApi; t: (key: string) => string }): React.JSX.Element {
+interface Props {
+  api?: HooksApi;
+  t: (key: string) => string;
+  hookHistoryApi?: HookHistoryApi;
+  hookSessionId?: string | null;
+}
+
+export function HooksPanel({ api, t, hookHistoryApi, hookSessionId }: Props): React.JSX.Element {
   const [target, setTarget] = useState<string | null>(null);
   const [spaces, setSpaces] = useState<{ root: string; name: string }[]>([]);
   const [rows, setRows] = useState<HookListEntry[]>([]);
@@ -63,7 +72,7 @@ export function HooksPanel({ api, t }: { api?: HooksApi; t: (key: string) => str
     .filter((group) => group.hooks.length > 0);
   const total = rows.length + groups.reduce((sum, group) => sum + group.hooks.length, 0);
   return <div className="mx-auto w-full max-w-[832px]" data-testid="hooks-settings">
-    <h1 className="mb-7 text-[28px] font-bold text-(--color-foreground-strong)">{t("settings.section.hooks")}</h1>
+    <HookHistoryTabs api={hookHistoryApi} current={hookSessionId ?? null} t={t} onSwitch={() => setDeleting(null)}>
     <div className="mb-7 flex flex-wrap items-center gap-3">
       <Select pill disabled={busy} ariaLabel={label("scope")} value={target ?? "__global__"} options={[{ value: "__global__", label: label("global"), icon: <Monitor size={15} /> }, ...spaces.map((s) => ({ value: s.root, label: s.name, icon: <Folder size={15} /> }))]} onChange={(value) => { setTarget(value === "__global__" ? null : value); setDeleting(null); }} />
       <span className="border-l border-(--color-border) pl-3">{t("settings.section.hooks")} <span className="text-(--color-muted)">{total}</span></span>
@@ -104,5 +113,6 @@ export function HooksPanel({ api, t }: { api?: HooksApi; t: (key: string) => str
     </section>)}
     <p className="mt-4 text-[12px] text-(--color-muted)">{label("hint")}</p>
     {creating && api && <HookCreateDialog label={label} onSubmit={async (hook) => { await api.hookSettingsCreate(target, hook); setTick((n) => n + 1); }} onClose={() => setCreating(false)} />}
+    </HookHistoryTabs>
   </div>;
 }

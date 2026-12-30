@@ -40,3 +40,30 @@ it("keeps history an optional read-only context member (type-level gate)", () =>
     (() => readonly Message[]) | undefined
   >();
 });
+
+it("登记端口出错不改变消息，也不让迟到的请求再次登记", async () => {
+  const part = { type: "text" as const, text: "note" };
+  const input = textMessage("user", "input");
+  let late: (() => void) | undefined;
+  let observed = 0;
+  const output = await processMessage(input, [{
+    name: "append", order: 1,
+    async process(message, context) {
+      late = () => context.onInputAppended?.(part, () => {});
+      late();
+      late();
+      return { ...message, parts: [...message.parts, part] };
+    },
+  }], {
+    signal: new AbortController().signal,
+    provider: { id: "test", chat: async function* () {} },
+    scope: { sessionId: "s1" },
+    onInputAppended() {
+      if (++observed === 1) throw new Error("registration error");
+      return Promise.reject(new Error("async registration error"));
+    },
+  });
+  late?.();
+  expect(observed).toBe(2);
+  expect(output.parts).toEqual([...input.parts, part]);
+});

@@ -1132,6 +1132,9 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
               skillsApi={hasBridge() ? api : undefined}
               commandsApi={hasBridge() ? api : undefined}
               hooksApi={hasBridge() ? api : undefined}
+              hookHistoryApi={hasBridge() && typeof api.readHookHistory === "function" &&
+                typeof api.clearHookHistory === "function" && typeof api.onHookHistoryChanged === "function" ? api : undefined}
+              hookSessionId={sessions.activeId}
               onCreateSkill={hasBridge() ? (target) => startSkillCreation(target, {
                 selectMode: () => patch({ activeAgentMode: "skills-creator" }),
                 openChat: (root) => {

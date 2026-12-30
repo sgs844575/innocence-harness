@@ -40,6 +40,7 @@ import {
 import { SkillsPanel, type SkillsApi } from "./settings/SkillsPanel";
 import { CommandsPanel, type CommandsApi } from "./settings/CommandsPanel";
 import { HooksPanel, type HooksApi } from "./settings/HooksPanel";
+import type { HookHistoryApi } from "../../../shared/hookHistoryIpc";
 export type SettingsSection = "skills" | "commands" | "hooks" | "mcp" | "general" | "appearance" | "models" | "browser" | "computer" | "permissions" | "memory" | "subagents" | "plugins" | "about" | `plugin:${string}`;
 
 const THEME_MODES: { id: ThemeMode; labelKey: string }[] = [
@@ -74,6 +75,8 @@ interface Props {
   onCreateSkill?: (target: string | null) => Promise<void>;
   commandsApi?: CommandsApi;
   hooksApi?: HooksApi;
+  hookHistoryApi?: HookHistoryApi;
+  hookSessionId?: string | null;
   memoryApi?: MemoryIpcApi;
   mcpApi?: McpSettingsApi;
   subagentApi?: SubagentSettingsApi;
@@ -187,7 +190,8 @@ function CodePreviewCard({
 export function SettingsView({
   t, settings, readState, onRetryRead, providerEditor, appInfo, updates, section, onPatchSettings, onPatchPermissionSettings,
   onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi,
-  hooksApi, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace, sessionId = "", permissionWorkspace = "",
+  hooksApi, hookHistoryApi, hookSessionId, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace,
+  sessionId = "", permissionWorkspace = "",
   onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onSaveModelConfiguration, onMatchModel,
   onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme,
 }: Props): React.JSX.Element {
@@ -203,7 +207,7 @@ export function SettingsView({
       )}
       {section === "skills" && <SkillsPanel t={t} api={skillsApi} onCreate={onCreateSkill} />}
       {section === "commands" && <CommandsPanel t={t} api={commandsApi} />}
-      {section === "hooks" && <HooksPanel t={t} api={hooksApi} />}
+      {section === "hooks" && <HooksPanel t={t} api={hooksApi} hookHistoryApi={hookHistoryApi} hookSessionId={hookSessionId} />}
       {section === "mcp" && <McpPanel t={t} api={mcpApi} />}
       {section === "plugins" && <PluginsPanel t={t} api={pluginCatalogApi} />}
       {section === "subagents" && <SubagentsPanel t={t} api={subagentApi} />}
