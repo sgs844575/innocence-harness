@@ -22,6 +22,7 @@ export function requestOrigin(origin?: PermissionOrigin, route?: AskUserIdentity
 }
 
 interface Source {
+  toolName: string;
   sessionId: string;
   messageId: string;
   origin?: PermissionOrigin;
@@ -39,21 +40,32 @@ export function createQuestionOrigins() {
 
   return {
     record(sessionId: string, messageId: string, event: RuntimePermissionEvent) {
-      if (disposed || event.toolName !== "ask_user" || !validToolId(event.invocationId)) return;
+      if (disposed || (event.toolName !== "ask_user" && !event.toolName?.startsWith("mcp__")) || !validToolId(event.invocationId)) return;
       const id = key(sessionId, event.invocationId);
       if (event.resolution.decision !== "allow" || grants.has(id)) {
         grants.delete(id);
         return;
       }
-      grants.set(id, { sessionId, messageId, origin: requestOrigin(event.origin) });
+      grants.set(id, { sessionId, toolName: event.toolName, messageId, origin: requestOrigin(event.origin) });
+    },
+    // 同一扩展调用可以顺序提问多次，工具结束时才撤销其登记。
+    extension(route: AskUserIdentity, scope: NonNullable<AskUserContext["scope"]>) {
+      if (!scope || !validToolId(scope.invocationId) || !scope.toolName?.startsWith("mcp__") ||
+          scope.sessionId !== route.sessionId || scope.routeId !== route.routeId || scope.taskId !== route.taskId) return;
+      const grant = grants.get(key(route.sessionId, scope.invocationId));
+      if (!grant || grant.toolName !== scope.toolName) return;
+      const origin = requestOrigin(grant.origin, route);
+      if (!origin) return;
+      return { messageId: grant.messageId, origin };
     },
     take(route: AskUserIdentity, scope?: AskUserContext["scope"]) {
       if (!scope || scope.sessionId !== route.sessionId || scope.toolName !== "ask_user" ||
           !validToolId(scope.invocationId)) return;
       const id = key(route.sessionId, scope.invocationId);
       const grant = grants.get(id);
+      if (!grant || grant.toolName !== "ask_user") return;
       grants.delete(id);
-      if (!grant || (scope.routeId && scope.routeId !== route.routeId) ||
+      if ((scope.routeId && scope.routeId !== route.routeId) ||
           (scope.taskId && scope.taskId !== route.taskId)) return;
       return { messageId: grant.messageId, origin: requestOrigin(grant.origin, route) };
     },

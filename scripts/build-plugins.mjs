@@ -26,6 +26,8 @@ const LIBS = [
   // provider-*→harness-providers、agent-loop→session/tools/permissions/agent）
   // 经 staging node_modules 解析。
   "packages/harness-tools",
+  // 扩展服务在连接前校验授权声明，仅导入纯配置子入口。
+  "packages/harness-auth",
   "packages/harness-permissions",
   "packages/harness-providers",
   // 模型请求和代理循环都使用同一套上下文计量。
@@ -249,7 +251,11 @@ function runtimeManifest(pkg) {
     description: pkg.description,
     type: pkg.type,
     main: "./dist/index.js",
-    exports: { ".": "./dist/index.js", "./package.json": "./package.json" },
+    exports: {
+      ".": "./dist/index.js",
+      "./package.json": "./package.json",
+      ...(pkg.name === WORKSPACE_SCOPE + "/harness-auth" && { "./config": "./dist/config.js" }),
+    },
   };
 }
 
@@ -479,8 +485,9 @@ const packageHashes = {};
 for (const entry of packageEntries) {
   const digest = effectiveHashByDir.get(entry.key);
   packageHashes[entry.key] = digest;
-  const stagedEntry = join(stagedTarget(entry), "dist", "index.js");
-  if (cache.packages[entry.key] === digest && existsSync(stagedEntry)) continue;
+  const target = stagedTarget(entry);
+  if (cache.packages[entry.key] === digest &&
+      Object.values(entry.manifest.exports).every(file => existsSync(join(target, file)))) continue;
   stale.push(entry);
 }
 // 同一包目录可能对应多个 staging 目标（如 tools-fs 既是 plugins/fs 又是 lib）：
@@ -602,7 +609,9 @@ writeFileSync(
 // 自检：staging 内 kernel 库与各清单插件的入口产物必须真实存在。
 const selfCheck = [join(STAGING, "node_modules", WORKSPACE_SCOPE, "kernel", "dist", "index.js")];
 for (const entry of packageEntries) {
-  if (entry.kind === "lib") selfCheck.push(join(stagedTarget(entry), "dist", "index.js"));
+  if (entry.kind === "lib") for (const file of Object.values(entry.manifest.exports)) {
+    selfCheck.push(join(stagedTarget(entry), file));
+  }
 }
 selfCheck.push(join(STAGING, "plugins", "manifest.json"));
 for (const { id } of PLUGINS) selfCheck.push(join(STAGING, "plugins", id, "dist", "index.js"));

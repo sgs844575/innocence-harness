@@ -135,6 +135,8 @@ export interface PluginFactoryContext {
   messageId: string;
   /** 只读当前实例的实际异步轮次，组装或退出时不回退到上一轮。 */
   currentMessageId?: () => string | undefined;
+  /** 仅检查本次装配持有的资源。返回 false 时在下一次独立发送前重建该路由。 */
+  onReuse?(check: (origin: PermissionOrigin) => boolean | Promise<boolean>): void;
   /** 仅在组装阶段发起交互时使用。工具调用始终使用自己的取消信号。 */
   buildSignal?: AbortSignal;
   origin?: PermissionOrigin;

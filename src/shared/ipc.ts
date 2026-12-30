@@ -1,4 +1,5 @@
 import type { AppUpdateApi } from "./appUpdateIpc";
+import { connectionChannels, type ExtensionConnectionsApi, type ServiceOrigin } from "./extensionConnectionsIpc";
 import { hookHistoryChannels, type HookHistoryApi } from "./hookHistoryIpc";
 import { pendingRequestChannels, type PendingRequestsApi } from "./pendingRequestsIpc";
 import { budgetChannels, type BudgetApi, type BudgetPolicy } from "./budgetIpc";
@@ -58,6 +59,7 @@ export const IPC = {
   sessionFork: "session:fork",
   backgroundStart: "background:start",
   ...budgetChannels,
+  ...connectionChannels,
   ...hookHistoryChannels,
   ...pendingRequestChannels,
   sessionsChanged: "sessions:changed",
@@ -719,6 +721,8 @@ export interface ChatQuestionAnswerItem {
 }
 
 export interface ChatQuestionEvent {
+  /** 扩展问题只在原卡显示用途。 */
+  extension?: { connectionId: string; service: string; purpose?: string; serviceOrigin?: ServiceOrigin };
   kind?: "question" | "authorization";
   origin?: PermissionOrigin;
   sessionId: string;
@@ -903,7 +907,7 @@ import type { SkillSettingsApi } from "./skillSettingsIpc";
 import type { CommandSettingsApi } from "./commandSettingsIpc";
 import type { HookSettingsApi } from "./hookSettingsIpc";
 import type { WorkbenchApi } from "./workbenchIpc";
-export interface InnocenceCodeApi extends AppUpdateApi, BudgetApi, PendingRequestsApi, HookHistoryApi, ModelConnectionApi, PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
+export interface InnocenceCodeApi extends AppUpdateApi, BudgetApi, PendingRequestsApi, HookHistoryApi, ExtensionConnectionsApi, ModelConnectionApi, PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
   getAppInfo(): Promise<AppInfo>;
   /** 进程监视器：当前各进程 CPU/内存快照（顶栏应用菜单）。 */
   getAppMetrics(): Promise<AppProcessMetric[]>;

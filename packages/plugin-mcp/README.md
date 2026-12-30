@@ -1,22 +1,12 @@
-# plugin-mcp — MCP stdio 客户端插件
+# plugin-mcp — 扩展服务客户端
 
-`@innocenceharness/plugin-mcp` 按配置拉起外部 MCP（Model Context Protocol）服务器的 stdio 子进程，
-完成 JSON-RPC 握手后把每个服务器工具注册进 harness，工具名为 `mcp__<server>__<tool>`。
-自包含一个最小 JSON-RPC 2.0 over 换行分隔 stdio 客户端（`StdioJsonRpcClient`），不依赖任何 MCP SDK。
-
-## 作用
-
-- **服务器接入**：`initialize`（协议版本 `2024-11-05`）→ `notifications/initialized` → `tools/list`，随后逐工具注册。
-- **工具映射**：每个 MCP 工具变成一个普通 harness 工具，走统一审批；`sideEffect: "unknown"`（外部能力未知，按最保守处理）。
-- **权限与持久化**：资源标识 `server/tool`（scope 为完整 server/tool 路径）；持久化保存 server/tool 名与调用参数的完整原文，供聊天工具行与历史回看展示。
-- **生命周期**：单个服务器连接失败仅告警并跳过，绝不阻塞其他服务器激活；崩溃的服务器按调用返回 `isError` 工具结果；
-  插件卸载（fiber effect）并行释放全部 stdio 客户端。
+按声明接入 stdio、HTTP、SSE 和 WebSocket 服务。握手完成后校验工具清单，按 `mcp__<server>__<tool>` 注册工具，保留原有审批和资源标识。单个服务失败时，其余服务仍可用。
 
 ## 公开 API
 
 | 导出 | 说明 |
 |---|---|
-| `createMcpPlugin(options)` | 构造内核原生插件（name `mcp`，`apply(ctx)`）；`options.servers: Record<string, StdioServerOptions>` |
+| `createMcpPlugin(options)` | 构造内核原生插件（name `mcp`，`apply(ctx)`）；`options.servers 和可选的 options.connectionScope` |
 | `StdioJsonRpcClient` | stdio JSON-RPC 客户端：`start / request / notify / dispose / stop`，getter `isExited / pid` |
 | `StdioServerOptions` | `{ command, args?, env?, cwd? }`（env 与 process.env 合并） |
 
@@ -32,26 +22,15 @@
 }
 ```
 
-宿主接线（`src/main/harnessGlue.ts`）：
-
-```ts
-import { createMcpPlugin } from "@innocenceharness/plugin-mcp";
-
-// config 来自 loadInnocenceConfig(workspaceRoot)
-plugins.push(createMcpPlugin({ servers: config.mcpServers ?? {} }));
-// 之后模型即可调用 mcp__example__工具名，默认走审批
-```
-
-该插件在插件开关里的 id 是 `mcp`，可被用户/项目层开关关闭（解析逻辑在宿主侧 `src/main/plugin-toggles-local.ts` 的 `resolvePluginSet`）。
+正式会话经分发目录动态装配。宿主注入每次装配的连接范围、身份核对、状态通知及交互端口。项目声明覆盖用户同名声明，显式停用也生效。未提供连接范围的独立调用者单独持有并释放连接池。
 
 ## 关键行为与约束
 
-- 请求超时 60s，支持 `AbortSignal`（中止时尽力发送 `notifications/cancelled`，执行器的超时/用户停止信号会传导到服务器端）。
-- 关停顺序：stdin.end → 等 exit（2s 宽限）→ 进程树强杀 → 等 exit（5s 上限）→ failAll 未决请求。
-- 服务器错误文本视为不可信输入：去控制字符并硬截断 500 字符（传输卫生，防止服务器回显的长文本冲击历史记录）。
-- 进程树杀：Windows 用 `taskkill /T /F`；POSIX 以 detached 进程组 spawn 后 `kill(-pid, SIGKILL)`。
-- 重名工具首次注册胜出；stdout 上的非 JSON 噪声行被容忍跳过，stderr 持续排空。
-- 服务器进程随宿主生命周期管理，暂无热重载（改配置需新一轮会话生效）。
+- 只有配置来源、权限边界、实际目录、环境、授权和有效配置一致时才共享传输。每个会话各自登记工具和核实调用身份。已登记名称在本次会话内仍归原组，其他组无法借同名工具继承许可。
+- 瞬时断线后依次等待 1、2、4、8、16 秒，耗尽后等待手动重试。配置、协议或授权错误不会自动重试。连接恢复或清单变化先撤下旧工具，再按完整分页结果更新。不会重放工具调用。
+- 仅支持能确认发起者、可映射到原会话单选题的反向请求。取消后无法核实归属时，本代连接后续反向请求按保守策略拒绝。授权、回答与协议响应只交给有效的原请求。
+- 诊断使用受限原因，禁止引入原始错误、地址、凭据和回答。服务返回的工具正文仍需按外部数据对待。
+- 最后一位使用者离开后撤销等待、关闭传输，回收本地服务。支持作业对象的平台使用独立作业，无法建立作业时停止启动。其他平台使用独立进程组。标准错误流持续排空。
 
 ## 测试
 

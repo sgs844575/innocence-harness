@@ -617,3 +617,29 @@ describe("活动路由的实时设置", () => {
     }
   });
 });
+
+it("资源失效只重建对应路由，等待检查时发生异常也不能继续用旧授权", async () => {
+  const builds: string[] = [];
+  const check = vi.fn(async () => true);
+  const f = fixture({
+    agentFactory: async (ctx, create) => {
+      builds.push(ctx.messageId);
+      if (ctx.routeId === "main") ctx.onReuse?.(check);
+      return create();
+    },
+  });
+  try {
+    await f.send("first");
+    await f.send("other", { routeId: "other" });
+    await f.send("again");
+    check.mockResolvedValueOnce(false);
+    await f.send("refresh");
+    check.mockRejectedValueOnce(new Error("invalid"));
+    await f.send("fresh");
+    await f.send("twice", { routeId: "other" });
+    expect(builds).toEqual(["first", "other", "refresh", "fresh"]);
+    expect(f.disposed).toEqual(["first", "refresh"]);
+    expect(f.errors).toEqual([]);
+    expect(f.completed).toHaveLength(6);
+  } finally { await f.runtime.disposeAll(); }
+});

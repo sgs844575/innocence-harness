@@ -9,6 +9,10 @@ export interface PendingRequestRef {
 export interface PendingRequestItem extends PendingRequestRef {
   title: string;
   project?: string;
+  connectionId?: string;
+  connectionCreatedAt?: number;
+  service?: string;
+  serviceOrigin?: import("./extensionConnectionsIpc").ServiceOrigin;
   source: "main" | "task" | "background" | "subagent" | "teammate" | "unknown";
   surface: "chat" | "aux";
   routeId?: string;

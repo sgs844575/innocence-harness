@@ -1,4 +1,5 @@
 import { sessionDisplayLabel as label } from "./sessionDisplayLabel";
+import { publicName, publicOrigin } from "./connections/display";
 import { win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ChatPermissionEvent, ChatQuestionEvent, Session } from "../shared/ipc";
@@ -26,12 +27,18 @@ interface Stamp extends PendingRequestRef {
 function display(owner: Owner, event: ChatQuestionEvent | ChatPermissionEvent, stamp: Stamp, archived: boolean) {
   const { sessionId, requestId, kind, serial } = stamp;
   const origin = requestOrigin(event.origin);
+  const extension = "extension" in event && event.extension;
+  const service = extension && publicName(extension.service);
+  const serviceOrigin = extension && publicOrigin(extension.serviceOrigin);
   const project = owner.workspaceRoot && win32.isAbsolute(owner.workspaceRoot) && label(win32.basename(owner.workspaceRoot));
   const source = origin?.kind === "main" && origin.taskId ? "task" : origin?.kind ?? "unknown";
   return {
     sessionId, requestId, kind, serial, title: label(owner.title) ?? owner.id, source,
     surface: owner.aux ? "aux" : "chat", archived,
     ...(project && { project }),
+    ...(extension && /^[a-zA-Z0-9-]{1,64}$/.test(extension.connectionId) && { connectionId: extension.connectionId, connectionCreatedAt: stamp.createdAt }),
+    ...(service && { service }),
+    ...(serviceOrigin && { serviceOrigin }),
     ...(origin?.routeId && { routeId: origin.routeId }),
     ...(origin?.taskId && { taskId: origin.taskId }),
     ...(origin?.childId && { childId: origin.childId }),

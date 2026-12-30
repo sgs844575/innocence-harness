@@ -3,6 +3,7 @@ import {
   samePendingRequest, type PendingRequestItem, type PendingRequestRef,
   type PendingRequestLocation, type PendingRequestsApi, type PendingRequestSnapshot,
 } from "../../../../shared/pendingRequestsIpc";
+import type { ConnectionTarget } from "../../../../shared/extensionConnectionsIpc";
 import type { PendingCards } from "./context";
 
 type Failure = Extract<PendingRequestLocation, { ok: false }>["reason"];
@@ -20,6 +21,7 @@ export interface PendingNavigationInput {
   inChat: boolean;
   guarded: boolean;
   dispatch: (item: PendingRequestItem) => void;
+  onConnections?: (target: ConnectionTarget) => void;
   afterConfirm: (verify: () => Promise<() => void>, fail: () => void) => void;
 }
 
@@ -96,8 +98,8 @@ export function usePendingNavigation(input: PendingNavigationInput) {
     }
   }, [snapshot, ready, dismiss, fail]);
 
-  async function locate(item: PendingRequestItem) {
-    if (!client || locating.current || !modal) return;
+  async function locate(item: PendingRequestItem, direct = false) {
+    if (!client || locating.current || (!modal && !direct)) return;
     const ref = refOf(item);
     const id = ++epoch.current;
     locating.current = ref;
@@ -109,6 +111,7 @@ export function usePendingNavigation(input: PendingNavigationInput) {
         if (id !== epoch.current) return { ok: false, reason: "expired" };
         const checked = result.item;
         if (!samePendingRequest(checked, ref) || checked.surface !== item.surface ||
+            checked.connectionId !== item.connectionId || checked.connectionCreatedAt !== item.connectionCreatedAt ||
             item.routeId !== checked.routeId || item.taskId !== checked.taskId || item.childId !== checked.childId)
           return { ok: false, reason: "expired" };
         const current = latest.current;
@@ -165,9 +168,26 @@ export function usePendingNavigation(input: PendingNavigationInput) {
     fail(holds(latest.current.snapshot, ref) ? "unavailable" : "expired", ref);
   }, [dismiss, fail]);
 
+  async function locateConnection(link: ConnectionTarget, ref: PendingRequestRef) {
+    if (locating.current) return;
+    if (document.activeElement instanceof HTMLElement) opener.current = document.activeElement;
+    const item = holds(latest.current.snapshot, ref);
+    if (!item || item.connectionId !== link.connectionId || item.sessionId !== link.sessionId ||
+        item.connectionCreatedAt !== link.createdAt || item.kind === "permission") return fail("expired");
+    await locate(item, true);
+  }
+  const backToConnections = useMemo(() => {
+    const { connectionId, connectionCreatedAt: createdAt, sessionId } = target ?? {};
+    if (!input.onConnections || !connectionId || createdAt === undefined || !sessionId) return;
+    return () => {
+      if (destination.current !== target) return;
+      dismiss();
+      latest.current.onConnections?.({ connectionId, createdAt, sessionId });
+    };
+  }, [target, dismiss, !!input.onConnections]);
   const cards = useMemo<PendingCards | undefined>(() => client ? {
-    items: snapshot.items, target, ready, open, arrived, unavailable, dismiss,
-  } : undefined, [client, snapshot, ready, target, open, arrived, unavailable, dismiss]);
+    items: snapshot.items, target, ready, open, arrived, unavailable, dismiss, backToConnections,
+  } : undefined, [client, snapshot, ready, target, open, arrived, unavailable, dismiss, backToConnections]);
 
-  return { cards, modal, open, close, locate, opener };
+  return { cards, modal, open, close, locate, locateConnection, opener };
 }

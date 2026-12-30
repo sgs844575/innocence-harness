@@ -6,6 +6,7 @@ export interface PendingCards {
   ready: boolean;
   target?: PendingRequestItem;
   open: () => void;
+  backToConnections?: () => void;
   arrived: (ref: PendingRequestRef) => void;
   unavailable: (ref: PendingRequestRef) => void;
   dismiss: () => void;

@@ -34,5 +34,6 @@ export {
   ToolsPlugin,
   TOOL_PERSISTENCY_POLICY_REQUIRED,
   ToolPersistenceError,
+  type ToolGroup,
   type ToolsService,
 } from "./service";

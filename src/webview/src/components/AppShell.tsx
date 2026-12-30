@@ -74,7 +74,7 @@ export function AppShell({
   const guardClick = useActivationPointer();
   const guardKey = useHeldActivation();
   const guardActivation = (target: EventTarget) =>
-    view === "automation" || (target instanceof Element && !!target.closest("[data-budget-dialog], [data-budget-action], [data-hook-clear], [data-hook-clear-action], [data-pending-requests], [data-pending-overlay], [data-pending-entry], [data-request-id], [data-testid=pending-request-back]"));
+    view === "automation" || (target instanceof Element && !!target.closest("[data-budget-dialog], [data-budget-action], [data-hook-clear], [data-hook-clear-action], [data-pending-requests], [data-pending-overlay], [data-pending-entry], [data-request-id], [data-testid=pending-request-back], [data-testid=pending-connection-back], [data-connection-retry], [data-connection-request]"));
   const changeView = useCallback(
     (next: ShellView) => {
       onViewChange?.(next);

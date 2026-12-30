@@ -3,6 +3,10 @@
 // 注册表 + 广播/应答/落定），浏览器打开走 shell.openExternal 注入端口。
 // 本模块保持 Electron-free（组合根注入 openExternal），Node 可测。
 import path from "node:path";
+import { createHash } from "node:crypto";
+import zhCN from "./locales/zh-CN.json";
+import enUS from "./locales/en-US.json";
+import { sessionDisplayLabel } from "./sessionDisplayLabel";
 import { openSecureStorage } from "@innocenceharness/secure-storage-node";
 import {
   createAccountAuthorizer,
@@ -24,11 +28,12 @@ export type McpAuthorizationOutcome =
   | { status: "declined"; reason: string }
   | { status: "failed"; reason: string };
 
-const CONSENT_OPEN_LABEL = "打开浏览器授权";
-const CONSENT_SKIP_LABEL = "跳过";
-
 /** 组合根注入的端口（全部可测替换）。 */
 export interface AccountAuthServiceDeps extends AskUserPortDeps {
+  locale?(): string;
+  partition?: string;
+  current?(): boolean;
+  verify?(): Promise<boolean>;
   /** 令牌存储根（~/.innocence/auth-tokens）。 */
   tokensRoot(): string;
   /** 打开外部浏览器（Electron shell.openExternal 的注入面）。 */
@@ -64,54 +69,72 @@ export function createMcpAuthorizationPort(
 ): (server: { name: string; url: string; oauth?: ServerAuthorizationConfig }) => Promise<McpAuthorizationOutcome> {
   const { signal } = identity.build ?? {};
   const sessionCurrent = deps.requests?.bind(identity.sessionId);
-  const active = () => !signal?.aborted && sessionCurrent?.() !== false;
-  const requireCurrent = () => {
+  let invalid = false;
+  const active = () => !invalid && !signal?.aborted && sessionCurrent?.() !== false && deps.current?.() !== false;
+  const requireCurrent = async () => {
+    if (active() && deps.verify) {
+      try { if (!await deps.verify()) invalid = true; }
+      catch { invalid = true; }
+    }
     if (!active()) throw new DOMException("Authorization cancelled", "AbortError");
   };
   const ask = createAskUserPort(deps, identity, identity.build ?? {
     messageId: deps.requests ? "" : deps.resolveMessageId?.(identity.sessionId) ?? "",
   });
   const send = deps.fetchImpl ?? ((url, init) => fetch(url, init));
-  let authorizerPromise: Promise<AccountAuthorizer> | undefined;
-  const create = async (): Promise<AccountAuthorizer> =>
-    createAccountAuthorizer({
-      store: await tokensStore(deps),
+  const create = async (target: { name: string; url: string; oauth?: ServerAuthorizationConfig }): Promise<AccountAuthorizer> => {
+    const store = await tokensStore(deps);
+    // 同名服务可能属于不同工作区、账号或授权目标。不能猜测旧的按名令牌归属。
+    const key = createHash("sha256").update(JSON.stringify([deps.partition, target.name, target.url, target.oauth])).digest("hex");
+    const scoped: AuthorizationStore = {
+      read: async () => { await requireCurrent(); return store.read(key); },
+      write: async (_name, value) => { await requireCurrent(); return store.write(key, value); },
+      delete: async () => { await requireCurrent(); return store.delete(key); },
+    };
+    return createAccountAuthorizer({
+      store: scoped,
       signal,
-      fetchImpl: (url, init) => {
-        requireCurrent();
+      fetchImpl: async (url, init) => {
+        await requireCurrent();
         if (!signal) return send(url, init);
         return send(url, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
       },
-      openExternal: (url) => {
-        requireCurrent();
+      openExternal: async (url) => {
+        await requireCurrent();
         return deps.openExternal(url);
       },
       consent: async (server) => {
-        if (!active()) return false;
-        const outcome = await ask([
-          {
-            question: `MCP 服务器 ${server.key} 需要账号授权。现在打开浏览器完成登录吗？`,
-            header: "账号授权",
-            options: [
-              { label: CONSENT_OPEN_LABEL, description: `在默认浏览器中打开 ${new URL(server.url).host} 的授权页面` },
-              { label: CONSENT_SKIP_LABEL, description: "本次跳过，该服务器的工具暂不可用" },
-            ],
-          },
-        ]);
-        if (!active() || outcome.status !== "answered") return false;
+        await requireCurrent();
+        const t = (deps.locale?.() ?? "zh-CN").toLowerCase().startsWith("zh") ? zhCN : enUS;
+        const service = identity.build?.extension?.service ?? sessionDisplayLabel(server.key);
+        if (!service) return false;
+        const outcome = await ask([{
+          question: t["extension.prompt"].replace("{service}", () => service),
+          header: t["extension.account"],
+          options: [
+            { label: t["extension.approve"], description: t["extension.open"] },
+            { label: t["extension.skip"], description: t["extension.decline"] },
+          ],
+        }]);
+        if (outcome.status !== "answered") return false;
+        await requireCurrent();
         const [answer] = outcome.answers;
-        return outcome.answers.length === 1 && answer?.answers.length === 1 && answer.answers[0] === CONSENT_OPEN_LABEL;
+        return outcome.answers.length === 1 && answer?.answers.length === 1 && answer.answers[0] === t["extension.approve"];
       },
-      ...(deps.log ? { log: deps.log } : {}),
+      log: level => deps.log?.(level, "Account authorization unavailable"),
     });
+  };
   return async (server) => {
     const cancelled = { status: "declined", reason: "Authorization cancelled" } as const;
     if (!active()) return cancelled;
     try {
-      const authorizer = await (authorizerPromise ??= create());
+      const authorizer = await create(server);
       if (!active()) return cancelled;
       const result = await authorizer.authorize({ key: server.name, url: server.url, oauth: server.oauth });
-      return active() ? result : cancelled;
+      await requireCurrent();
+      if (result.status === "failed" || result.status === "declined")
+        return { status: result.status, reason: "Authorization unavailable" };
+      return result;
     } catch {
       return active() ? { status: "failed", reason: "Authorization unavailable" } : cancelled;
     }

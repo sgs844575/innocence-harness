@@ -63,3 +63,13 @@ it("parses agent tool restrictions and skips unsupported options without grantin
   expect(metadata.components).toEqual(["agents"]);
   expect(metadata.unsupported[0]).toContain("permissionMode");
 });
+
+it("缺失的停用值与无效值不能混用，覆盖错误不会启用同名连接", async () => {
+  await write(".mcp.json", { mcpServers: { root: { command: "run" } } });
+  const result = await readBundleServers(root, { mcpServers: {
+    root: { command: "run", disabled: "false" }, on: { command: "run", disabled: false },
+    off: { command: "run", disabled: true },
+  } });
+  expect(Object.keys(result.servers)).toEqual(["on"]);
+  expect(result.issues).toHaveLength(2);
+});

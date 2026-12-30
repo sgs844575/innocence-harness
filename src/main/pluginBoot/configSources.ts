@@ -1,3 +1,4 @@
+import { publicName } from "../connections/display";
 // 声明式配置源（T2）：两级配置的读取与归一——用户级 ~/.innocence/cordis.yml
 // （新文件，可不存在）与项目级 <root>/.innocence/plugins.yml（在原布尔开关
 // 语义上扩展对象条目）。两种条目格式在此归一为 ConfigLayer（toggles +
@@ -9,7 +10,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 
-export type ConfigLogger = (level: "warn" | "error", msg: string, data?: unknown) => void;
+/** 无法确认覆盖项的范围。与一般可兼容的提示分开，供持有权限的资源核对。 */
+export type ConfigurationGap = "all" | "groups" | { plugin: string };
+export type ConfigLogger = (level: "warn" | "error", msg: string, data?: unknown, gap?: ConfigurationGap) => void;
+type LayerWarning = (msg: string, gap?: ConfigurationGap) => void;
 
 /** A normalized child row declared inside one loader group. */
 export interface GroupEntryConfig {
@@ -53,27 +57,27 @@ function validSegment(value: unknown): value is string {
 function parseGroups(
   raw: unknown,
   layer: ConfigLayer,
-  options: { knownGroups?: readonly string[]; where: string; onWarning?: (msg: string) => void },
+  options: { knownGroups?: readonly string[]; where: string; onWarning?: LayerWarning },
 ): void {
   if (raw === undefined) return;
   if (!isRecord(raw)) {
-    options.onWarning?.(`"groups" in ${options.where} must be a mapping; ignored`);
+    options.onWarning?.(`"groups" in ${options.where} must be a mapping; ignored`, "groups");
     return;
   }
   for (const [groupId, value] of Object.entries(raw)) {
     if (!validSegment(groupId) || !isRecord(value) || !Array.isArray(value.entries)) {
-      options.onWarning?.(`plugin group "${groupId}" in ${options.where} must declare a valid group name and entries array; ignored`);
+      options.onWarning?.(`plugin group "${publicName(groupId) ?? "—"}" in ${options.where} must declare a valid group name and entries array; ignored`, "groups");
       continue;
     }
     if (options.knownGroups && !options.knownGroups.includes(groupId)) {
-      options.onWarning?.(`unknown plugin group "${groupId}" in ${options.where}; ignored`);
+      options.onWarning?.(`unknown plugin group "${publicName(groupId) ?? "—"}" in ${options.where}; ignored`);
       continue;
     }
     if (!options.knownGroups) {
       // Group names are user-defined in cordis.yml; when no host registry is
       // supplied, keep the declaration and emit an observable informational
       // warning rather than inventing a fixed allow-list.
-      options.onWarning?.(`plugin group "${groupId}" in ${options.where} has no registered descriptor; accepting declaration`);
+      options.onWarning?.(`plugin group "${publicName(groupId) ?? "—"}" in ${options.where} has no registered descriptor; accepting declaration`);
     }
     const entries: GroupEntryConfig[] = [];
     let valid = true;
@@ -81,7 +85,7 @@ function parseGroups(
       if (!isRecord(child) || !validSegment(child.id) ||
         (child.name !== undefined && (typeof child.name !== "string" || child.name.trim().length === 0)) ||
         (child.disabled !== undefined && typeof child.disabled !== "boolean")) {
-        options.onWarning?.(`plugin group "${groupId}" in ${options.where} has invalid child entry; ignored`);
+        options.onWarning?.(`plugin group "${publicName(groupId) ?? "—"}" in ${options.where} has invalid child entry; ignored`, "groups");
         valid = false;
         break;
       }
@@ -108,7 +112,7 @@ export function parsePluginConfigLayer(
     knownKeys: readonly string[];
     knownGroups?: readonly string[];
     where?: string;
-    onWarning?: (msg: string) => void;
+    onWarning?: LayerWarning;
   },
 ): ConfigLayer {
   const known = options.knownKeys;
@@ -118,11 +122,11 @@ export function parsePluginConfigLayer(
   const plugins = raw.plugins;
   if (plugins !== undefined) {
     if (!isRecord(plugins)) {
-      options.onWarning?.(`"plugins" in ${where} must be a mapping; ignored`);
+      options.onWarning?.(`"plugins" in ${where} must be a mapping; ignored`, "all");
     } else {
       for (const [key, value] of Object.entries(plugins)) {
         if (!known.includes(key)) {
-          options.onWarning?.(`unknown plugin toggle "${key}" in ${where}; ignored`);
+          options.onWarning?.(`unknown plugin toggle "${publicName(key) ?? "—"}" in ${where}; ignored`);
           continue;
         }
         if (typeof value === "boolean") {
@@ -132,14 +136,14 @@ export function parsePluginConfigLayer(
         if (isRecord(value)) {
           const entry = value as { enabled?: unknown; config?: unknown };
           if (entry.enabled !== undefined && typeof entry.enabled !== "boolean") {
-            options.onWarning?.(`plugin toggle "${key}" in ${where} must be a boolean; ignored`);
+            options.onWarning?.(`plugin toggle "${publicName(key) ?? "—"}" in ${where} must be a boolean; ignored`, { plugin: key });
             continue;
           }
           layer.toggles[key] = entry.enabled ?? true;
           if (entry.config !== undefined) layer.configs[key] = entry.config;
           continue;
         }
-        options.onWarning?.(`plugin toggle "${key}" in ${where} must be a boolean; ignored`);
+        options.onWarning?.(`plugin toggle "${publicName(key) ?? "—"}" in ${where} must be a boolean; ignored`, { plugin: key });
       }
     }
   }
@@ -183,31 +187,31 @@ async function readLayer(
     raw = await fs.readFile(file, "utf8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    log("warn", `failed to read ${file}; ignoring ${label} plugin config`, err);
+    log("warn", `failed to read ${file}; ignoring ${label} plugin config`, undefined, "all");
     return undefined;
   }
   let doc: unknown;
   try {
     doc = parseYaml(raw);
   } catch (err) {
-    log("warn", `failed to parse ${file} as yaml; ignoring ${label} plugin config`, err);
+    log("warn", `failed to parse ${file} as yaml; ignoring ${label} plugin config`, undefined, "all");
     return undefined;
   }
   if (doc !== undefined && (typeof doc !== "object" || doc === null || Array.isArray(doc))) {
-    log("warn", `${file} must be a yaml mapping; ignoring ${label} plugin config`);
+    log("warn", `${file} must be a yaml mapping; ignoring ${label} plugin config`, undefined, "all");
     return undefined;
   }
   // 归一面复用（含对象条目扩展）；顶层损坏归空层（与旧读取面的回落语义一致：
   // 坏文件不产生任何效果，只告警）。
   if (doc === undefined) {
-    log("warn", `${file} must be a yaml mapping; ignoring ${label} plugin config`);
+    log("warn", `${file} must be a yaml mapping; ignoring ${label} plugin config`, undefined, "all");
     return undefined;
   }
   const layer = parsePluginConfigLayer(doc, {
     knownKeys,
     knownGroups,
     where: file,
-    onWarning: (msg) => log("warn", msg),
+    onWarning: (msg, gap) => log("warn", msg, undefined, gap),
   });
   // 空文件/无 plugins 块也产出层（区别于读不到文件）：内容恒等价于空层，
   // 调用方按"文件存在"合并。为读取面最小语义，这里统一返回归一层。

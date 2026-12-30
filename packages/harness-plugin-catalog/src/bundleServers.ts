@@ -24,6 +24,7 @@ function strings(value: unknown, field: string): Record<string, string> | undefi
 }
 function parseServer(value: unknown, variables?: BundleVariables): BundleServer {
   const config = record(value);
+  if (config.disabled !== undefined && typeof config.disabled !== "boolean") throw new Error("Invalid server activation setting.");
   if (config.disabled === true) throw new Error("Server is disabled by its configuration.");
   const expand = (text: string) => expandBundleValue(text, variables);
   const oauthValue = config.oauth && typeof config.oauth === "object" && !Array.isArray(config.oauth)
@@ -61,16 +62,19 @@ export async function readBundleServers(root: string, manifest?: Record<string, 
     else throw new Error("Invalid server component configuration.");
   }
   const servers: Record<string, BundleServer> = {};
+  const declared = new Set<string>();
   const issues: BundleIssue[] = [];
   for (const source of sources) {
     const object = record(source);
     for (const [name, value] of Object.entries(record(object.mcpServers ?? object.mcp_servers ?? object))) {
       try {
         if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new Error("Invalid server identifier.");
+        // 即使声明停用或解析失败，预设中的本地引用也不能退回其他来源的同名工具。
+        declared.add(name);
         delete servers[name];
         servers[name] = { ...parseServer(value, variables), ...(record(value).capability === "computer" ? { capability: "computer" as const } : {}) };
       } catch (error) { issues.push({ component: `mcpServers/${name}`, detail: error instanceof Error ? error.message : String(error) }); }
     }
   }
-  return { servers, issues };
+  return { servers, declared: [...declared], issues };
 }

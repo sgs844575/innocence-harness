@@ -910,3 +910,24 @@ it("只有授权工厂接收构建回合信号，工具询问始终按自身调�
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("会话能力前缀不包含停用、无效或疑似私密服务名称", async () => {
+  const { renderCapabilityPrefix } = await import("@innocenceharness/harness-electron");
+  const notes = await collectCapabilityNotes({
+    entries: [
+      { id: "mcp", name: "mcp", config: { servers: {
+        active: { command: "run" }, quiet: { command: "run", disabled: true },
+        invalid: { url: "not an endpoint" }, "token=private": { command: "run", disabled: true },
+        "api-key": { command: "run" },
+      } } },
+      { id: "group:password", name: "kernel:group" },
+      { id: "group:local", name: "kernel:group" },
+    ],
+    config: {}, ecosystemDirs: new Map(), workspaceRoot: "repo", topHooks: undefined,
+    memoryOptOut: false, isComputerEnabled: () => true, log: () => {},
+  });
+  const text = renderCapabilityPrefix(notes);
+  expect(text).toContain("active");
+  expect(text).toContain("group:local");
+  expect(text).not.toMatch(/password|quiet|token=private|api-key|invalid/);
+});

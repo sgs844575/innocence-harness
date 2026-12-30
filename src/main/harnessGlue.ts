@@ -1,3 +1,4 @@
+import { connectionAccessChanged, routeConnections } from "./connections/route";
 // Harness glue — owns settings persistence, the HarnessRuntime instance and
 // the permission-ask registry. This module is the host composition root: it
 // resolves each agent session's plugin set, kernel scope and spine suite
@@ -53,7 +54,9 @@ import {
   type PendingQuestionRegistry,
 } from "./askUserPort";
 import { createSendToTeammate } from "./teammatePort";
-import { accountTokensRoot, createMcpAuthorizationPort } from "./accountAuth";
+import { createConnectionHost, type ConnectionHost } from "./connections/host";
+import { createConnectionInteraction } from "./connections/interaction";
+import { accountTokensRoot, createMcpAuthorizationPort, type AccountAuthServiceDeps } from "./accountAuth";
 import { sessionHasFinishedTurn, summarizeSessionUsage } from "./sessionUsage";
 import * as sessions from "./sessions";
 import { ensureSessionScratchDir, projectRootForRules, sessionScratchDir } from "./sessionScratch";
@@ -209,12 +212,33 @@ export const pendingRequests = createPendingRequestsHost({
   archived: (id) => sessions.isSessionArchived(id),
   changed(revision) {
     const win = getMainWindow();
+    extensionConnections.requestsChanged();
     if (win && !win.isDestroyed()) win.webContents.send(IPC.pendingRequestsChanged, revision);
+  },
+});
+const questionPorts: AccountAuthServiceDeps = {
+  pendingQuestions, askQueues, requests: pendingRequests,
+  send: sendChatQuestionEvent, sendSettled: sendChatQuestionSettled,
+  questionAutoContinue: () => settings.questionAutoContinue === true,
+  notify: (id) => desktopNotifier.notify("permission", id),
+  tokensRoot: () => accountTokensRoot(appDataRoot()),
+  openExternal: (url) => shell.openExternal(url),
+  locale: () => settings.locale || app.getLocale(),
+  log: (level, message) => logger[level](message),
+};
+export const extensionConnections: ConnectionHost = createConnectionHost({
+  session: id => sessions.getSession(id),
+  pending: () => pendingRequests.list().items,
+  interaction: createConnectionInteraction(questionPorts),
+  changed(revision) {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) win.webContents.send(IPC.connectionsChanged, revision);
   },
 });
 const releaseRequestMetadata = onSessionMetadataChanged(() => {
   if (pendingAsks.size || pendingQuestions.size) pendingRequests.refresh();
   hookHistory.refresh();
+  extensionConnections.refresh();
 });
 
 /** 广播一张询问卡（主窗口 webContents；无窗口时仍挂起等待应答）。 */
@@ -459,19 +483,7 @@ const sessionComposition = createSessionComposition({
   // ask_user 询问端口（绑定当次路由会话身份）：一轮提问 = 一次 chat:question
   // 推送 + pendingQuestions 挂起，渲染层作答/停止/超时经 askUserPort 落定；
   // 同一会话的提问串行（一次一张卡）。
-  createAskUserPort: (identity) =>
-    createAskUserPort(
-      {
-        pendingQuestions,
-        askQueues,
-        send: sendChatQuestionEvent,
-        sendSettled: sendChatQuestionSettled,
-        requests: pendingRequests,
-        questionAutoContinue: () => settings.questionAutoContinue === true,
-        notify: (sessionId) => desktopNotifier.notify("permission", sessionId),
-      },
-      identity,
-    ),
+  createAskUserPort: (identity) => createAskUserPort(questionPorts, identity),
   onPluginClientChange: (id) => {
     const win = getMainWindow();
     if (win && !win.isDestroyed()) win.webContents.send(IPC.pluginsChanged, id);
@@ -479,22 +491,7 @@ const sessionComposition = createSessionComposition({
   // MCP 账号授权端口（交互式授权波）：同意卡复用 ask_user 的聊天问题卡
   // 面与同一 pendingQuestions 注册表（同会话串行）；令牌落 appDataRoot 下
   // 的 auth-tokens 加固存储；浏览器打开走系统默认浏览器。
-  createMcpAuthorizer: (identity) =>
-    createMcpAuthorizationPort(
-      {
-        pendingQuestions,
-        askQueues,
-        send: sendChatQuestionEvent,
-        sendSettled: sendChatQuestionSettled,
-        requests: pendingRequests,
-        questionAutoContinue: () => settings.questionAutoContinue === true,
-        notify: (sessionId) => desktopNotifier.notify("permission", sessionId),
-        tokensRoot: () => accountTokensRoot(appDataRoot()),
-        openExternal: (url) => shell.openExternal(url),
-        log: (level, message) => logger[level](`account-auth ${message}`),
-      },
-      identity,
-    ),
+  createMcpAuthorizer: (identity) => createMcpAuthorizationPort(questionPorts, identity),
   // reminders 工厂的会话状态端口（批次 4F）：两者都从会话存储现算（最小面
   // ——不另维护累计 Map）：runtimeHooks onCompleted 已把每轮 completion.usage
   // 写进消息，listMessages 惰性水合同一 transcript，读写同源。usage 逐轮求和
@@ -602,6 +599,17 @@ const desktopNotifier = createDesktopNotifier({
   },
 });
 
+function routeWorkspace(context: { sessionId: string; routeId: string; taskId?: string }, requireTask = false) {
+  if (context.taskId) {
+    const workspace = getTaskBridge().getRoute(context.taskId, context.routeId)?.workspaceRoot;
+    if (workspace || requireTask) return workspace;
+  }
+  return resolveTaskWorkspaceRoot(context.sessionId, {
+    getSessionWorkspaceRoot: (id) => sessions.getSession(id)?.workspaceRoot || undefined,
+    fallbackRoot: settings.workspaceRoot,
+  }) || undefined;
+}
+
 const runtime = new HarnessRuntime({
   liveSettings: true,
   runWithTurn: turnReviewCapture.runWithTurn,
@@ -636,13 +644,7 @@ const runtime = new HarnessRuntime({
   // ~/.innocence/tmp/<sessionId> (created on demand), so fs/shell tools never
   // anchor to the process install dir; unsafe ids keep the in-package
   // fallback (settings root || process.cwd()).
-  workspaceRootFor: async (context) =>
-    (context.taskId ? getTaskBridge().getRoute(context.taskId, context.routeId)?.workspaceRoot : undefined) ||
-    resolveTaskWorkspaceRoot(context.sessionId, {
-      getSessionWorkspaceRoot: (id) => sessions.getSession(id)?.workspaceRoot || undefined,
-      fallbackRoot: settings.workspaceRoot,
-    }) ||
-    (await ensureSessionScratchDir(context.sessionId)),
+  workspaceRootFor: async context => routeWorkspace(context) || await ensureSessionScratchDir(context.sessionId),
   forkRoute: (input) => getTaskBridge().forkRoute(input),
   // S2a 工作树会话判定：与 workspaceRootFor 同一谓词（isolated 模式或有效
   // 根位于任务工作树存储目录下），供 buildSession 驱动子代理片段注册。
@@ -698,6 +700,10 @@ const runtime = new HarnessRuntime({
         ...(context.taskId ? { taskId: context.taskId } : {}),
       },
       {
+        onReuse: context.onReuse,
+        connections: routeConnections(extensionConnections, context, committedSettings,
+          () => !hostShutdownGate.isShuttingDown() &&
+            (routeWorkspace(context, true) ?? (!context.taskId && sessionScratchDir(context.sessionId))) === context.workspaceRoot),
         observeHooks: hookHistory.scope(context.sessionId, context.routeId, context.currentMessageId),
         authorization: { messageId: context.messageId, origin: context.origin, signal: context.buildSignal },
         isolatedWorktree: isTaskWorktreeSession(getTaskBridge(), context),
@@ -814,6 +820,8 @@ export async function setHarnessSettings(next: HarnessSettingsPatch) {
       pendingApprovalHost.invalidate();
     }
     runtime.refreshSettings(previous);
+    if (next.pluginToggleChanges !== undefined || connectionAccessChanged(previous, settings) ||
+        previous.workspaceRoot !== settings.workspaceRoot) await extensionConnections.revalidate();
     const prevTheme = previous.themeMode ?? "system";
     const nextTheme = settings.themeMode ?? "system";
     if (nextTheme !== prevTheme) {
@@ -860,6 +868,7 @@ export async function updateProviderApiKey(profileId: string, apiKey: string) {
     }
     if (permissionSettingsChanged(previous, settings)) pendingApprovalHost.invalidate();
     runtime.refreshSettings(previous);
+    if (connectionAccessChanged(previous, settings)) await extensionConnections.revalidate();
     return toSettingsMirror(settings);
   });
 }
@@ -1144,6 +1153,7 @@ export async function disposeAllRuntime(): Promise<void> {
     releaseRequestMetadata();
     pendingRequests.dispose();
     hookHistory.dispose();
+    await extensionConnections.dispose();
   }
   await budgetHost.dispose().catch(() => logger.warn("Budget settlement unavailable"));
   await pendingInputHost.settled();

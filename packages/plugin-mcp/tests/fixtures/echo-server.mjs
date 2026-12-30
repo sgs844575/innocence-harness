@@ -130,9 +130,15 @@ rl.on("line", (line) => {
       }
       if (name === "tree") {
         if (!grandchild) {
-          grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+          const code = process.env.MCP_FIXTURE_GUARD
+            ? "setInterval(() => { if (!require('node:fs').existsSync(process.env.MCP_FIXTURE_GUARD)) process.exit(0); }, 15)"
+            : "setInterval(() => {}, 1000)";
+          grandchild = spawn(process.execPath, ["-e", code], {
             stdio: "ignore",
+            detached: !!process.env.MCP_FIXTURE_GUARD && process.platform === "win32",
+            windowsHide: true,
           });
+          if (process.env.MCP_FIXTURE_EOF) grandchild.unref();
         }
         send({
           jsonrpc: "2.0",

@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AgentSession } from "@innocenceharness/harness-electron";
 import { createMockProvider } from "@innocenceharness/provider-mock";
+import { createConnectionHost } from "./connections/host";
 import { createSessionComposition } from "./pluginBoot";
 import { stagingBootPaths } from "./staging-paths";
 
@@ -177,7 +178,8 @@ maybeDescribe("plugin boot config and route loader", () => {
       log: (_level, message) => warnings.push(message),
     });
     await host.composePlugins(workspace);
-    expect(warnings.join("\n")).toContain('plugin group "bad/name"');
+    expect(warnings.join("\n")).toContain('plugin group "—"');
+    expect(warnings.join("\n")).not.toContain("bad/name");
     expect(warnings.join("\n")).toContain("invalid child entry");
     await host.disposePluginBoot();
   });
@@ -329,3 +331,45 @@ maybeDescribe("plugin boot config and route loader", () => {
 if (!existsSync(paths.kernelPath)) {
   it.skip("staging tree not found — build staging artifacts before running route loader integration", () => {});
 }
+
+maybeDescribe("嵌套连接身份", () => {
+  it("同一父组的两个子组即使配置名和服务名都相同，也独立保留来源", async () => {
+    const workspace = tempRoot("nested-group-");
+    const data = path.join(workspace, ".innocence");
+    mkdirSync(data);
+    const entries = ["left", "right"].map(id => ({ id, name: "kernel:group", config: {
+      id: "common", entries: [
+        { id: "mcp", name: "mcp", config: { servers: { sample: { command: "unused", disabled: true } } } },
+      ],
+    } }));
+    writeFileSync(path.join(data, "plugins.yml"), JSON.stringify({ groups: { pair: { entries } } }), "utf8");
+    const host = createSessionComposition({
+      resolvePaths: () => paths, getWorkspaceRoot: () => workspace,
+      getMemoryUserRoot: () => workspace, getUserPluginRoot: () => noUserPluginsRoot, log: () => {},
+    });
+    const boot = await host.ensureBoot();
+    const connections = createConnectionHost({
+      session: id => ({ id, createdAt: 1, title: "pair", workspaceRoot: workspace }),
+      pending: () => [], changed: () => {},
+      interaction: { authorize: async () => ({ status: "none" }), elicit: async () => ({ action: "cancel" }) },
+    });
+    const owner = { sessionId: "chat", routeId: "main", workspaceRoot: workspace, permission: "ask" };
+    let session: AgentSession | undefined;
+    try {
+      session = await AgentSession.create({
+        scope: boot.createSessionScope(), spine: boot.spine, workspaceRoot: workspace,
+        plugins: await host.composePlugins(workspace, undefined, undefined, owner, { connections: connections.factory(owner) }),
+        provider: createMockProvider({ turns: [{ text: "nested" }] }),
+        permission: { mode: "auto", decider: { ask: async () => "deny" } },
+      });
+      const rows = connections.list("chat").rows.filter(r => r.source === "group");
+      expect(rows.map(r => r.name)).toEqual(["sample", "sample"]);
+      expect(rows.map(r => r.reason)).toEqual(["disabled", "disabled"]);
+      expect(new Set(rows.map(r => r.group)).size).toBe(2);
+    } finally {
+      await session?.dispose();
+      await connections.dispose();
+      await host.disposePluginBoot();
+    }
+  });
+});

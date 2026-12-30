@@ -79,6 +79,16 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
 
   // 路由可以重新绑定工作区。复用会话授权之前必须重新核对实际根目录和工作树隔离状态。
   const route = { sessionId, routeId, taskId: taskId || undefined, messageId };
+  const origin = context.origin ?? {
+    kind: "main" as const,
+    routeId,
+    ...(taskId ? { taskId } : {}),
+  };
+  let current = true;
+  for (const check of cached?.checks ?? []) {
+    try { current = await check(origin); } catch { current = false; }
+    if (!current) break;
+  }
   const routeRoot = await host.options.workspaceRootFor?.(route);
   const isolatedWorktree = (await host.options.isolatedWorktreeFor?.(route)) ?? false;
   if (cached && host.cache.isDisposing(key)) throw sessionDisposedError(key);
@@ -90,7 +100,7 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
   ]);
   const live = cached ? usesLiveSettings(host.options, cached.session) : host.options.liveSettings === true;
   const settingsKey = keyFor(live);
-  const reusable = cached && sameSettings(cached.settingsKey, settingsKey);
+  const reusable = cached && current && sameSettings(cached.settingsKey, settingsKey);
   if (cached && reusable && live) {
     syncMode(cached.session, settings);
     return cached.session;
@@ -118,11 +128,6 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
   // feeds the conditional prompt fragments; no hook = empty traits.
   const traits = (await host.options.projectTraitsFor?.(workspaceRoot)) ?? {};
 
-  const origin = context.origin ?? {
-    kind: "main" as const,
-    routeId,
-    ...(taskId ? { taskId } : {}),
-  };
   const owner = { last: { messageId, origin: { ...origin } } };
   const decider: PermissionDecider = {
     ask: async (request, signal) => {
@@ -150,12 +155,14 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
   const scope = host.options.sessionScope ? await host.options.sessionScope() : undefined;
   try {
     const spine = host.options.sessionSpine ? await host.options.sessionSpine() : undefined;
+    const checks: Array<(origin: PermissionOrigin) => boolean | Promise<boolean>> = [];
     const factoryContext: PluginFactoryContext = {
       sessionId,
       routeId,
       taskId: taskId || undefined,
       messageId,
       currentMessageId: () => host.attribution.currentMessageId(owner),
+      onReuse: check => { checks.push(check); },
       origin: { ...origin },
       buildSignal: context.buildSignal,
       settings,
@@ -224,7 +231,7 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
       syncPermissions(session, host.options, dynamic ? host.options.settings() : settings);
     }
     host.attribution.bind(session, owner);
-    host.cache.commit(key, dynamic === live ? settingsKey : keyFor(dynamic), session);
+    host.cache.commit(key, dynamic === live ? settingsKey : keyFor(dynamic), session, checks);
     if (cached) await host.settleDispose(key, cached.session);
     return session;
   } catch (err) {

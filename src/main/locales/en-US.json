@@ -1,4 +1,13 @@
 {
+  "extension.account": "Account access",
+  "extension.approve": "Open sign-in page",
+  "extension.skip": "Skip",
+  "extension.prompt": "{service} requires account access. Open the browser to sign in now?",
+  "extension.purpose": "Sign in to use the service in this chat.",
+  "extension.open": "Open the service’s sign-in page in the default browser",
+  "extension.decline": "Skip for now. Tools from this service will be unavailable.",
+  "extension.true": "Yes",
+  "extension.false": "No",
   "background.title": "Background · {title}",
   "background.done": "Background job complete",
   "background.blocked": "Background job needs input",

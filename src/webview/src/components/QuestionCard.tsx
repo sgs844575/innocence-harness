@@ -1,3 +1,4 @@
+import { serviceLabel } from "../lib/connectionSource";
 import type { ChatQuestionEvent } from "../../../shared/ipc";
 import { cardAttributes, CardOrigin, type CardIdentity } from "./pendingRequests/cards/CardIdentity";
 import { useQuestionDraft } from "./pendingRequests/cards/QuestionDraftProvider";
@@ -20,7 +21,8 @@ export function QuestionCard({ t, request, onRespond, ...identity }: Props): Rea
     begin();
     void draft.respond(onRespond, skip);
   };
-  const title = t("question.card.title");
+  const title = request.extension && request.kind === "authorization"
+    ? t("extension.connections.authorization") : t("question.card.title");
   return (
     <div
       ref={cardRef} {...cardAttributes(t, title, request.requestId, identity)}
@@ -32,16 +34,20 @@ export function QuestionCard({ t, request, onRespond, ...identity }: Props): Rea
         <h2 className="m-0 text-(length:--font-size-body) font-(--font-weight-emphasis) text-(--color-foreground-strong)">{title}</h2>
         {identity.item && <CardOrigin t={t} item={identity.item} />}
       </div>
+      {request.extension && <div className="request-hint mt-2 wrap-anywhere">
+        {!identity.item?.service && <bdi className="mr-2 font-mono">{serviceLabel(t, request.extension.service, request.extension.serviceOrigin)}</bdi>}
+        {request.extension.purpose}
+      </div>}
       <div className="mt-3 space-y-4">
         {request.questions.map((question, index) => (
           <div key={index} data-testid={"question-item-" + index} role="group" aria-label={question.question}>
             <div className="flex flex-wrap items-baseline gap-2">
-              {question.header && (
+              {question.header && !(request.extension && request.kind === "authorization") && (
                 <span className="max-w-full rounded-(--radius-pop) bg-(--color-hover) px-2 py-0.5 request-hint">
                   {question.header}
                 </span>
               )}
-              <span className="min-w-0 text-(--color-foreground)">{question.question}</span>
+              <span className="min-w-0 wrap-anywhere text-(--color-foreground)">{question.question}</span>
               {question.multiSelect && <span className="request-hint">{t("question.card.multiHint")}</span>}
             </div>
             <div className="mt-2 flex flex-col gap-1.5">
@@ -61,7 +67,7 @@ export function QuestionCard({ t, request, onRespond, ...identity }: Props): Rea
                         : "border-(--color-border) text-(--color-foreground) hover:bg-(--color-hover)")
                     }
                   >
-                    <span className="text-sm">{option.label}</span>
+                    <span className="wrap-anywhere text-sm">{option.label}</span>
                     {option.description && <span className="ml-2 request-hint">{option.description}</span>}
                   </button>
                 );

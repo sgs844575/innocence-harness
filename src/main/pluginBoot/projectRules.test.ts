@@ -14,6 +14,7 @@ import {
   staticSpineSuite,
   type HarnessPlugin,
 } from "@innocenceharness/harness-electron";
+import * as mcpConfiguration from "./mcpConfiguration";
 import * as permissions from "@innocenceharness/harness-permissions";
 import { createPluginBoot, type PluginBoot } from "./compose";
 import { projectRulesPlugin, publishProjectRules } from "./projectRules";
@@ -519,10 +520,10 @@ describe("projectRulesPlugin live publication", () => {
   it("assembles the project plugin from the workspace root instead of the stale MCP config snapshot", async () => {
     const root = await tempRoot("assembly");
     await writeConfig(root, { permissions: originalConfig });
-    const stale = vi.spyOn(permissions, "loadInnocenceConfig").mockResolvedValueOnce({
-      permissions: { allow: ["Read(stale.md)"] },
-      mcpServers: {},
-    });
+    const snapshot = await mcpConfiguration.readMcpSettings(root, path.join(root, "no-user-config"), async () => ({
+      permissions: { allow: ["Read(stale.md)"] }, mcpServers: {},
+    }));
+    const stale = vi.spyOn(mcpConfiguration, "readMcpSettings").mockResolvedValueOnce(snapshot);
     const manifestRoot = path.join(root, "plugins");
     await fs.mkdir(manifestRoot, { recursive: true });
     await fs.writeFile(path.join(manifestRoot, "manifest.json"), JSON.stringify({ plugins: [] }), "utf8");

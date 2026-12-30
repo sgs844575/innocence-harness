@@ -21,7 +21,7 @@ import {
 } from "../plugin-toggles-local";
 import { resolveEntries, type ConfigSpecs, type ResolvedEntries } from "./pluginEntries";
 import { type SchemaSpec } from "@innocenceharness/kernel-schema";
-import { loadConfigLayerPair, type ConfigLogger } from "./configSources";
+import { loadConfigLayerPair, type ConfigLogger, type ConfigurationGap } from "./configSources";
 import { projectPluginInventory, type PluginInventoryEntry } from "../plugin-inventory";
 import { createHostHmrWatcher, type HostHmrWatcher } from "./hmrWatcher";
 import { watchClientPluginTargets } from "./clientWatches";
@@ -36,7 +36,7 @@ type KernelScope = KernelModule.ScopeHandle;
  * 不是条目投影（不进 loader），由宿主 sessionComposition 的 hooks 工厂
  * 分支消费；无声明时缺省。
  */
-export type BuiltinSetResolution = ResolvedEntries & HookLayer;
+export type BuiltinSetResolution = ResolvedEntries & HookLayer & { configurationGaps?: ConfigurationGap[] };
 
 /** One booted plugin host: the root context, loader and resolution helpers. */
 export interface PluginBoot {
@@ -357,8 +357,11 @@ export async function createPluginBoot(options: PluginBootOptions): Promise<Plug
     logger?: (level: "info" | "warn" | "error", msg: string, data?: unknown) => void;
     extraDescriptors?: readonly PluginDescriptor[];
   }): Promise<BuiltinSetResolution> => {
-    const log: ConfigLogger = (level, msg, data) =>
-      (logger ?? (() => {}))(level, msg, data);
+    const configurationGaps: ConfigurationGap[] = [];
+    const log: ConfigLogger = (level, msg, data, gap) => {
+      if (gap) configurationGaps.push(gap);
+      logger?.(level, msg, data);
+    };
     // 扫描描述符并入（manifest 优先去重）：与清单条目走同一解析与键空间。
     const merged = mergeExtraDescriptors(descriptors, extraDescriptors);
     // 键空间清单派生：项目/用户 yml 的未知键校验用并入后 id 集（configSources
@@ -374,7 +377,10 @@ export async function createPluginBoot(options: PluginBootOptions): Promise<Plug
     );
     // 顶层 hooks 声明随同一次读取面合并（项目覆盖用户），与 toggles 同一
     // 层快照——不二次读盘，避免解析间隙的撕裂视图。
-    return { ...resolveEntries(merged, user, project, builtinConfigSpecs), ...effectiveHooks(project?.hooks, user.hooks) };
+    return {
+      ...resolveEntries(merged, user, project, builtinConfigSpecs), ...effectiveHooks(project?.hooks, user.hooks),
+      ...(configurationGaps.length && { configurationGaps }),
+    };
   };
 
   return {

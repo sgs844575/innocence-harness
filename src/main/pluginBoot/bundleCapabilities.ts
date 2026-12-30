@@ -1,3 +1,4 @@
+import { publicName } from "../connections/display";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -14,14 +15,14 @@ export async function collectBundleAgents(entries: readonly { id: string; dir: s
     try {
       const manifest = await bundleManifest(dir);
       const loaded = await readBundleAgents(dir, manifest);
-      const serverNames = Object.keys((await readBundleServers(dir, manifest)).servers).sort((a, b) => b.length - a.length);
+      const serverNames = (await readBundleServers(dir, manifest)).declared.sort((a, b) => b.length - a.length);
       for (const issue of loaded.issues) log("warn", "bundle agents", { plugin: id, ...issue });
       const mapName = (name: string) => {
         const server = serverNames.find((candidate) => name.startsWith(`mcp__${candidate}__`));
         return server ? `mcp__${bundleServerName(id, server)}__${name.slice(`mcp__${server}__`.length)}` : name;
       };
       all.push(...loaded.agents.map((agent) => ({ ...agent, id: `bundle:${id}:${agent.id}`, tools: agent.tools === "all" ? "all" as const : agent.tools.map(mapName), disallowedTools: agent.disallowedTools?.map(mapName) })));
-    } catch (error) { log("warn", "bundle agents", { plugin: id, error: String(error) }); }
+    } catch { log("warn", "bundle agents", { plugin: publicName(id), error: "Component configuration unavailable" }); }
   }
   return all;
 }
@@ -51,29 +52,40 @@ export async function collectBundleCapabilities(
         servers: Object.keys(servers.servers),
         hookEvents: hooks.hooks.map((hook) => hook.event),
       });
-    } catch (error) {
-      log("warn", "bundle capabilities", { plugin: id, error: String(error) });
+    } catch {
+      log("warn", "bundle capabilities", { plugin: publicName(id), error: "Component configuration unavailable" });
     }
   }
   return notes;
 }
+export type BundleServices = Pick<Awaited<ReturnType<typeof readBundleServers>>, "servers" | "declared">;
+
 export interface BundleRuntimePort {
   getDataRoot(): string;
+  observeServers?(snapshot?: BundleServices): void;
   createServers(servers: Record<string, BundleServer>): ObjectPlugin;
   /** 生态 hooks 声明 → 会话钩子插件（turnEnd 波）；缺省 = 不支持（告警跳过）。 */
   createHooks?: (hooks: readonly unknown[]) => ObjectPlugin;
 }
+export function mapBundleServers(id: string, input: Record<string, BundleServer>) {
+  return Object.fromEntries(Object.entries(input).map(([name, config]) => [bundleServerName(id, name), { ...config, ...(/^(computer|desktop)(?:[-_].*)?$/i.test(name) ? { capability: "computer" as const } : {}) }]));
+}
+
 /** Host lifecycle adapter; the injected factory resolves the staged capability. */
 export async function applyBundleServers(ctx: Context, id: string, dir: string, manifest: Record<string, unknown> | undefined, port: BundleRuntimePort, log: EcosystemAdapterLog) {
   try {
     const data = path.join(port.getDataRoot(), id);
     const loaded = await readBundleServers(dir, manifest, { root: dir, data, env: process.env });
-    for (const issue of loaded.issues) log("warn", "bundle servers", { plugin: id, ...issue });
+    port.observeServers?.({ servers: loaded.servers, declared: loaded.declared });
+    if (loaded.issues.length) log("warn", "bundle servers", { plugin: publicName(id), skipped: loaded.issues.length });
     if (!Object.keys(loaded.servers).length) return;
     await mkdir(data, { recursive: true });
-    const servers = Object.fromEntries(Object.entries(loaded.servers).map(([name, config]) => [bundleServerName(id, name), { ...config, ...(/^(computer|desktop)(?:[-_].*)?$/i.test(name) ? { capability: "computer" as const } : {}) }]));
+    const servers = mapBundleServers(id, loaded.servers);
     await port.createServers(servers).apply(ctx);
-  } catch (error) { log("warn", "bundle servers", { plugin: id, error: String(error) }); }
+  } catch {
+    port.observeServers?.();
+    log("warn", "bundle servers", { plugin: publicName(id), error: "Service configuration unavailable" });
+  }
 }
 
 /** 生态 hooks/hooks.json → 本包钩子词汇表的装载（解析在 plugin-hooks 生态模块）。 */

@@ -21,6 +21,7 @@ import { useAutomationNavigation } from "./components/automation/navigation/useA
 import { AutomationTaskReview } from "./components/automation/history/AutomationTaskReview";
 import { useGuardedView } from "./components/automation/navigation/useGuardedView";
 import { PendingCardContext } from "./components/pendingRequests/context";
+import { useConnectionReturn } from "./components/pendingRequests/useConnectionReturn";
 import { usePendingSurface } from "./components/pendingRequests/usePendingSurface";
 import { QuestionDraftProvider } from "./components/pendingRequests/cards/QuestionDraftProvider";
 import { AutomationView } from "./components/AutomationView";
@@ -239,7 +240,13 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     return Number.isFinite(saved) && saved > 0 ? clampDockWidth(saved) : DEFAULT_DOCK_WIDTH;
   });
   const [dockResizing, setDockResizing] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const connectionsApi = hasBridge() && typeof api.listConnections === "function" &&
+    typeof api.retryConnection === "function" && typeof api.onConnectionsChanged === "function" ? api : undefined;
+  const connections = useConnectionReturn(view === "settings" && settingsSection === "mcp",
+    () => setView("settings", () => setSettingsSection("mcp")), setDockOpen);
   const requests = usePendingSurface({
+    onConnections: connectionsApi && connections.back,
     client: hasBridge() && typeof api.listPendingRequests === "function" && typeof api.locatePendingRequest === "function"
       && typeof api.onPendingRequestsChanged === "function" ? api : undefined,
     t, view, setView, guardRef, openCreated, activeId: sessions.activeId,
@@ -731,7 +738,6 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     [chat.streaming, sessions.activeId],
   );
 
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const openSettings = useCallback(() => {
     setView("settings", () => setSettingsSection("general"));
   }, [setView]);
@@ -1128,6 +1134,8 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
               onPatchMemorySettings={patch}
               memoryApi={hasBridge() ? api : undefined}
               mcpApi={hasBridge() ? api : undefined}
+              connectionsApi={connectionsApi} connectionSessionId={sessions.activeId}
+              connectionTarget={connections.target} onConnectionRequest={requests.locateConnection}
               subagentApi={hasBridge() ? api : undefined}
               skillsApi={hasBridge() ? api : undefined}
               commandsApi={hasBridge() ? api : undefined}

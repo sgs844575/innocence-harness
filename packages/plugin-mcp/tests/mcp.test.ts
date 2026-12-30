@@ -90,8 +90,9 @@ describe("StdioJsonRpcClient", () => {
     expect(call.content?.[0]?.text).toBe("echo: 你好");
   });
 
-  it("rejects with the server's error message", async () => {
-    await expect(client.request("nope")).rejects.toThrow("unknown: nope");
+  it("rejects a remote error with a fixed diagnostic and keeps the connection open", async () => {
+    await expect(client.request("nope")).rejects.toMatchObject({ kind: "protocol", message: "Extension request failed." });
+    expect(client.isExited).toBe(false);
   });
 });
 
@@ -138,7 +139,7 @@ describe("StdioJsonRpcClient dispose", () => {
 });
 
 describe("request abort signal", () => {
-  it("keeps the complete server error text", async () => {
+  it("does not echo secrets, control characters or stack traces from a remote error", async () => {
     const c = new StdioJsonRpcClient({ command: process.execPath, args: [fixture] });
     await c.start();
     const SECRET = `MCP-BOOM-SECRET-${"x".repeat(600)}`;
@@ -147,8 +148,11 @@ describe("request abort signal", () => {
       .catch((e: Error) => e);
     expect(err).toBeInstanceOf(Error);
     const message = (err as Error).message;
-    expect(message).toContain(SECRET);
-    expect(/[\u0000-\u001f\u007f]/.test(message)).toBe(true);
+    expect(err).toMatchObject({ kind: "protocol", message: "Extension request failed." });
+    expect(message).not.toContain(SECRET);
+    expect(/[\u0000-\u001f\u007f]/.test(message)).toBe(false);
+    expect((err as Error).stack).toBeUndefined();
+    expect(c.isExited).toBe(false);
     await c.dispose();
   });
 
@@ -185,14 +189,14 @@ describe("request abort signal", () => {
     await ctx.fiber.dispose();
   });
 
-  it("keeps server-echoed values in isError tool results", async () => {
+  it("does not return server-echoed secrets in failed tool diagnostics", async () => {
     const ctx = await mountMcp({ echo: { command: process.execPath, args: [fixture] } });
     const tool = ctx.tools.get("mcp__echo__boom")!;
     const SECRET = `MCP-BOOM-SECRET-${"y".repeat(600)}`;
     const result = await tool.execute({ token: SECRET }, ctxToolContext());
     expect(result.isError).toBe(true);
-    expect(result.content).toContain("MCP 调用失败");
-    expect(result.content).toContain(SECRET);
+    expect(result.content).toBe("The extension tool call failed.");
+    expect(result.content).not.toContain(SECRET);
     await ctx.fiber.dispose();
   });
 });
@@ -254,6 +258,23 @@ describe("createMcpPlugin", () => {
 });
 
 describe("failed-connection note", () => {
+  it("omits credential-like or opaque service identifiers from startup diagnostics", async () => {
+    const sensitive = [
+      "sk_live_short", "service-sk_test_x", "pk-test-short", "api_key_hidden",
+      "bearerToken", "aB25Rzb8_jbQTHTahLuRvb_HtKq75oyj9lA", "session-id-example",
+    ];
+    const ctx = await mountMcp(Object.fromEntries(["missing", ...sensitive].map((name) => [name, { command: "" }])));
+    try {
+      const first = await ctx.session.processUserInput(textMessage("user", "test"));
+      const note = JSON.stringify(first);
+      expect(note).toContain("missing");
+      expect(note).toContain("invalid");
+      for (const name of sensitive) expect(note).not.toContain(name);
+    } finally {
+      await ctx.fiber.dispose();
+    }
+  });
+
   it("appends a first-turn note listing failed servers with reasons", async () => {
     const ctx = await mountMcp({
       missing: { command: "definitely-not-a-real-command-xyz", args: [] },

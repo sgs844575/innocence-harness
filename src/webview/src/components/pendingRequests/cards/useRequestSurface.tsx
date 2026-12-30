@@ -157,6 +157,11 @@ export function useRequestSurface({
   return {
     header: pending && target && (
       <div className="request-jump">
+        {pending.backToConnections && <button type="button" data-testid="pending-connection-back"
+          onClick={pending.backToConnections} onClickCapture={guardClick} onKeyDownCapture={guardRepeat}>
+          <ArrowLeft size={14} strokeWidth={1.5} aria-hidden />
+          {t("pending.source.backStatus")}
+        </button>}
         <button type="button" ref={back} data-testid="pending-request-back" aria-label={t("pending.card.back")}
           onClick={pending.open} onClickCapture={guardClick} onKeyDownCapture={guardRepeat}>
           <ArrowLeft size={14} strokeWidth={1.5} aria-hidden />

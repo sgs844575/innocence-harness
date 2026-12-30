@@ -1,4 +1,13 @@
 {
+  "extension.account": "账号授权",
+  "extension.approve": "打开浏览器授权",
+  "extension.skip": "跳过",
+  "extension.prompt": "{service} 需要账号授权。现在打开浏览器完成登录吗？",
+  "extension.purpose": "登录以使用此会话中的扩展服务。",
+  "extension.open": "在默认浏览器中打开该服务的授权页面",
+  "extension.decline": "本次跳过，该服务的工具暂不可用",
+  "extension.true": "是",
+  "extension.false": "否",
   "background.title": "后台：{title}",
   "background.done": "后台任务完成",
   "background.blocked": "后台任务需要输入",

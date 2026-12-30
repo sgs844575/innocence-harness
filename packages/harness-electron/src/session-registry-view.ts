@@ -9,7 +9,7 @@ import type { ProvidersService } from "@innocenceharness/harness-providers";
 import type { SessionService } from "@innocenceharness/harness-session";
 import type { MessageProcessor } from "@innocenceharness/harness-session";
 import type { SkillsService } from "@innocenceharness/harness-skills";
-import type { Tool, ToolExecutionMiddleware, ToolsService } from "@innocenceharness/harness-tools";
+import type { Tool, ToolExecutionMiddleware, ToolGroup, ToolsService } from "@innocenceharness/harness-tools";
 import type { PolicyRule } from "@innocenceharness/harness-permissions";
 import type { Provider, ToolSpec } from "@innocenceharness/harness-providers";
 import type { Logger, PluginContext } from "./registry";
@@ -27,6 +27,8 @@ import type { Skill } from "@innocenceharness/harness-skills";
 export class SessionRegistryView {
   private readonly registeredTools = new Map<string, Tool>();
   private readonly registeredToolOrder: Tool[] = [];
+  private readonly toolOwners = new Map<string, symbol>();
+  private readonly subscribers = new Set<() => void>();
   private readonly registeredProviders = new Map<string, Provider>();
   private readonly registeredSkills = new Map<string, Skill>();
   private readonly registeredProcessors: MessageProcessor[] = [];
@@ -90,6 +92,58 @@ export class SessionRegistryView {
     this.registeredTools.set(tool.name, tool);
     this.registeredToolOrder.push(tool);
   };
+
+  /** 和静态登记一样，先由真实服务裁决，再原位更新缓存索引与派生工具列表。 */
+  createToolGroup = (): ToolGroup => {
+    const group = this.toolsService.createGroup!();
+    const owner = Symbol();
+    let previous: string[] = [];
+    const publish = (accepted: readonly Tool[]) => {
+      for (const name of previous) {
+        if (this.toolOwners.get(name) !== owner) continue;
+        this.registeredTools.delete(name);
+        this.toolOwners.delete(name);
+      }
+      for (const tool of accepted) {
+        this.registeredTools.set(tool.name, tool);
+        this.toolOwners.set(tool.name, owner);
+      }
+      previous = accepted.map((tool) => tool.name);
+      this.registeredToolOrder.length = 0;
+      for (const tool of this.registeredTools.values()) this.registeredToolOrder.push(tool);
+      for (const refresh of this.subscribers) refresh();
+    };
+    return {
+      get limited() { return group.limited; },
+      replace(tools) {
+        const accepted = group.replace(tools);
+        publish(accepted);
+        return accepted;
+      },
+      dispose() {
+        group.dispose();
+        if (previous.length) publish([]);
+      },
+    };
+  };
+
+  /** 子代理只跟随派发时选定的名称与原来源，不扩展至新工具或其他来源的同名工具。 */
+  childSelection(tools: readonly Tool[]) {
+    const selected = tools.map(({ name, readOnly, sideEffect }) => ({
+      name, readOnly, sideEffect, owner: this.toolOwners.get(name),
+    }));
+    if (!selected.some(({ owner }) => owner)) return undefined;
+    return (group: ToolGroup) => {
+      const refresh = () => group.replace(selected.flatMap(({ name, owner, readOnly, sideEffect }) => {
+        const tool = this.registeredTools.get(name);
+        return tool && owner === this.toolOwners.get(name) && tool.readOnly === readOnly && tool.sideEffect === sideEffect
+          ? [tool] : [];
+      }));
+      refresh();
+      this.subscribers.add(refresh);
+      return () => { this.subscribers.delete(refresh); group.dispose(); };
+    };
+  }
 
   registerProvider = (provider: Provider): void => {
     this.providersService.register(provider);

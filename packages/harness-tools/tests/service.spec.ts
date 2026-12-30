@@ -90,6 +90,38 @@ describe("tool execution middleware registration", () => {
   });
 });
 
+it("按登记组原子更新，保留其他来源同名工具并遵守资源校验", async () => {
+  const ctx = await withTools();
+  try {
+    const set = ctx.tools.createGroup!();
+    const other = ctx.tools.createGroup!();
+    const pinned = completeTool("Pinned");
+    const old = completeTool("Old");
+    const replacement = { ...old, description: "new" };
+    ctx.tools.register(pinned);
+    expect(set.replace([old, completeTool("Pinned"), completeTool("Old")])).toEqual([old]);
+    expect(other.replace([old])).toEqual([]);
+    expect(() => set.replace([replacement, { ...old, permissionResource: undefined } as unknown as Tool]))
+      .toThrow("permissionResource");
+    expect(ctx.tools.get("Old")).toBe(old);
+    set.replace([replacement]);
+    expect(ctx.tools.get("Old")).toBe(replacement);
+    other.dispose();
+    expect(ctx.tools.get("Old")).toBe(replacement);
+    set.replace([]);
+    expect(ctx.tools.get("Old")).toBeUndefined();
+    expect(ctx.tools.get("Pinned")).toBe(pinned);
+    set.dispose();
+    expect(set.replace([old])).toEqual([]);
+    expect(ctx.tools.createGroup!().replace([old])).toEqual([]);
+    expect(() => ctx.tools.register(old)).toThrow("duplicate tool registration");
+    ctx.tools.register(completeTool("Unrelated"));
+    expect(ctx.tools.specs().map((tool) => tool.name)).toEqual(["Pinned", "Unrelated"]);
+  } finally {
+    await ctx.fiber.dispose();
+  }
+});
+
 describe("tools service lifecycle on the kernel", () => {
   it("publishes the tools service under \"tools\" while its fiber is active", async () => {
     const ctx = await withTools();
@@ -109,4 +141,27 @@ describe("tools service lifecycle on the kernel", () => {
     expect((ctx as { tools?: ToolsService }).tools).toBeUndefined();
     expect(() => service.register(completeTool("Late"))).not.toThrow();
   });
+});
+
+it("频繁换名有累计上限，达到上限后原组的名字可恢复，不能借给其他组", async () => {
+  const ctx = await withTools();
+  try {
+    const a = ctx.tools.createGroup!(), b = ctx.tools.createGroup!();
+    const first = completeTool("First"), other = completeTool("Other");
+    a.replace([first]);
+    b.replace([other]);
+    for (let i = 2; i < 16_384; i += 1024) {
+      a.replace(Array.from({ length: Math.min(1024, 16_384 - i) }, (_, j) => completeTool("test" + (i + j))));
+      expect(a.limited).toBe(false);
+    }
+    expect(a.replace([completeTool("Overflow"), first])).toEqual([first]);
+    expect(a.limited).toBe(true);
+    expect(b.replace([other, first])).toEqual([other]);
+    expect(b.limited).toBe(false);
+    a.dispose();
+    expect(b.replace([first, other])).toEqual([other]);
+    expect(ctx.tools.get("Overflow")).toBeUndefined();
+    ctx.tools.register(completeTool("Static"));
+    expect(ctx.tools.get("Static")).toBeDefined();
+  } finally { await ctx.fiber.dispose(); }
 });

@@ -124,7 +124,7 @@ export class AgentSession {
     }
     const spine = options.spine ?? staticSpineSuite();
     const sessionOptions: AgentSessionOptions = { ...options, spine };
-    const kernel = await mountSessionKernel({
+    const kernel: SessionKernel = await mountSessionKernel({
       sessionId,
       plugins: sessionOptions.plugins,
       loaderEntries: sessionOptions.loaderEntries,
@@ -139,7 +139,7 @@ export class AgentSession {
       permission: sessionOptions.permission,
       compaction: sessionOptions.compaction,
       logger: sessionOptions.logger ?? noopLogger,
-      spawnerSessionFactory: (materials) => createSpawnerChildSession(sessionOptions, materials),
+      spawnerSessionFactory: (materials) => createSpawnerChildSession(sessionOptions, materials, kernel.view),
       lifecycle: sessionOptions.lifecycle,
     });
     // 子代理也不能继承动态会话首次配置的限制。

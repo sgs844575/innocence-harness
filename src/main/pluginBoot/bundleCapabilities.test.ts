@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { applyBundleServers, bundleServerName, collectBundleAgents } from "./bundleCapabilities";
@@ -29,4 +29,30 @@ it("namespaces agent ids and server references and supplies them to the staged s
   await configuredSubagentPlugin(async () => ({ createScoped }), () => root, "", agents).apply({} as never);
   expect(createScoped).toHaveBeenCalledWith(root, undefined, agents);
   expect(await collectBundleAgents([], vi.fn())).toEqual([]);
+});
+
+it.each([true, "false", 0])("插件自有服务停用或覆盖值无效时，子代理不能改用同名外部服务 %s", async disabled => {
+  const { bundleManifests } = await import("@innocenceharness/harness-plugin-catalog");
+  const file = path.join(root, bundleManifests[0]);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({ name: "notes", mcpServers: {
+    lookup: { disabled, command: "unused" }, unavailable: { command: "" },
+  } }), "utf8");
+  await writeFile(path.join(root, ".mcp.json"), JSON.stringify({ lookup: { command: "run" } }), "utf8");
+  await mkdir(path.join(root, "agents"));
+  await writeFile(path.join(root, "agents/review.md"), [
+    "---", "name: review", "description: Review files",
+    "tools: Read, mcp__lookup__find, mcp__external__list, mcp__unavailable__check",
+    "disallowedTools: mcp__lookup__delete", "---", "Review the files.",
+  ].join("\n"), "utf8");
+  const [agent] = await collectBundleAgents([{ id: "one", dir: root }], vi.fn());
+  expect(agent.tools).toEqual(["Read", "mcp__" + bundleServerName("one", "lookup") + "__find",
+    "mcp__external__list", "mcp__" + bundleServerName("one", "unavailable") + "__check"]);
+  expect(agent.disallowedTools).toEqual(["mcp__" + bundleServerName("one", "lookup") + "__delete"]);
+  const createServers = vi.fn();
+  const observed = vi.fn();
+  await applyBundleServers({} as never, "one", root, JSON.parse(await readFile(file, "utf8")),
+    { getDataRoot: () => root, createServers, observeServers: observed }, vi.fn());
+  expect(createServers).not.toHaveBeenCalled();
+  expect(observed).toHaveBeenCalledWith({ servers: {}, declared: ["lookup", "unavailable"] });
 });

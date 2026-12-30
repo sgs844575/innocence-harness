@@ -8,6 +8,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./config": "./src/config.ts",
+    "./connections": "./src/connections.ts",
+    "./directory": "./src/directory.ts",
     "./settings": "./src/settings.ts"
   },
   "scripts": {

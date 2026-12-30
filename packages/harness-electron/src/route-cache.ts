@@ -4,6 +4,7 @@
 // delegates cache mechanics here and keeps session construction and the
 // streaming/persistence responsibilities (see runtime.ts).
 import type { AgentSession } from "./session";
+import type { PluginFactoryContext } from "./runtime-types";
 
 /**
  * How long dispose() waits for an in-flight session build before giving up
@@ -36,6 +37,7 @@ export interface CachedRouteSession {
   key: string;
   /** 执行设置及工作区身份的快照，供后续发送判断能否复用。 */
   settingsKey: string;
+  checks?: Parameters<NonNullable<PluginFactoryContext["onReuse"]>>[0][];
   session: AgentSession;
 }
 
@@ -153,8 +155,8 @@ export class RouteSessionCache {
   }
 
   /** Caches a freshly built session (the builder already copied any rebuild history). */
-  commit(key: string, settingsKey: string, session: AgentSession): void {
-    this.sessions.set(key, { key, settingsKey, session });
+  commit(key: string, settingsKey: string, session: AgentSession, checks?: CachedRouteSession["checks"]): void {
+    this.sessions.set(key, { key, settingsKey, session, ...(checks?.length && { checks }) });
   }
 
   /** Releases a landing session in place — dispose() owns the key, so it must

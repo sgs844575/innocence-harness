@@ -97,11 +97,19 @@ export function makeSessionSpawner(
 export function createSpawnerChildSession(
   parentOptions: AgentSessionOptions,
   materials: SpawnerChildMaterials,
+  parentView?: SessionRegistryView,
 ): Promise<SpawnerChildSession> {
+  const follow = parentView?.childSelection(materials.tools);
   return createWithSignal(
     () => AgentSession.create({
     plugins: [
-      {
+      follow ? {
+        name: "subagent-tools",
+        apply(ctx: Context) {
+          const group = ctx.tools.createGroup?.();
+          if (group) ctx.effect(() => follow(group), "subagent tool selection");
+        },
+      } : {
         name: "subagent-tools",
         activate: (ctx) => {
           for (const tool of materials.tools) ctx.registerTool(tool);

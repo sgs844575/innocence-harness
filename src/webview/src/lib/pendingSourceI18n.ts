@@ -1,4 +1,5 @@
 export const pendingSourceZhCN = {
+  "pending.source.backStatus": "返回连接状态",
   "pending.source.main": "主会话",
   "pending.source.task": "任务",
   "pending.source.background": "后台任务",
@@ -9,6 +10,7 @@ export const pendingSourceZhCN = {
 };
 
 export const pendingSourceEnUS: Record<keyof typeof pendingSourceZhCN, string> = {
+  "pending.source.backStatus": "Back to connections",
   "pending.source.main": "Main chat",
   "pending.source.task": "Task",
   "pending.source.background": "Background job",

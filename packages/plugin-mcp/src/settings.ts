@@ -184,7 +184,7 @@ export function importMcpServers(servers: Record<string, McpServerEntry>, root: 
 export async function listMcpServers(root: McpSettingsLocation): Promise<Record<string, McpServerEntry>> {
   let config;
   try { config = await readConfig(root); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return {}; throw error; }
-  const entries = config.mcpServers ?? {};
+  const entries = Object.hasOwn(config, "mcpServers") ? config.mcpServers : {};
   if (!entries || typeof entries !== "object" || Array.isArray(entries)) throw new Error("Invalid mcpServers configuration.");
   return entries as Record<string, McpServerEntry>;
 }

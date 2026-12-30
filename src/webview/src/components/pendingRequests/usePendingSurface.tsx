@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import type { ConnectionTarget } from "../../../../shared/extensionConnectionsIpc";
 import type { PendingRequestsApi } from "../../../../shared/pendingRequestsIpc";
 import type { InnocenceCodeApi } from "../../../../shared/ipc";
 import { createComposerDrafts } from "../../state/composerDrafts";
@@ -22,6 +23,7 @@ interface SurfaceInput extends ReturnType<typeof useGuardedView> {
   changeTabs: Dispatch<SetStateAction<DockTabInstance[]>>;
   activate: (id: string) => void;
   showDock: (open: boolean) => void;
+  onConnections?: (target: ConnectionTarget) => void;
 }
 
 /** 清单、主会话与辅助对话共用一套定位状态。辅助标签只接回主机核实过的会话。 */
@@ -42,6 +44,7 @@ export function usePendingSurface(input: SurfaceInput) {
       return rows.some(row => row.sessionId === ref.sessionId && row.requestId === ref.requestId);
     },
     afterConfirm: openCreated,
+    onConnections: input.onConnections,
     dispatch(item) {
       // 编辑器离开后的导航由 openCreated 在复核成功时统一完成。
       if (!guardRef.current && view !== "chat") input.setView("chat");
@@ -84,7 +87,7 @@ export function usePendingSurface(input: SurfaceInput) {
   }, [dockOpen, auxRequest, opener]);
 
   return {
-    cards, auxDrafts,
+    cards, auxDrafts, locateConnection: request.locateConnection,
     dialog: modal && cards && <PendingRequestsDialog state={state} t={t} onLocate={locate} onClose={close} {...modal} />,
     entry: (compact: boolean, dismiss?: () => void) => cards &&
       <PendingRequestsEntry t={t} state={state} compact={compact} expanded={!!modal} onOpen={() => { dismiss?.(); open(); }} />,

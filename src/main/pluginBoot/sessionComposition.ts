@@ -1,4 +1,8 @@
-import { loadMcpSessionConfig } from "./mcpConfiguration";
+import { publicName } from "../connections/display";
+import { isMcpServerEntry } from "@innocenceharness/plugin-mcp/config";
+import { mcpServersFor, prepareConnections, readMcpSettings, type PrepareConnections } from "./mcpConfiguration";
+import { connectionReuse, connectionValidity } from "./connectionValidity";
+import type { ConnectionFactory } from "../connections/contract";
 import { collectBundleLanguages } from "./bundleLanguages";
 import type { LspServerDescriptor } from "@innocenceharness/harness-lsp";
 import type { ServerAuthorizationConfig } from "@innocenceharness/harness-auth";
@@ -10,7 +14,6 @@ import type { ServerAuthorizationConfig } from "@innocenceharness/harness-auth";
 import path from "node:path";
 import os from "node:os";
 import {
-  loadInnocenceConfig,
   type PermissionOrigin,
   type InnocenceConfig,
 } from "@innocenceharness/harness-permissions";
@@ -167,6 +170,8 @@ interface SessionSurface {
   backgroundIsolation?: boolean;
   authorization?: AuthorizationBuild;
   observeHooks?: HookObserverFactory;
+  connections?: ConnectionFactory;
+  onReuse?(check: () => Promise<boolean>): void;
 }
 
 interface AuthorizationBuild {
@@ -286,19 +291,21 @@ export async function collectCapabilityNotes(inputs: CapabilityFactInputs): Prom
     if (entry.id === "example" || entry.disabled) continue;
     if (entry.id === "memory" && inputs.memoryOptOut) continue;
     const ecosystemDir = inputs.ecosystemDirs.get(entry.id);
-    plugins.push(ecosystemDir !== undefined ? `${entry.id} (ecosystem)` : entry.id);
+    const group = entry.id.startsWith("group:");
+    const visible = publicName(group ? entry.id.slice(6) : entry.id);
+    if (visible) plugins.push(ecosystemDir !== undefined ? visible + " (ecosystem)" : group ? "group:" + visible : visible);
     if (ecosystemDir !== undefined) activeEcosystem.push({ id: entry.id, dir: ecosystemDir });
     try {
       if (entry.id === "skills") {
-        skillDirs = (factoryConfig("skills", entry.config, inputs.workspaceRoot, inputs.config) as { dirs: string[] }).dirs;
+        skillDirs = (factoryConfig("skills", entry.config, inputs.workspaceRoot) as { dirs: string[] }).dirs;
       } else if (entry.id === "mcp") {
-        const servers = (factoryConfig("mcp", entry.config, inputs.workspaceRoot, inputs.config) as { servers: Record<string, unknown> }).servers;
-        for (const name of Object.keys(servers)) {
-          mcpServers.push(name);
+        const servers = mcpServersFor(entry.config, inputs.config);
+        for (const [name, server] of Object.entries(servers)) {
+          if (publicName(name) === name && isMcpServerEntry(server) && !server.disabled) mcpServers.push(name);
         }
       }
-    } catch (error) {
-      inputs.log("capability notes", { entry: entry.id, error: String(error) });
+    } catch {
+      inputs.log("capability notes", { entry: visible, error: "Capability configuration unavailable" });
     }
   }
   const countHook = (event: string): void => {
@@ -308,7 +315,9 @@ export async function collectCapabilityNotes(inputs: CapabilityFactInputs): Prom
   for (const note of await collectBundleCapabilities(activeEcosystem, (_level, channel, detail) =>
     inputs.log(channel, detail),
   )) {
-    for (const name of note.servers) mcpServers.push(`${name} (from plugin ${note.id})`);
+    for (const name of note.servers) {
+      if (publicName(name) === name && publicName(note.id) === note.id) mcpServers.push(name + " (from plugin " + note.id + ")");
+    }
     for (const event of note.hookEvents) countHook(event);
   }
   const hooks: CapabilityPrefixData["hooks"] = [...hookCounts]
@@ -404,6 +413,7 @@ function factoryPlugin(
     | { roots: string[] }
     | {
         servers: Record<string, unknown>;
+        connectionScope?: import("@innocenceharness/plugin-mcp/connections").ConnectionScope;
         isComputerEnabled?: () => boolean;
         computerActivity?: ToolActivityObserver;
         authorizeServer?: (server: { name: string; url: string; oauth?: ServerAuthorizationConfig }) => Promise<McpAuthorizationOutcome>;
@@ -443,19 +453,10 @@ function factoryPlugin(
 }
 
 function factoryConfig(
-  id: "skills" | "mcp" | "dsh-compat",
+  id: "skills" | "dsh-compat",
   config: unknown,
   workspaceRoot: string,
-  project: InnocenceConfig,
-  isComputerEnabled?: () => boolean,
-  computerActivity?: ToolActivityObserver,
-  authorizeServer?: (server: { name: string; url: string; oauth?: ServerAuthorizationConfig }) => Promise<McpAuthorizationOutcome>,
-): { dirs: string[] } | { roots: string[] } | {
-  servers: Record<string, unknown>;
-  isComputerEnabled?: () => boolean;
-  computerActivity?: ToolActivityObserver;
-  authorizeServer?: (server: { name: string; url: string; oauth?: ServerAuthorizationConfig }) => Promise<McpAuthorizationOutcome>;
-} {
+): { dirs: string[] } | { roots: string[] } {
   if (id === "skills") {
     const configured = config as { dirs?: unknown } | undefined;
     if (config !== undefined && (!configured || !Array.isArray(configured.dirs) || !configured.dirs.every((v) => typeof v === "string"))) {
@@ -465,7 +466,7 @@ function factoryConfig(
     // 命令只是扁平 *.md 技能条目，经同一插件装载为 "/name" 可调用项。
     return { dirs: configured?.dirs as string[] ?? [path.join(workspaceRoot, ".innocence", "skills"), path.join(appDataRoot(), "skills"), path.join(workspaceRoot, ".innocence", "commands"), path.join(appDataRoot(), "commands")] };
   }
-  if (id === "dsh-compat") {
+  {
     const configured = config as { roots?: unknown } | undefined;
     if (config !== undefined && (!configured || !Array.isArray(configured.roots) || !configured.roots.every((v) => typeof v === "string"))) {
       throw new Error("invalid dsh-compat group config: roots must be a string array");
@@ -474,16 +475,6 @@ function factoryConfig(
     // 安装的参考框架插件与包布局）随后。
     return { roots: configured?.roots as string[] ?? [path.join(workspaceRoot, ".dsh"), path.join(appDataRoot(), "dsh")] };
   }
-  const configured = config as { servers?: unknown } | undefined;
-  if (config !== undefined && (!configured || !configured.servers || typeof configured.servers !== "object" || Array.isArray(configured.servers))) {
-    throw new Error("invalid mcp group config: servers must be an object");
-  }
-  return {
-    servers: configured?.servers as Record<string, unknown> ?? (project.mcpServers ?? {}) as Record<string, unknown>,
-    ...(isComputerEnabled ? { isComputerEnabled } : {}),
-    ...(computerActivity ? { computerActivity } : {}),
-    ...(authorizeServer ? { authorizeServer } : {}),
-  };
 }
 
 function validGroupSegment(value: unknown): value is string {
@@ -565,14 +556,14 @@ export interface BuiltinToolFactoryConfigs {
 async function resolveGroupEntries(
   boot: PluginBoot,
   entries: readonly unknown[],
-  config: InnocenceConfig,
+  connections: PrepareConnections,
   workspaceRoot: string,
-  ownerId: string,
+  groupPath: readonly string[],
   isComputerEnabled: () => boolean,
   computerActivity?: ToolActivityObserver,
   subagentRoots?: { user: () => string; workspace: string; contributions?: readonly BundleAgent[] },
-  authorizeServer?: (server: { name: string; url: string; oauth?: ServerAuthorizationConfig }) => Promise<McpAuthorizationOutcome>,
 ): Promise<ResolvedGroupChild[]> {
+  const ownerId = groupPath[groupPath.length - 1];
   const resolved: ResolvedGroupChild[] = [];
   for (const raw of entries) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -598,12 +589,15 @@ async function resolveGroupEntries(
     } else if (options.name === "computer" || options.name === "kernel:computer") {
       options.plugin = configuredComputerPlugin(() => boot.importPlugin("computer"), isComputerEnabled, computerActivity);
     } else if (options.name === "skills" || options.name === "kernel:skills") {
-      options.plugin = factoryPlugin(boot, "skills", () => factoryConfig("skills", options.config, workspaceRoot, config));
+      options.plugin = factoryPlugin(boot, "skills", () => factoryConfig("skills", options.config, workspaceRoot));
     } else if (options.name === "mcp" || options.name === "kernel:mcp") {
-      options.plugin = factoryPlugin(boot, "mcp", () => factoryConfig("mcp", options.config, workspaceRoot, config, isComputerEnabled, computerActivity, authorizeServer));
+      options.plugin = factoryPlugin(boot, "mcp", () => connections(
+        JSON.stringify(["group", ...groupPath, options.id]), options.config, undefined, groupPath,
+      ));
     } else if (options.name === "kernel:group") {
       const nested = groupConfigOf(options.id, options.config);
-      const nestedEntries = await resolveGroupEntries(boot, nested.entries, config, workspaceRoot, nested.id, isComputerEnabled, computerActivity, subagentRoots, authorizeServer);
+      const nestedEntries = await resolveGroupEntries(boot, nested.entries, connections, workspaceRoot,
+        [...groupPath, options.id, nested.id], isComputerEnabled, computerActivity, subagentRoots);
       options.plugin = boot.spine.group.createGroupPlugin({ id: nested.id, entries: nestedEntries });
     }
     resolved.push(options);
@@ -614,7 +608,7 @@ async function resolveGroupEntries(
 async function builtinLoaderEntryFor(
   boot: PluginBoot,
   entry: import("@innocenceharness/kernel-loader").EntryOptions,
-  config: InnocenceConfig,
+  connections: PrepareConnections,
   workspaceRoot: string,
   resolveUserPluginRoot: () => string,
   resolvePermissionMode: () => string,
@@ -630,7 +624,6 @@ async function builtinLoaderEntryFor(
   toolFactoryConfigs?: BuiltinToolFactoryConfigs,
   isComputerEnabled: () => boolean = () => true,
   computerActivity?: ToolActivityObserver,
-  authorizeServer?: (server: { name: string; url: string; oauth?: ServerAuthorizationConfig }) => Promise<McpAuthorizationOutcome>,
   getMemoryUserRoot: () => string = () => path.join(os.homedir(), ".innocence"),
   memoryWorkspaceRoot: string = workspaceRoot,
   bundleAgents: readonly BundleAgent[] = [],
@@ -659,15 +652,15 @@ async function builtinLoaderEntryFor(
     // terminal-pty by composePlugins (absent settings = platform default).
     plugin = factoryPlugin(boot, "shell", () => toolFactoryConfigs?.shell ?? {});
   } else if (!entry.disabled && id === "skills") {
-    plugin = factoryPlugin(boot, "skills", () => factoryConfig("skills", entry.config, workspaceRoot, config));
+    plugin = factoryPlugin(boot, "skills", () => factoryConfig("skills", entry.config, workspaceRoot));
   } else if (!entry.disabled && id === "mcp") {
-    plugin = factoryPlugin(boot, "mcp", () => factoryConfig("mcp", entry.config, workspaceRoot, config, isComputerEnabled, computerActivity, authorizeServer));
+    plugin = factoryPlugin(boot, "mcp", () => connections("base", entry.config));
   } else if (!entry.disabled && id === "dsh-compat") {
     // Same factory shape as mcp: the staged default export is the reference-
     // harness compatibility factory; roots come from the dsh-compat group
     // config (workspace .dsh + user-data dsh by default). Failures inside a
     // scanned root never fail composition — the plugin isolates them.
-    plugin = factoryPlugin(boot, "dsh-compat", () => factoryConfig("dsh-compat", entry.config, workspaceRoot, config));
+    plugin = factoryPlugin(boot, "dsh-compat", () => factoryConfig("dsh-compat", entry.config, workspaceRoot));
   } else if (!entry.disabled && id === "creation") {
     // Factory builtin like skills/mcp: the staged default export is a factory
     // needing the host-resolved user plugin root (creation-mode directory
@@ -760,7 +753,7 @@ async function builtinLoaderEntryFor(
     }));
   } else if (!entry.disabled && id.startsWith("group:")) {
     const group = groupConfigOf(id, entry.config);
-    const children = await resolveGroupEntries(boot, group.entries, config, workspaceRoot, group.id, isComputerEnabled, computerActivity, { user: getMemoryUserRoot, workspace: memoryWorkspaceRoot, contributions: bundleAgents }, authorizeServer);
+    const children = await resolveGroupEntries(boot, group.entries, connections, workspaceRoot, [group.id], isComputerEnabled, computerActivity, { user: getMemoryUserRoot, workspace: memoryWorkspaceRoot, contributions: bundleAgents });
     plugin = boot.spine.group.createGroupPlugin({ id: group.id, entries: children });
   }
   return {
@@ -975,8 +968,8 @@ export function createSessionComposition(
       }
       // 用户根扫描现算（不缓存，与项目配置读取并行）；解析依赖扫描结果，
       // 故 resolveBuiltinSet 在其后串行。
-      const [config, scanned] = await Promise.all([
-        loadMcpSessionConfig(workspaceRoot, options.getMemoryUserRoot?.() ?? appDataRoot(), loadInnocenceConfig),
+      const [services, scanned] = await Promise.all([
+        readMcpSettings(workspaceRoot, options.getMemoryUserRoot?.() ?? appDataRoot()),
         scanCurrentUserRoot(),
       ]);
       // 扫描描述符并入解析（manifest id 优先去重，由 boot 的
@@ -1035,6 +1028,16 @@ export function createSessionComposition(
         return dir && !entry.disabled ? [{ id: entry.id, dir }] : [];
       }), (level, channel, detail) => options.log(level, channel, detail));
       const isComputerEnabled = computerAccessFor(settings, options.isComputerEnabled);
+      const loadConnections = () => boot.resolveBuiltinSet({
+        workspaceRoot, userToggles: options.currentSettings?.().pluginToggles ?? userToggles,
+        knownGroupNames: options.getAllowedGroupNames?.(), extraDescriptors: scanned.descriptors,
+      });
+      const pluginData = () => options.getPluginDataRoot?.() ?? path.join(appDataRoot(), "plugin-data");
+      const reuse = connectionReuse(resolved, loadConnections, ecosystemDirs, pluginData);
+      sessionSurface?.onReuse?.(reuse.current);
+      const connections = prepareConnections(services, {
+        isComputerEnabled, computerActivity: options.computerActivity, ...(mcpAuthorizeServer && { authorizeServer: mcpAuthorizeServer }),
+      }, sessionSurface?.connections, connectionValidity(sessionEntries, loadConnections, ecosystemDirs, pluginData), resolved.configLayers);
       const hookSetup = prepareHookSetup(resolved, workspaceRoot, options.isHostShuttingDown, sessionSurface?.observeHooks);
       for (const resolvedEntry of sessionEntries) {
         const entry = configureComputerEntry(resolvedEntry, isComputerEnabled);
@@ -1045,7 +1048,7 @@ export function createSessionComposition(
         plugins.push(await builtinLoaderEntryFor(
           boot,
           entry,
-          config,
+          connections,
           workspaceRoot,
           resolveUserPluginRoot,
           resolvePermissionMode,
@@ -1059,13 +1062,10 @@ export function createSessionComposition(
               ecosystemDir,
               (level, channel, detail) => options.log(level, channel, detail),
               {
-                getDataRoot: () => options.getPluginDataRoot?.() ?? path.join(appDataRoot(), "plugin-data"),
-                createServers: (servers) => factoryPlugin(boot, "mcp", () => ({
-                  servers,
-                  isComputerEnabled,
-                  computerActivity: options.computerActivity,
-                  ...(mcpAuthorizeServer ? { authorizeServer: mcpAuthorizeServer } : {}),
-                })),
+                getDataRoot: pluginData,
+                observeServers: servers => reuse.observe(entry.id, servers),
+                createServers: (servers) => factoryPlugin(boot, "mcp", () =>
+                  connections("plugin:" + entry.id, { servers }, entry.id)),
                 // 生态 hooks 声明 → staged hooks 工厂（turnEnd 波）：与顶层
                 // hooks 工厂同一装配面（getters 现读，授权/条件/结算机制
                 // 共享），声明本身来自适配器解析的生态词汇表。
@@ -1080,7 +1080,6 @@ export function createSessionComposition(
           toolFactoryConfigs,
           isComputerEnabled,
           options.computerActivity,
-          mcpAuthorizeServer,
           options.getMemoryUserRoot,
           options.getMemoryWorkspaceRoot?.(workspaceRoot, sessionIdentity) ?? workspaceRoot,
           bundleAgents,
@@ -1099,7 +1098,7 @@ export function createSessionComposition(
         await collectCapabilityNotes({
           entries: sessionEntries,
           ecosystemDirs,
-          config,
+          config: services.config,
           workspaceRoot,
           topHooks: resolved.hooks,
           memoryOptOut: settings?.pluginToggles?.memory === false || userToggles?.memory === false,

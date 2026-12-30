@@ -80,6 +80,8 @@ export interface AskUserIdentity {
 }
 
 export interface AuthorizationBuild {
+  extension?: ChatQuestionEvent["extension"];
+  kind?: "question" | "authorization";
   messageId: string;
   origin?: PermissionOrigin;
   signal?: AbortSignal;
@@ -171,7 +173,8 @@ export function createAskUserPort(
         const requestId = nextRequestId();
         const event: ChatQuestionEvent = {
           sessionId, messageId, requestId, toolName: ASK_USER_TOOL_NAME,
-          kind: authorization ? "authorization" : "question",
+          kind: authorization ? authorization.kind ?? "authorization" : "question",
+          ...(authorization?.extension && { extension: { ...authorization.extension } }),
           ...(source?.origin && { origin: source.origin }),
           questions: toEventQuestions(expected),
         };

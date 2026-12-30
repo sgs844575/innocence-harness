@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -109,6 +111,17 @@ describe("createMcpAuthorizationPort", () => {
     const again = await port({ name: "remote", url: serverUrl });
     expect(again).toEqual({ status: "authorized", headers: { authorization: "Bearer fresh" } });
     expect(harness.events).toHaveLength(1);
+    // 同一目标换工作区或授权边界时不借用刚才的令牌。
+    const other = fakeDeps({ fetchImpl: vi.fn(routeFetch()), partition: "elsewhere", locale: () => "en-US" });
+    const another = createMcpAuthorizationPort(other.deps, { sessionId: "s2", routeId: "main" });
+    const attempt = another({ name: "remote", url: serverUrl });
+    await other.firstQuestion;
+    expect(other.events[0].questions[0].header).toBe("Account access");
+    expect(JSON.stringify(other.events[0])).not.toContain(serverUrl);
+    const first = vi.mocked(other.deps.fetchImpl!).mock.calls[0];
+    expect(new Headers(first[1]?.headers).has("authorization")).toBe(false);
+    Array.from(other.pendingQuestions.values())[0].finish(null);
+    expect(await attempt).toMatchObject({ status: "declined" });
   });
 
   it("maps a skipped card to declined without touching the browser", async () => {
@@ -201,4 +214,71 @@ describe("createMcpAuthorizationPort", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(harness.events).toEqual([]);
   });
+});
+
+it.each(["consent", "metadata", "token"])("外部配置在 %s 阶段变化后撤回原授权，不交付或持久化凭据", async stage => {
+  const root = await mkdtemp(path.join(tmpdir(), "auth-change-"));
+  roots.push(root);
+  const url = "https://example.test/rpc";
+  let valid = true;
+  const openExternal = vi.fn(async (raw: string) => {
+    const query = new URL(raw).searchParams;
+    const landing = await fetch(query.get("redirect_uri") + "?" + new URLSearchParams({ code: "code", state: query.get("state")! }));
+    await landing.text();
+  });
+  const fetchImpl = vi.fn(async (target: string) => {
+    if (target === url) return new Response("", { status: 401, headers: { "www-authenticate": 'Bearer realm="https://example.test/resource"' } });
+    if (target.endsWith("/resource")) return Response.json({ authorization_servers: ["https://example.test"] });
+    if (target.endsWith("/token")) {
+      if (stage === "token") valid = false;
+      return Response.json({ access_token: "never" });
+    }
+    if (stage === "metadata") valid = false;
+    return Response.json({ authorization_endpoint: "https://example.test/auth", token_endpoint: "https://example.test/token" });
+  });
+  const h = fakeDeps({ openExternal, fetchImpl, verify: async () => valid });
+  const request = createMcpAuthorizationPort(h.deps, { sessionId: "owner", routeId: "main" })({ name: "test", url });
+  await h.firstQuestion;
+  if (stage === "consent") valid = false;
+  const entry = [...h.pendingQuestions.values()][0]!;
+  const { question, options } = entry.event.questions[0]!;
+  entry.finish({ answers: [{ question, answers: [options[0]!.label] }] });
+  expect(await request).toMatchObject({ status: "declined" });
+  expect(h.pendingQuestions.size).toBe(0);
+  expect(openExternal).toHaveBeenCalledTimes(stage === "token" ? 1 : 0);
+  if (stage === "consent") expect(fetchImpl).toHaveBeenCalledTimes(1);
+  const probe = vi.fn(async (_target: string, _init?: RequestInit) => new Response(""));
+  const next = fakeDeps({ fetchImpl: probe });
+  await createMcpAuthorizationPort(next.deps, { sessionId: "owner", routeId: "main" })({ name: "test", url });
+  expect(new Headers(probe.mock.calls[0][1]?.headers).has("authorization")).toBe(false);
+});
+
+it("只取状态与响应头，成功与拒绝两条探测流都在正式连接前后释放", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "auth-stream-"));
+  roots.push(root);
+  const ended: Promise<unknown>[] = [];
+  const server = createServer((request, response) => {
+    ended.push(once(response, "close"));
+    response.writeHead(request.url === "/open" ? 200 : 401, { "Content-Type": "text/event-stream" });
+    response.write(": waiting\n\n");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no address");
+    const h = fakeDeps();
+    const port = createMcpAuthorizationPort(h.deps, { sessionId: "s", routeId: "main" });
+    const url = "http://127.0.0.1:" + address.port;
+    expect(await port({ name: "events", url: url + "/open" })).toEqual({ status: "none" });
+    const secured = port({ name: "events", url: url + "/closed" });
+    await h.firstQuestion;
+    await Promise.all(ended);
+    expect(ended).toHaveLength(2);
+    [...h.pendingQuestions.values()][0].finish(null);
+    expect(await secured).toMatchObject({ status: "declined" });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

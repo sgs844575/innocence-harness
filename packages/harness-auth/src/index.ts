@@ -59,6 +59,8 @@ async function probeResource(
 ): Promise<{ unauthorized: false } | { unauthorized: true; realm?: string }> {
   try {
     const response = await fetchImpl(url, { headers: { accept: "application/json", ...headers }, redirect: "manual" });
+    // 持续事件流不会自行结束。探测只取状态与响应头，不能额外占用一条连接。
+    void response.body?.cancel().catch(() => {});
     if (response.status !== 401) return { unauthorized: false };
     return { unauthorized: true, realm: parseWwwAuthenticate(response.headers.get("www-authenticate"))?.realm };
   } catch {

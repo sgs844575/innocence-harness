@@ -159,3 +159,27 @@ it("定位中清单变为不可用，旧回执和随后恢复均不能切走原�
   expect(f.nav().modal?.error).toBe("unavailable");
   expect(f.nav().modal?.failedRef).toEqual(ref);
 });
+
+it("从连接状态只定位当前订阅的原卡，返回时绑定原会话与连接，不代为作答", async () => {
+  const request = { ...item, kind: "question" as const, service: "index", connectionId: "srv", connectionCreatedAt: 5 };
+  const row = { ...ref, kind: "question" as const };
+  const link = { sessionId: item.sessionId, createdAt: 5, connectionId: "srv" };
+  const f = fixture(request);
+  const restore = vi.fn();
+  f.change({ inChat: false, onConnections: restore });
+  act(f.nav().close);
+  await act(() => f.nav().locateConnection({ ...link, createdAt: 6 }, row));
+  expect(f.check).not.toHaveBeenCalled();
+  act(f.nav().close);
+  await act(() => f.nav().locateConnection(link, row));
+  expect(f.check).toHaveBeenCalledExactlyOnceWith(row);
+  expect(f.go).toHaveBeenCalledExactlyOnceWith(request);
+  f.change({ activeId: item.sessionId, inChat: true });
+  act(() => f.nav().cards?.arrived(row));
+  f.change({ snapshot: { revision: 2, items: [] } });
+  const back = f.nav().cards!.backToConnections!;
+  act(back);
+  act(back);
+  expect(restore).toHaveBeenCalledExactlyOnceWith(link);
+  expect(f.nav().cards?.target).toBeUndefined();
+});

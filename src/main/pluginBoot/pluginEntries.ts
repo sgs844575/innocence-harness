@@ -36,6 +36,8 @@ export interface ResolvedEntries {
   /** 停用条目（含 config-invalid 降级），依赖闭包语义与 resolvePluginSet 一致。 */
   skipped: SkippedEntry[];
   warnings: string[];
+  /** 只记录提供有效配置的层，不含源值。相同内容来自不同层时仍需重查授权。 */
+  configLayers?: Record<string, "user" | "project">;
 }
 
 /** per-plugin config 校验规格（v1 无内置规格；T3/T4 按需接入）。 */
@@ -140,6 +142,7 @@ export function resolveEntries(
       return [s.id, override ? { ...s, reason: "config-invalid", via: override.via } : s];
     }),
   );
+  const configLayers = new Map<string, "user" | "project">();
 
   // Pass 3: 条目投影（清单序）：active 携带校验后 config；skipped 出 disabled
   // 条目（disabled 恒显式，消费面无需 ?? false）。
@@ -147,7 +150,8 @@ export function resolveEntries(
     const skipped = skippedMap.has(descriptor.id);
     const row: EntryOptions = { id: descriptor.id, name: descriptor.id, disabled: skipped };
     if (!skipped) {
-      const { config } = configLayerOf(descriptor.id, layers);
+      const { config, via } = configLayerOf(descriptor.id, layers);
+      if (via !== "default") configLayers.set(descriptor.id, via);
       if (config !== undefined) row.config = config;
     }
     return row;
@@ -163,6 +167,7 @@ export function resolveEntries(
   for (const name of groupNames) {
     const group = layers.project?.groups?.[name] ?? layers.user.groups?.[name];
     if (!group) continue;
+    configLayers.set(`group:${name}`, layers.project?.groups?.[name] ? "project" : "user");
     entries.push({
       id: `group:${name}`,
       name: "kernel:group",
@@ -173,5 +178,9 @@ export function resolveEntries(
   const skippedList: SkippedEntry[] = manifest
     .filter((d) => skippedMap.has(d.id))
     .map((d) => skippedMap.get(d.id)!);
-  return { active: [...resolved.active, ...[...groupNames].map((id) => id.startsWith("group:") ? id : `group:${id}`)], entries, skipped: skippedList, warnings };
+  return {
+    active: [...resolved.active, ...[...groupNames].map((id) => id.startsWith("group:") ? id : `group:${id}`)],
+    entries, skipped: skippedList, warnings,
+    ...(configLayers.size && { configLayers: Object.fromEntries(configLayers) }),
+  };
 }

@@ -1,5 +1,6 @@
 import { isPermissionResponseOptions } from "../shared/permissionRulesIpc";
-import { registerMcpSettingsIpc } from "./mcpSettingsIpc";
+import { registerConnectionIpc } from "./connections/ipc";
+import { connectionRoots, registerMcpSettingsIpc } from "./mcpSettingsIpc";
 // IPC surface — one handler per channel defined in src/shared/ipc.ts.
 import { app, dialog, ipcMain, shell } from "electron";
 import fs from "node:fs/promises";
@@ -59,6 +60,7 @@ import {
   getBackgroundJobs,
   budgetHost,
   hookHistory,
+  extensionConnections,
   pendingRequests,
 } from "./harnessGlue";
 import type { HarnessSettingsPatch } from "../shared/settingsPatch";
@@ -285,6 +287,7 @@ export function registerIpcHandlers(): void {
       return session ?? null;
     },
   );
+  registerConnectionIpc(() => getMainWindow()?.webContents, () => extensionConnections, connectionRoots);
   registerHookHistoryIpc(() => getMainWindow()?.webContents, () => hookHistory);
   registerPendingRequestsIpc(() => getMainWindow()?.webContents, () => pendingRequests);
   registerBudgetIpc(() => getMainWindow()?.webContents, () => budgetHost, () => getBackgroundJobs());
@@ -473,7 +476,7 @@ export function registerIpcHandlers(): void {
   registerHookSettingsIpc();
   registerWorkbenchIpc();
   registerMcpSettingsIpc();
-  registerPluginCatalogIpc();
+  registerPluginCatalogIpc(() => extensionConnections.revalidate());
 
   // 会话「…」菜单宿主动作：文件管理器打开目录 / 外部链接（仅 http(s)）。
   ipcMain.handle(IPC.hostRevealPath, async (_e, target: string) => {
@@ -519,7 +522,9 @@ export function registerIpcHandlers(): void {
     const authorizedRoot = await authorizeWorkspaceRoot(root, getHarnessSettings().workspaceRoot);
     const content = text || await fs.readFile(path.join(authorizedRoot, ".mcp.json"), "utf8");
     const parsed = parseMcpImport(content);
-    return importMcpServers(parsed.servers, authorizedRoot, parsed.invalid);
+    const result = await importMcpServers(parsed.servers, authorizedRoot, parsed.invalid);
+    if (result.imported.length) await extensionConnections.revalidate();
+    return result;
   });
   ipcMain.handle(IPC.mcpDiscover, async (_e, root: string) =>
     discoverMcpFile(await authorizeWorkspaceRoot(root, getHarnessSettings().workspaceRoot)),

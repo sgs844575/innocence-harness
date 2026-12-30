@@ -12,13 +12,14 @@ import { defaultPluginMarkets } from "./defaultPluginMarkets";
 import { refreshSessionCatalog } from "./sessionCatalogRevision";
 
 let catalog: CatalogService | undefined;
-export function registerPluginCatalogIpc(): void {
+export function registerPluginCatalogIpc(onChange?: () => Promise<void>): void {
   catalog = createCatalogService({ defaultMarkets: defaultPluginMarkets, getStateRoot: () => path.join(appDataRoot(), "plugin-catalog"), getPluginRoot: () => currentTestOverrides(app.isPackaged).userPluginRoot ?? defaultUserPluginRoot() });
   const api = createPluginSettingsService({
     catalog, inventory: getPluginInventory,
     setEnabled: (id, enabled) => setHarnessSettings({ pluginToggleChanges: { [id]: enabled } }),
     changed: async () => {
       refreshSessionCatalog();
+      await onChange?.();
       await disposeLspRuntime();
       for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.pluginsChanged);
     },

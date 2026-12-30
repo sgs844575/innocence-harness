@@ -20,6 +20,7 @@ export function isKernelPlugin(plugin: SessionPlugin): plugin is ObjectPlugin {
 export function chokepointTools(base: ToolsService, view: SessionRegistryView): ToolsService {
   return {
     register: view.registerTool,
+    ...(base.createGroup ? { createGroup: view.createToolGroup } : {}),
     get: (name) => base.get(name),
     specs: () => base.specs(),
     registerMiddleware: (middleware) => base.registerMiddleware(middleware),

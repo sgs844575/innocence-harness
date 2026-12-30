@@ -1,5 +1,6 @@
 import { McpPanel } from "./settings/McpPanel";
 import type { McpSettingsApi } from "../../../shared/mcpSettingsIpc";
+import type { ConnectionPanelProps } from "../../../shared/extensionConnectionsIpc";
 // 设置页内容区（导航在左侧设置侧栏 SettingsSidebar）：卡片行样式（标题 +
 // 描述 + 右侧控件，行原语在 settings/rows）。常规（GeneralPanel）、外观（界面主题）、
 // 模型服务（ModelsPanel 供应商管理）、关于（版本/平台）。主体宽度随窗口变化。
@@ -55,7 +56,7 @@ const pageTitle = "mb-5 text-[22px] font-bold text-(--color-foreground-strong)";
 const groupTitle = "text-[15px] font-semibold text-(--color-foreground-strong)";
 const groupDesc = "mt-0.5 mb-2.5 text-(--color-muted)";
 
-interface Props {
+interface Props extends ConnectionPanelProps {
   t: (key: string) => string;
   settings: HarnessSettings | null;
   readState?: SettingsController["readState"];
@@ -191,6 +192,7 @@ export function SettingsView({
   t, settings, readState, onRetryRead, providerEditor, appInfo, updates, section, onPatchSettings, onPatchPermissionSettings,
   onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi,
   hooksApi, hookHistoryApi, hookSessionId, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace,
+  connectionsApi, connectionSessionId, connectionTarget, onConnectionRequest,
   sessionId = "", permissionWorkspace = "",
   onClearBrowserData, onSetTheme, onSetApiKey, onFetchModels, onTestConnection, onSaveModelRates, onSaveModelConfiguration, onMatchModel,
   onFeedback, dataRoot, onChangeDataRoot, onOpenOnboarding, resolvedTheme,
@@ -208,7 +210,9 @@ export function SettingsView({
       {section === "skills" && <SkillsPanel t={t} api={skillsApi} onCreate={onCreateSkill} />}
       {section === "commands" && <CommandsPanel t={t} api={commandsApi} />}
       {section === "hooks" && <HooksPanel t={t} api={hooksApi} hookHistoryApi={hookHistoryApi} hookSessionId={hookSessionId} />}
-      {section === "mcp" && <McpPanel t={t} api={mcpApi} />}
+      {section === "mcp" && <McpPanel t={t} api={mcpApi} connectionsApi={connectionsApi}
+        connectionSessionId={connectionSessionId} connectionTarget={connectionTarget}
+        onConnectionRequest={onConnectionRequest} />}
       {section === "plugins" && <PluginsPanel t={t} api={pluginCatalogApi} />}
       {section === "subagents" && <SubagentsPanel t={t} api={subagentApi} />}
       {section === "memory" && <MemoryPanel t={t} settings={settings} api={memoryApi} initialWorkspace={memoryWorkspace} onPatchSettings={onPatchMemorySettings ?? onPatchSettings} />}
