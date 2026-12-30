@@ -9,18 +9,19 @@ function cancellable(run?: SubagentRun) {
   return !!run?.canCancel && !!run.parentInvocationId && (run.status === "started" || run.status === "running");
 }
 
-export function useRunControls(state: SubagentRunsState) {
-  const current = useRef(state);
-  current.current = state;
+export function useRunControls(state: SubagentRunsState | readonly SubagentRun[]) {
+  const current = useRef<SubagentRunsState>({});
+  const input = useMemo(() => Array.isArray(state) ? state : Object.values(state), [state]);
+  current.current = useMemo(() => Object.fromEntries(input.map(run => [runKey(run.parentSessionId, run.childId), run])), [input]);
   const locks = useRef(new Map<string, Pending>());
   const [published, setPublished] = useState(() => new Map<string, Pending>());
   useEffect(() => {
     for (const [key, receipt] of locks.current) {
-      const run = state[key];
+      const run = current.current[key];
       if (!cancellable(run) || run?.parentInvocationId !== receipt.invocationId) locks.current.delete(key);
     }
     if (locks.current.size !== published.size) setPublished(new Map(locks.current));
-  }, [state, published]);
+  }, [input, published]);
 
   const stop = useCallback(async (target: SubagentRun) => {
     const { childId, parentSessionId, parentInvocationId } = target;
@@ -42,10 +43,16 @@ export function useRunControls(state: SubagentRunsState) {
     setPublished(new Map(locks.current));
   }, []);
 
-  const runs = useMemo(() => identifyRuns(Object.values(state).map(run => {
+  const values = useMemo(() => input.map(run => {
     const receipt = published.get(runKey(run.parentSessionId, run.childId));
     if (!receipt || receipt.invocationId !== run.parentInvocationId || !cancellable(run)) return run;
     return { ...run, stopping: !receipt.failed, cancelFailed: receipt.failed };
-  })), [state, published]);
-  return { runs, stop };
+  }), [input, published]);
+  const runs = useMemo(() => identifyRuns(values), [values]);
+  const read = useCallback((key: string) => {
+    const run = runs.find(item => runKey(item.parentSessionId, item.childId) === key);
+    if (run) return run;
+    return current.current[key];
+  }, [runs]);
+  return { runs, stop, read };
 }

@@ -1,10 +1,10 @@
 // 思考幽灵行（参考规格）：brain 图标 + 「思考 · 持续了几秒」最弱色；
 // 流式中 = 渐变动画「正在思考」+ 尾随滚动预览（两端渐隐 mask）；
 // 展开 = 左侧竖线缩进的可滚动全文（max-h-60）。chevron 悬停才显现。
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Brain, ChevronRight } from "lucide-react";
 
-export function ThinkingRow({
+export const ThinkingRow = memo(function ThinkingRow({
   t,
   text,
   live,
@@ -64,4 +64,4 @@ export function ThinkingRow({
       </div>
     </div>
   );
-}
+});

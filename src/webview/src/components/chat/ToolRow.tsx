@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type RefCallback } from "react";
+import { memo, useId, useRef, useState, type RefCallback } from "react";
 import { CornerUpLeft } from "lucide-react";
 import type { TaskRowClue } from "../../state/subagentRuns";
 import type { CodeAppearance } from "./MarkdownView";
@@ -85,7 +85,7 @@ export function ToolRow({ t, row, code, onOpenSubagent, onOpenFile, expanded, on
 }
 
 /** 每段工具调用只维护本轨迹的状态，不将定位目标当作审批或文件操作。 */
-export function ToolTimeline({ rows, grouping, target, ...options }: ToolOptions & {
+export const ToolTimeline = memo(function ToolTimeline({ rows, grouping, target, ...options }: ToolOptions & {
   rows: ToolRowModel[];
   grouping?: ToolGroupingOptions;
   target?: ToolRowTarget;
@@ -108,4 +108,4 @@ export function ToolTimeline({ rows, grouping, target, ...options }: ToolOptions
           onJump={(key, where) => state.reveal(key, item.id, where)} />
       : renderRow(item))}
   </div>;
-}
+});

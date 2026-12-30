@@ -69,7 +69,7 @@ import { useBudgetMenu } from "./components/budget/useBudgetMenu";
 import { CallTraceDialog } from "./components/CallTraceDialog";
 import { OnboardingDialog, type OnboardingChoice } from "./components/onboarding/OnboardingDialog";
 import type { TitleBarMenuItem } from "./components/TitleBar";
-import { DEFAULT_CODE_THEME_DARK, DEFAULT_CODE_THEME_LIGHT } from "../../shared/codeThemes";
+import { useCodeAppearance } from "./components/chat/useTimelineOptions";
 
 const APP_NAME = "InnocenceHarness";
 /** 「…」菜单「反馈问题」入口。 */
@@ -355,6 +355,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     show: () => newDockTab("subagents"), close: () => setDockOpen(false), activate: activateDockTab,
   });
   const { activeRuns, runGroups, runsDetail, overview } = agents;
+  const codeAppearance = useCodeAppearance(settings);
   const runDisplay = useRunDisplay(settings, agents.selected, permissionLifecycle);
 
   const { openTurn, openWorkspace: openWorkspaceReview, target: reviewTarget } = useTurnReview(
@@ -809,11 +810,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
           t={t}
           tabs={dockTabs}
           activeTabId={activeDockTabId}
-          code={{
-            light: settings?.codeThemeLight ?? DEFAULT_CODE_THEME_LIGHT,
-            dark: settings?.codeThemeDark ?? DEFAULT_CODE_THEME_DARK,
-            lineNumbers: settings?.codeLineNumbers !== false,
-          }}
+          code={codeAppearance}
           stream={runDisplay}
           onReturnToTool={returnToTool}
           subagentBehindFile={behindFile}

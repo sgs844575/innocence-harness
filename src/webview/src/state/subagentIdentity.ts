@@ -74,7 +74,10 @@ export function identifyRuns(runs: readonly SubagentRun[]): SubagentRun[] {
       return false;
     });
   }
-  return runs.map(run => ({ ...run, shortId: numbers.get(run) }));
+  return runs.map(run => {
+    const shortId = numbers.get(run);
+    return run.shortId === shortId ? run : { ...run, shortId };
+  });
 }
 
 export function liveSidebarRows(runs: readonly SubagentRun[], t: Text) {

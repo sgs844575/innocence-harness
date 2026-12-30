@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { projectName } from "./useSessions";
 import { api, hasBridge } from "../lib/ipc";
 import { dockTabTitle, type DockTabInstance } from "./dockTabs";
 import { liveSidebarRows, runName, runSummary, type SubagentSource } from "./subagentIdentity";
-import { groupRunsByLiveness, runForTaskRow, type SubagentRun, type TaskRowClue } from "./subagentRuns";
+import { groupRunsByLiveness, runForTaskRow, runKey, type SubagentRun, type TaskRowClue } from "./subagentRuns";
 import { useRunControls } from "./useRunControls";
 import { useSubagentRuns } from "./useSubagentRuns";
 
@@ -66,12 +66,14 @@ export function useSubagentSurface(opts: Options) {
   const { t, activeId, parents, tabs, current, visible, show, autoOpen, archived } = opts;
   const [page, setPage] = useState<Page>();
   const focusRequest = useRef(0);
-  const { state, hydrate } = useSubagentRuns(event => {
+  const { store, hydrate } = useSubagentRuns(event => {
     if (!autoOpen || event.parentSessionId !== activeId || (visible && current === "subagents")) return;
     setPage(undefined);
     show();
   });
-  const { runs, stop } = useRunControls(state);
+  const projection = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const controls = useRunControls(projection);
+  const { runs, stop } = controls;
   const panel = tabs.find(tab => tab.kind === "aux" && tab.id === current);
   const parent = parents.find(entry => entry.id === activeId);
   const activeParent = parent && !archived[parent.id] ? parent : undefined;
@@ -100,10 +102,31 @@ export function useSubagentSurface(opts: Options) {
     return forParent(runs, owner);
   }, [runs, owner, gone, waiting]);
   const fromTask = selection?.clue;
-  const match = fromTask ? runForTaskRow(state, owner, fromTask) : undefined;
+  const match = fromTask ? runForTaskRow(runs, owner, fromTask) : undefined;
   const requested = fromTask ? match?.childId : selection?.child;
   const selectedId = dockRuns.some(run => run.childId === requested) ? requested! : null;
   const unlinked = !!(fromTask || requested) && !selectedId && history.status === "ready" && !waiting && !gone;
+  const selectedKey = visible && current === "subagents" && owner && selectedId ? runKey(owner, selectedId) : null;
+  const selectedVersion = useSyncExternalStore(
+    useCallback(listener => store.subscribeRun(selectedKey, listener), [store, selectedKey]),
+    useCallback(() => selectedKey ? store.getRunVersion(selectedKey) : 0, [store, selectedKey]),
+  );
+  const projectedSelected = selectedKey ? projection[selectedKey] : undefined;
+  const selectedControl = selectedKey ? controls.read(selectedKey) : undefined;
+  const selectedStopping = selectedControl?.stopping;
+  const selectedCancelFailed = selectedControl?.cancelFailed;
+  const selectedRun = useMemo(() => {
+    if (!projectedSelected) return undefined;
+    // 自身版本变化时更换详情对象以触发现有布局副作用；无关后台结构变化不重算此引用。
+    return {
+      ...projectedSelected,
+      ...(selectedStopping !== undefined && { stopping: selectedStopping }),
+      ...(selectedCancelFailed !== undefined && { cancelFailed: selectedCancelFailed }),
+    };
+  }, [projectedSelected, selectedVersion, selectedStopping, selectedCancelFailed]);
+  const liveDockRuns = useMemo(() => selectedKey ? dockRuns.map(run =>
+    runKey(run.parentSessionId, run.childId) === selectedKey ? selectedRun! : run) : dockRuns,
+  [dockRuns, selectedKey, selectedRun, selectedVersion]);
 
   const openChild = (parentSessionId: string, childId: string) => {
     setPage({ owner: parentSessionId, child: childId, focusRequest: ++focusRequest.current });
@@ -170,9 +193,9 @@ export function useSubagentSurface(opts: Options) {
     return { sessionId: activeParent?.id, running: runGroups.running.map(row), finished: runGroups.completed.map(row) };
   }, [runGroups, t, activeParent?.title, activeParent?.id]);
   return {
-    activeRuns, dockRuns, runsDetail, runGroups, selectedId, source, sidebar, openChild, task, overview, openTab,
+    activeRuns, dockRuns: liveDockRuns, runsDetail, runGroups, selectedId, source, sidebar, openChild, task, overview, openTab,
     selected: visible && current === "subagents" && owner && selectedId ? { parentSessionId: owner, childId: selectedId } : null,
-    archive: !!selection?.archive, select, changeArchive, cancelDock: cancelIn(dockRuns), cancelMain: cancelIn(activeRuns),
+    archive: !!selection?.archive, select, changeArchive, cancelDock: cancelIn(liveDockRuns), cancelMain: cancelIn(activeRuns),
     auxRuns: (sessionId: string) => forParent(runs, sessionId),
   };
 }

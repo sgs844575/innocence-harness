@@ -150,9 +150,9 @@ export function groupRunsByLiveness(runs: readonly SubagentRun[]): SubagentRunGr
 }
 
 /** 关联键仅在所属会话内唯一时有效。原始调用与续跑调用均可回到同一档案。 */
-export function runByInvocation(state: SubagentRunsState, sessionId: string | null, id: string) {
+export function runByInvocation(state: SubagentRunsState | readonly SubagentRun[], sessionId: string | null, id: string) {
   if (!sessionId || !id) return;
-  const matches = Object.values(state).filter(run => run.parentSessionId === sessionId &&
+  const matches = (Array.isArray(state) ? state : Object.values(state)).filter(run => run.parentSessionId === sessionId &&
     (run.parentInvocationId === id || run.invocationIds?.includes(id)));
   return matches.length === 1 ? matches[0] : undefined;
 }
@@ -163,7 +163,7 @@ export interface TaskRowClue {
   resultText?: string;
 }
 
-export function runForTaskRow(state: SubagentRunsState, sessionId: string | null, clue: TaskRowClue) {
+export function runForTaskRow(state: SubagentRunsState | readonly SubagentRun[], sessionId: string | null, clue: TaskRowClue) {
   return clue.invocationId ? runByInvocation(state, sessionId, clue.invocationId) : undefined;
 }
 

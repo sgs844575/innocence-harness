@@ -10,7 +10,8 @@ import { TurnSummary } from "./chat/TurnSummary";
 import { TurnCostRow } from "./chat/TurnCostRow";
 import { ThinkingRow } from "./chat/ThinkingRow";
 import { ToolTimeline, type ToolRowTarget } from "./chat/ToolRow";
-import { messageTimeline } from "./chat/messageTimeline";
+import { projectMessage } from "./chat/messageTimeline";
+import { useTimelineAction } from "./chat/useTimelineOptions";
 import type { ToolRowModel } from "./chat/toolRows";
 import type { StreamDisplayOptions } from "./chat/toolGrouping";
 import { AttachmentStrip } from "./composer/AttachmentChips";
@@ -54,6 +55,13 @@ interface Props {
 }
 
 export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onForkMessage, forkPending, forkRunning, continuable, onContinue, code, onOpenSubagent, onOpenFile, onReviewTurn, reviewNumber, stream, toolTarget, cost, onEditCost, unavailableReason }: Props): React.JSX.Element {
+  // 必须早于用户消息提前返回调用；前缀失效时整条重新投影，不借用旧配对。
+  const previous = useRef<ReturnType<typeof projectMessage>["prefix"]>(undefined);
+  const projection = projectMessage(message, stream, previous.current);
+  previous.current = projection.prefix;
+  const timeline = projection.timeline;
+  const openFile = useTimelineAction(onOpenFile);
+  const openSubagent = useTimelineAction(onOpenSubagent);
   if (message.role === "user") {
     return (
       <UserBubble
@@ -69,7 +77,6 @@ export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onF
   }
 
   const streaming = message.streaming === true;
-  const timeline = messageTimeline(message, stream);
   const { segments } = timeline;
   const target = toolTarget?.messageId === message.id
     && timeline.rows.filter(row => row.rowKey === toolTarget.rowKey).length === 1 ? toolTarget : undefined;
@@ -78,15 +85,16 @@ export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onF
     <div ref={assistantRef} tabIndex={assistantRef ? -1 : undefined}
       className="rise-in group/assistant-row flex flex-col gap-4 rounded-(--radius-control-sm) focus-visible:outline-2 focus-visible:outline-(--color-accent)">
       <TurnSummary key={message.id} message={message} timeline={timeline} target={target} enabled={stream?.aggregateResponse} continuable={continuable} t={t} code={code}
-        onOpenFile={onOpenFile} onReviewTurn={onReviewTurn} reviewNumber={reviewNumber}>
+        onOpenFile={openFile} onReviewTurn={onReviewTurn} reviewNumber={reviewNumber}>
       {selection => segments.map((segment, index) => {
+        const live = streaming && index === segments.length - 1;
         if (segment.kind === "thinking") {
           return (
             <ThinkingRow
               key={index}
               t={t}
               text={segment.text}
-              live={streaming && index === segments.length - 1}
+              live={live}
             />
           );
         }
@@ -94,11 +102,11 @@ export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onF
           const rows = segment.rows;
           return <ToolTimeline key={rows[0]!.rowKey} t={t} rows={rows} code={code}
             target={selection && rows.some(row => row.rowKey === selection.rowKey) ? selection : undefined}
-            onOpenSubagent={onOpenSubagent} onOpenFile={onOpenFile} grouping={stream?.grouping} />;
+            onOpenSubagent={openSubagent} onOpenFile={openFile} grouping={stream?.grouping} />;
         }
         return (
           <div key={index} className="min-h-6">
-            <MarkdownView source={segment.text} animated={streaming} code={code} />
+            <MarkdownView source={segment.text} animated={live} code={code} />
           </div>
         );
       })}

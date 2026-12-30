@@ -1,4 +1,4 @@
-import { useEffect, useReducer } from "react";
+import { useEffect, useMemo, useReducer } from "react";
 import type { HarnessSettings } from "../../../shared/ipc";
 import { streamDisplayFromSettings } from "../components/chat/toolGrouping";
 import type { PermissionRequestLifecycle } from "./permissionRequestLifecycle";
@@ -10,7 +10,7 @@ export function useRunDisplay(
   lifecycle: PermissionRequestLifecycle,
 ) {
   const parent = selected?.parentSessionId;
-  const [, refresh] = useReducer((count: number) => count + 1, 0);
+  const [revision, refresh] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
     if (!parent) return;
     const update = (id: string) => {
@@ -21,8 +21,9 @@ export function useRunDisplay(
     refresh();
     return () => { permissions(); questions(); };
   }, [parent, lifecycle]);
-  return streamDisplayFromSettings(settings, parent && selected ? {
-    sessionId: parent, childId: selected.childId, permissions: lifecycle.requests(parent),
+  const childId = selected?.childId;
+  return useMemo(() => streamDisplayFromSettings(settings, parent && childId ? {
+    sessionId: parent, childId, permissions: lifecycle.requests(parent),
     question: lifecycle.childQuestions.forSession(parent),
-  } : undefined);
+  } : undefined), [settings, parent, childId, revision, lifecycle]);
 }

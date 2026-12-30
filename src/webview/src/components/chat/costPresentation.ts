@@ -14,6 +14,17 @@ function hasFinalText(message: ChatStreamMessage): boolean {
   return false;
 }
 
+// 同一条无计量的旧消息在新增量到来时仍指向原占位。弱键不延长历史消息的生命期。
+const missingUsage = new WeakMap<ChatStreamMessage, TurnCostEstimate>();
+function unknownTurn(message: ChatStreamMessage): TurnCostEstimate {
+  let estimate = missingUsage.get(message);
+  if (!estimate) {
+    estimate = { messageId: message.id, status: "unavailable", editable: false };
+    missingUsage.set(message, estimate);
+  }
+  return estimate;
+}
+
 /** 时间线和两处摘要共用覆盖口径。补充行只影响覆盖分母，金额和计价依据仍取自宿主。 */
 export function projectChatCost(messages: readonly ChatStreamMessage[], cost: SessionCostEstimate | undefined, isFork: boolean) {
   const byMessage = new Map<string, { cost: TurnCostEstimate; unavailableReason?: "usage" }>(
@@ -26,7 +37,7 @@ export function projectChatCost(messages: readonly ChatStreamMessage[], cost: Se
       if (message.role !== "assistant" || message.streaming || message.completion || byMessage.has(message.id)) continue;
       if (!hasFinalText(message)) continue;
       byMessage.set(message.id, {
-        cost: { messageId: message.id, status: "unavailable", editable: false },
+        cost: unknownTurn(message),
         unavailableReason: "usage",
       });
     }

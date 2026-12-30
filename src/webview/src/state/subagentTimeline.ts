@@ -13,31 +13,53 @@ export function applyRunEntries(
   at: number,
   thinkingOpen: boolean,
 ): SubagentRunEntry[] {
-  let next = entries;
+  if (!event.thinkingDelta && !event.thinkingSegment && !event.textSegment && !event.tool) return entries;
+  return appendRunEntries([...entries], event, at, thinkingOpen, true);
+}
+
+/** 实况存储可复用条目数组，避免每个正文增量复制整条时间线；纯归约路径会克隆末项。 */
+export function appendRunEntries(
+  entries: SubagentRunEntry[],
+  event: SubagentLifecycleEvent,
+  at: number,
+  thinkingOpen: boolean,
+  cloneLast = false,
+): SubagentRunEntry[] {
   if (event.thinkingDelta) {
-    const last = entries[entries.length - 1];
-    next =
-      thinkingOpen && last?.kind === "thinking"
-        ? [...entries.slice(0, -1), { kind: "thinking", text: last.text + event.thinkingDelta }]
-        : [...entries, { kind: "thinking", text: event.thinkingDelta }];
+    const index = entries.length - 1;
+    const last = entries[index];
+    if (thinkingOpen && last?.kind === "thinking") {
+      if (cloneLast) entries[index] = { ...last, text: last.text + event.thinkingDelta };
+      else last.text += event.thinkingDelta;
+    } else {
+      entries.push({ kind: "thinking", text: event.thinkingDelta });
+    }
   }
   if (event.thinkingSegment) {
-    const last = next[next.length - 1];
+    const index = entries.length - 1;
+    const last = entries[index];
     // 重载后首个增量可能从段落中间开始。闭合事件只替换正在汇集的那个段落。
-    const prior = (thinkingOpen || event.thinkingDelta) && last?.kind === "thinking" ? next.slice(0, -1) : next;
-    next = [...prior, { kind: "thinking", text: event.thinkingSegment }];
+    if ((thinkingOpen || event.thinkingDelta) && last?.kind === "thinking") {
+      if (cloneLast) entries[index] = { ...last, text: event.thinkingSegment };
+      else last.text = event.thinkingSegment;
+    } else {
+      entries.push({ kind: "thinking", text: event.thinkingSegment });
+    }
   }
   if (event.textSegment) {
-    const last = next[next.length - 1];
-    next =
-      last?.kind === "text"
-        ? [...next.slice(0, -1), { kind: "text", text: last.text + event.textSegment }]
-        : [...next, { kind: "text", text: event.textSegment }];
+    const index = entries.length - 1;
+    const last = entries[index];
+    if (last?.kind === "text") {
+      if (cloneLast) entries[index] = { ...last, text: last.text + event.textSegment };
+      else last.text += event.textSegment;
+    } else {
+      entries.push({ kind: "text", text: event.textSegment });
+    }
   }
   if (event.tool) {
-    next = [...next, { kind: "tool", tool: { ...event.tool, at } }];
+    entries.push({ kind: "tool", tool: { ...event.tool, at } });
   }
-  return next;
+  return entries;
 }
 
 export type SubagentRunChunk<T = SubagentRunTool> =

@@ -5,6 +5,7 @@
 // 无法真实渲染 mermaid SVG，测试跳过；生产功能依赖真实浏览器 DOM API）。
 import { render, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { DEFAULT_CODE_THEME_DARK, DEFAULT_CODE_THEME_LIGHT } from "../../../../shared/codeThemes";
 import { MarkdownView } from "./MarkdownView";
 
 const SRC_CODE = "```ts\nconst alpha = 1;\n```";
@@ -16,6 +17,24 @@ function tokenStyles(container: HTMLElement): string {
 }
 
 describe("MarkdownView 代码主题", () => {
+  it("只切换行号或代码控件时，同一正文也立即生效", () => {
+    const appearance = { light: DEFAULT_CODE_THEME_LIGHT, dark: DEFAULT_CODE_THEME_DARK };
+    const view = (lineNumbers: boolean, controls: boolean) =>
+      <MarkdownView source={SRC_CODE} code={{ ...appearance, lineNumbers }} controls={controls} />;
+    const { container, rerender } = render(view(true, true));
+    const source = () => container.querySelector("pre code")!;
+    const buttons = () => container.querySelectorAll("button").length;
+    expect(buttons()).toBeGreaterThan(0);
+    expect(source().className).toContain("counter-reset");
+    rerender(view(false, true));
+    expect(source().className).not.toContain("counter-reset");
+    rerender(view(false, false));
+    expect(buttons()).toBe(0);
+    rerender(view(false, true));
+    expect(buttons()).toBeGreaterThan(0);
+    expect(source().textContent).toContain("const alpha = 1;");
+  });
+
   it("初始渲染产出真实主题色；主题对变更后重新着色", async () => {
     const { container, rerender } = render(
       <MarkdownView

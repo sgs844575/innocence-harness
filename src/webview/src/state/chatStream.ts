@@ -101,25 +101,35 @@ export type ChatStreamAction =
   /** null = 查询确认该会话尚无快照，清掉残留。 */
   | { type: "context-usage"; snapshot: ChatContextUsageSnapshot | null };
 
-function withAssistant(state: ChatStreamState, messageId: string, at: number): ChatMessage[] {
-  const existing = state.messages.find((m) => m.id === messageId);
-  if (existing) return state.messages;
-  const reply: ChatMessage = { id: messageId, role: "assistant", parts: [], createdAt: at, streaming: true };
-  const index = state.queuedOrder?.indexOf(messageId) ?? -1;
-  if (index > 0) {
-    const previous = state.queuedOrder![index - 1];
-    const prompt = state.messages.findIndex((m) => m.id === previous && m.role === "user");
-    if (prompt >= 0) return [...state.messages.slice(0, prompt + 1), reply, ...state.messages.slice(prompt + 1)];
+// 只给连续接收增量的不可变状态记住位置。重载、重发、插队等产生新状态，
+// 不复用旧位置。保留历史里同一编号的所有位置，避免把排队输入误当成当前回复。
+interface ReplyPosition { id: string; indices: number[] }
+const recentReply = new WeakMap<ChatStreamState, ReplyPosition>();
+
+function locateReply(state: ChatStreamState, id: string): ReplyPosition {
+  const recent = recentReply.get(state);
+  if (recent?.id === id) return recent;
+  const indices: number[] = [];
+  for (let i = 0; i < state.messages.length; i++) {
+    if (state.messages[i]!.id === id) indices.push(i);
   }
-  return [...state.messages, reply];
+  return { id, indices };
 }
 
 function patchMessage(
   messages: ChatStreamMessage[],
-  messageId: string,
+  indices: number[],
   patch: (message: ChatStreamMessage) => ChatStreamMessage,
 ): ChatStreamMessage[] {
-  return messages.map((m) => (m.id === messageId ? patch(m) : m));
+  let next = messages;
+  for (const index of indices) {
+    const original = messages[index]!;
+    const changed = patch(original);
+    if (changed === original) continue;
+    if (next === messages) next = messages.slice();
+    next[index] = changed;
+  }
+  return next;
 }
 
 function appendThinking(parts: ChatMessage["parts"], delta: string): ChatMessage["parts"] {
@@ -130,6 +140,35 @@ function appendThinking(parts: ChatMessage["parts"], delta: string): ChatMessage
     return next;
   }
   return [...parts, { type: "thinking", text: delta }];
+}
+
+type Progress = Extract<ChatStreamAction, { type: "delta" | "thinking" | "tool" }>;
+
+function appendReply(state: ChatStreamState, action: Progress): ChatStreamState {
+  const { messageId, at } = action;
+  const position = locateReply(state, messageId);
+  function append(message: ChatStreamMessage): ChatStreamMessage {
+    const parts = action.type === "tool" ? [...message.parts, action.part]
+      : action.type === "thinking" ? appendThinking(message.parts, action.delta) : appendText(message.parts, action.delta);
+    return message.streaming && parts === message.parts ? message : { ...message, streaming: true, parts };
+  }
+  let messages: ChatStreamMessage[];
+  if (position.indices.length) {
+    messages = patchMessage(state.messages, position.indices, append);
+    if (messages === state.messages && state.streaming) return state;
+  } else {
+    const index = state.queuedOrder?.indexOf(messageId) ?? -1;
+    const previous = index > 0 ? state.queuedOrder![index - 1] : undefined;
+    const prompt = previous === undefined ? -1 : state.messages.findIndex(m => m.id === previous && m.role === "user");
+    const insert = prompt < 0 ? state.messages.length : prompt + 1;
+    const reply = append({ id: messageId, role: "assistant", parts: [], createdAt: at, streaming: true });
+    messages = state.messages.slice();
+    messages.splice(insert, 0, reply);
+    position.indices.push(insert);
+  }
+  const next = streamState({ ...state, streaming: true, messages });
+  recentReply.set(next, position);
+  return next;
 }
 
 function reducePermission(state: ChatStreamState, action: ChatStreamAction): ChatStreamState {
@@ -199,13 +238,13 @@ export function reduceChatStream(state: ChatStreamState, action: ChatStreamActio
     }
     case "reset":
       return initialChatStreamState;
-    case "confirm-reply":
-      return streamState({
-        ...state,
-        messages: patchMessage(state.messages, action.message.id, (m) =>
-          m.role !== "assistant" || m.streaming || (m.streamFailed && action.error === undefined)
-            ? m : { ...m, parts: confirmedParts(m, action.message, action.error) }),
-      });
+    case "confirm-reply": {
+      const { indices } = locateReply(state, action.message.id);
+      const messages = patchMessage(state.messages, indices, (m) =>
+        m.role !== "assistant" || m.streaming || (m.streamFailed && action.error === undefined)
+          ? m : { ...m, parts: confirmedParts(m, action.message, action.error) });
+      return messages === state.messages ? state : streamState({ ...state, messages });
+    }
     case "automation-started": {
       const messages = insertAutomation(state.messages, action.event);
       if (messages === state.messages) return state;
@@ -233,56 +272,25 @@ export function reduceChatStream(state: ChatStreamState, action: ChatStreamActio
       const kept = index < 0 ? state.messages : state.messages.slice(0, index);
       return streamState({ ...state, messages: [...kept, action.message], streaming: true, localSubmissions: [action.message.id] });
     }
-    case "delta": {
-      const messages = withAssistant(state, action.messageId, action.at);
-      return streamState({
-        ...state,
-        streaming: true,
-        messages: patchMessage(messages, action.messageId, (m) => ({
-          ...m,
-          streaming: true,
-          parts: appendText(m.parts, action.delta),
-        })),
-      });
-    }
-    case "thinking": {
-      const messages = withAssistant(state, action.messageId, action.at);
-      return streamState({
-        ...state,
-        streaming: true,
-        messages: patchMessage(messages, action.messageId, (m) => ({
-          ...m,
-          streaming: true,
-          parts: appendThinking(m.parts, action.delta),
-        })),
-      });
-    }
-    case "tool": {
-      const messages = withAssistant(state, action.messageId, action.at);
-      return streamState({
-        ...state,
-        streaming: true,
-        messages: patchMessage(messages, action.messageId, (m) => ({
-          ...m,
-          streaming: true,
-          parts: [...m.parts, action.part],
-        })),
-      });
-    }
+    case "delta":
+    case "thinking":
+    case "tool":
+      return appendReply(state, action);
     case "done":
     case "error": {
       // 旧轮次的收尾不能清掉已经开始的下一轮及其他承载者的决定。
       const keep = (card: ChatPermissionEvent | ChatQuestionEvent) =>
         action.independentRequests || card.messageId !== action.messageId || !endsWithReply(card);
-      const pendingPermissions = state.pendingPermissions.filter(keep);
+      const pendingPermissions = state.pendingPermissions.every(keep)
+        ? state.pendingPermissions : state.pendingPermissions.filter(keep);
       return streamState({
         ...state,
         localSubmissions: undefined,
         streaming: state.messages.some(m => m.id !== action.messageId && m.role === "assistant" && m.streaming),
         pendingPermissions,
-        ...keepDraftsForRequests(state, pendingPermissions),
+        ...(pendingPermissions !== state.pendingPermissions && keepDraftsForRequests(state, pendingPermissions)),
         question: state.question && keep(state.question) ? state.question : null,
-        messages: patchMessage(state.messages, action.messageId, (m) => ({
+        messages: patchMessage(state.messages, locateReply(state, action.messageId).indices, (m) => ({
           ...m,
           streaming: false,
           ...(action.type === "error"

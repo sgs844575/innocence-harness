@@ -5,7 +5,7 @@
 // 为末尾整段正文）、运行空档的无转圈耐心提示与错误块。段间距同主时间线：轮内
 // 16px、prompt 气泡相邻 32px；滚动同主时间线方向感知钉底（上滚释放、<48px
 // 回钉、钉底时后续消息与异步高度增长即时跟踪到底）。
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { runName, type SubagentSource } from "../../state/subagentIdentity";
 import type { SubagentRun } from "../../state/subagentRuns";
 import type { ToolRowModel } from "../chat/toolRows";
@@ -14,6 +14,7 @@ import { MarkdownView, type CodeAppearance } from "../chat/MarkdownView";
 import { ThinkingRow } from "../chat/ThinkingRow";
 import { WaitingRow } from "../chat/WaitingRow";
 import { ToolTimeline, type ToolRowTarget } from "../chat/ToolRow";
+import { useTimelineAction } from "../chat/useTimelineOptions";
 import { CopyButton } from "../MessageItem";
 import { RunDetailHeader } from "./RunDetailHeader";
 import { isRunning, subtext } from "./RunPresentation";
@@ -21,7 +22,7 @@ import { runTimeline } from "./runTimeline";
 
 /** prompt 用户气泡（右对齐、3px 尾角、hover 复制）：初始 prompt 与续跑
  *  prompt 共用同一形态。 */
-function PromptBubble({ t, text }: { t: (key: string) => string; text: string }): React.JSX.Element {
+const PromptBubble = memo(function PromptBubble({ t, text }: { t: (key: string) => string; text: string }): React.JSX.Element {
   return (
     <div className="rise-in group/user-row flex flex-col items-end">
       <div className="flex max-w-full min-w-0 flex-col [overflow-wrap:anywhere] gap-2 rounded-xl rounded-tr-[2px] border border-(--color-border) bg-(--color-surface) px-4 py-3 leading-relaxed whitespace-pre-wrap break-words text-(--color-foreground)">
@@ -32,11 +33,11 @@ function PromptBubble({ t, text }: { t: (key: string) => string; text: string })
       </div>
     </div>
   );
-}
+});
 
 /** 助手正文帧（与主时间线正文段同形态）：已闭合正文段与旧档案整段正文共用；
  *  completed 后悬停出复制 + 时间戳。 */
-function AssistantFrame({
+const AssistantFrame = memo(function AssistantFrame({
   t,
   text,
   code,
@@ -66,7 +67,7 @@ function AssistantFrame({
       )}
     </div>
   );
-}
+});
 
 /** 对话视图：选中运行的完整对话——与主聊天时间线同一表现：prompt 用户气泡
  *  （hover 复制）、思考幽灵行与富工具轨迹按事件顺序穿插（思考/正文被工具
@@ -100,7 +101,9 @@ export function RunConversation({
   target?: ToolRowTarget;
 }): React.JSX.Element {
   const running = isRunning(run);
-  const stamp = run.endedAt && Number.isFinite(new Date(run.endedAt).getTime()) ? new Date(run.endedAt) : undefined;
+  const endedAt = run.endedAt;
+  const stamp = useMemo(() => endedAt && Number.isFinite(new Date(endedAt).getTime()) ? new Date(endedAt) : undefined, [endedAt]);
+  const openFile = useTimelineAction(onOpenFile);
   const scrollRef = useRef<HTMLDivElement>(null);
   const { segments: chunks, rows } = useMemo(() => runTimeline(run, stream), [
     run.parentSessionId, run.childId, run.status, run.entries, stream?.showThinking, stream?.showTodos, stream?.pendingInvocations,
@@ -210,7 +213,7 @@ export function RunConversation({
                       rows={chunk.rows}
                       target={located && chunk.rows.some(row => row.rowKey === located.rowKey) ? located : undefined}
                       code={code}
-                      onOpenFile={onOpenFile}
+                      onOpenFile={openFile}
                       grouping={stream?.grouping ?? grouping}
                     />
                   )}

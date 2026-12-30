@@ -1,11 +1,11 @@
 // 会话页：消息时间线 + 左缘虚线刻度 + 输入卡上方活动胶囊行 + 底部输入卡；
 // 中断的末条助手消息带「继续」图标钮；上滚脱离贴底时出回到底部钮；发送即回贴底。
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { ArrowDown } from "lucide-react";
 import type { AttachmentPart, ChatMessage, ChatContextUsageSnapshot, ChatPermissionEvent, HarnessSettings, SessionCostEstimate, TurnCostEstimate } from "../../../shared/ipc";
 import { AutomationRunHeader } from "./automation/navigation/AutomationRunHeader";
 import type { AutomationOrigin } from "./automation/navigation/useAutomationNavigation";
-import { MessageItem } from "./MessageItem";
+import { TimelineMessages } from "./chat/TimelineMessages";
 import type { OpenTurnReview } from "../state/useTurnReview";
 import { Composer } from "./Composer";
 import { useRequestSurface, type RequestCardProps } from "./pendingRequests/cards/useRequestSurface";
@@ -20,11 +20,11 @@ import { HistoryRecoveryNotice, useHistoryControls } from "./chat/HistoryRecover
 import { PendingRecovery } from "./pendingRecovery/PendingRecovery";
 import type { HistoryRecovery } from "../state/useChatHistory";
 import type { ComposerDrafts } from "../state/composerDrafts";
-import { streamDisplayFromSettings } from "./chat/toolGrouping";
+import { useTimelineAction, useTimelineOptions } from "./chat/useTimelineOptions";
+import { useTimelineScroll } from "./chat/useTimelineScroll";
 import { activeModelVision } from "../lib/modelVision";
 import type { ToolRowModel } from "./chat/toolRows";
 import type { TaskRowClue } from "../state/subagentRuns";
-import { DEFAULT_CODE_THEME_DARK, DEFAULT_CODE_THEME_LIGHT } from "../../../shared/codeThemes";
 
 // 内容列宽度：默认 896px（max-w-4xl）；宽窗分档放宽，最大化时不显窄——
 // 视口 ≥1280 放宽到 1024（5xl），≥1536 放宽到 1152（6xl）。三处共用保持一致。
@@ -128,42 +128,14 @@ export function ChatView({
   isFork = false,
   onEditCost,
 }: Props): React.JSX.Element {
-  const scrollRef = useRef<HTMLDivElement>(null);
   const history = useHistoryControls(t, historyLoading, historyRecovery);
   // 贴底策略：用户上滚（scrollTop 减小）→ 暂停跟随；回到底部（距底 <48px）→ 恢复。
-  const [pinned, setPinned] = useState(true);
-  const lastScrollTop = useRef(0);
-  const [scrollFraction, setScrollFraction] = useState(0);
+  const {
+    scrollRef, pinned, pinnedRef, scrollFraction, onScroll, onScrollIntent, onKeyDown, onTouchStart,
+    onFocusCapture, seekTo, scrollToBottom, follow, locate,
+  } = useTimelineScroll(sessionId);
   const requests = pendingPermissions ?? (permission ? [permission] : []);
   const hasPermission = requests.length > 0;
-
-  const onScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-    const wentUp = el.scrollTop < lastScrollTop.current;
-    lastScrollTop.current = el.scrollTop;
-    if (wentUp && !atBottom) setPinned(false);
-    else if (atBottom) setPinned(true);
-    const range = el.scrollHeight - el.clientHeight;
-    setScrollFraction(range > 0 ? Math.min(1, Math.max(0, el.scrollTop / range)) : 0);
-  };
-
-  const seekTo = (fraction: number) => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const range = el.scrollHeight - el.clientHeight;
-    el.scrollTo({ top: fraction * range, behavior: "smooth" });
-  };
-
-  // 贴底滚动直达内容真底部（scrollHeight 含列的 pb-8；scrollIntoView 依赖
-  // 锚点位置，曾被列 padding 截留 32px）。pinnedRef 供 ResizeObserver 闭包读取。
-  const scrollToBottom = (behavior: ScrollBehavior) => {
-    const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior });
-  };
-  const pinnedRef = useRef(pinned);
-  pinnedRef.current = pinned;
 
   const selectedReply = useRef<HTMLDivElement>(null);
   const positioned = useRef<object | undefined>(undefined);
@@ -176,62 +148,39 @@ export function ChatView({
     positioned.current = anchor;
     // 定位一次即可。随后用户仍能自由滚动，发送新消息恢复跟随。
     reply.scrollIntoView?.({ behavior: "instant", block: "start", inline: "nearest" });
-    const scroll = scrollRef.current;
-    pinnedRef.current = !!scroll && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 48;
-    setPinned(pinnedRef.current);
+    locate();
     if (automationOrigin?.focus) reply.focus({ preventScroll: true });
-  }, [linkedReply, anchor, automationOrigin?.focus]);
+  }, [linkedReply, anchor, automationOrigin?.focus, locate]);
 
+  // 消息与显示状态推进时保持贴底；用户同帧表达的意图会先释放 pinnedRef。
   useEffect(() => {
-    if (!pinned || !pinnedRef.current) return;
-    // 流式期间瞬时贴底：smooth 动画追不上持续增长的内容。
-    scrollToBottom(streaming ? "auto" : "smooth");
-  }, [messages, pinned, streaming]);
-
-  // 不改变 messages 引用的高度增长（异步代码高亮、等待行显隐等）同样跟随到底。
-  useEffect(() => {
-    const column = scrollRef.current?.firstElementChild;
-    if (!column || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (pinnedRef.current) scrollToBottom("auto");
-    });
-    observer.observe(column);
-    return () => observer.disconnect();
-  }, []);
+    if (pinnedRef.current) scrollToBottom(streaming ? "auto" : "smooth");
+  }, [messages, pinned, streaming, scrollToBottom, sessionId]);
 
   // 只有最后一条消息本身是中断回复才可续跑。分叉切口之前的历史没有完成元数据。
   const last = messages.at(-1);
   const showContinue = !streaming && !hasPermission && !question && last?.role === "assistant"
     && last.streaming !== true && last.completion == null;
-  const latestUserId = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      if (messages[i]!.role === "user") return messages[i]!.id;
-    }
-    return null;
-  }, [messages]);
-
   // 发送（含「继续」）一律回到贴底跟随；编辑重发同样回贴底。返回发送结果
   // （拒绝时输入卡据此恢复草稿）。
-  const handleSend = (text: string, attachments: AttachmentPart[] = []): void | Promise<void> => {
-    setPinned(true);
-    requestAnimationFrame(() => scrollToBottom("auto"));
+  const handleSend = useCallback((text: string, attachments: AttachmentPart[] = []): void | Promise<void> => {
+    follow("auto");
     return onSend(text, attachments);
-  };
+  }, [follow, onSend]);
 
-  const handleEditResend = (messageId: string, text: string): void => {
-    setPinned(true);
-    requestAnimationFrame(() => scrollToBottom("auto"));
+  const handleEditResend = useCallback((messageId: string, text: string): void => {
+    follow("auto");
     onEditResend(messageId, text);
-  };
+  }, [follow, onEditResend]);
 
-  // 外观设置 → 代码块高亮主题对与行号开关。
-  const codeAppearance = {
-    light: settings?.codeThemeLight ?? DEFAULT_CODE_THEME_LIGHT,
-    dark: settings?.codeThemeDark ?? DEFAULT_CODE_THEME_DARK,
-    lineNumbers: settings?.codeLineNumbers !== false,
-  };
-  // 消息流显示开关（思考/todo/工具分组）。
-  const streamDisplay = streamDisplayFromSettings(settings, { sessionId, permissions: requests, question });
+  const { code, base, pending } = useTimelineOptions(settings, sessionId, requests, question);
+  const edit = useTimelineAction(handleEditResend);
+  const resume = useTimelineAction(() => handleSend(t("chat.continue.prompt")));
+  const fork = useTimelineAction(onForkMessage);
+  const review = useTimelineAction(onReviewTurn);
+  const changeCost = useTimelineAction(onEditCost);
+  const agent = useTimelineAction(onOpenSubagent);
+  const file = useTimelineAction(onOpenFile);
   const { byMessage: costByMessage, summary: sessionCost } = useMemo(
     () => projectChatCost(messages, cost, isFork),
     [messages, cost, isFork],
@@ -242,7 +191,6 @@ export function ChatView({
     t, surface: "chat", sessionId, historyLoading, onReplayRequest, pendingPermissions: requests, question,
     permissionNotes, permissionDenialOpen, onPermissionNote, onPermissionDenialOpen, onPermissionRespond, onQuestionRespond,
   });
-  let completedTurns = 0;
   const showEmpty = Boolean(sessionId || isFork) && !historyLoading && !historyRecovery && !streaming && messages.length === 0 && !hasPermission && !question;
 
   return (
@@ -258,11 +206,11 @@ export function ChatView({
         <div
           ref={scrollRef}
           onScroll={onScroll}
-          onFocusCapture={event => {
-            if (!event.target.closest('[data-row-key][data-located="true"], [data-testid="tool-row-file"]')) return;
-            pinnedRef.current = false;
-            setPinned(false);
-          }}
+          onWheel={onScrollIntent}
+          onTouchStart={onTouchStart}
+          onTouchMove={onScrollIntent}
+          onKeyDown={onKeyDown}
+          onFocusCapture={onFocusCapture}
           className="scrollbar-thin h-full min-w-0 overflow-y-auto"
           style={{ paddingLeft: 24, paddingRight: 24 }}
         >
@@ -273,32 +221,13 @@ export function ChatView({
               <HistoryRecoveryNotice key={sessionId} {...history.notice}>
                 {sessionCost && <SessionCostCard ref={costCardRef} t={t} cost={sessionCost} isFork={isFork}
                   onManageModels={onManageModels} onBudget={budget?.open} />}
-                {messages.map((message) => (
-                  <MessageItem
-                    key={JSON.stringify([sessionId, message.id])}
-                    t={t}
-                    message={message}
-                    assistantRef={linkedReply?.messageId === message.id ? selectedReply : undefined}
-                    reviewNumber={message.role === "assistant" && !message.streaming ? ++completedTurns : undefined}
-                    onReviewTurn={destination?.kind === "task" ? undefined : onReviewTurn}
-                    onForkMessage={message.role === "user" ? onForkMessage : undefined}
-                    forkRunning={streaming}
-                    forkPending={forkPending}
-                    canEdit={!streaming && message.id === latestUserId}
-                    onEditSend={
-                      message.role === "user" ? (text) => handleEditResend(message.id, text) : undefined
-                    }
-                    continuable={showContinue && message === last}
-                    onContinue={() => handleSend(t("chat.continue.prompt"))}
-                    code={codeAppearance}
-                    stream={streamDisplay}
-                    cost={costByMessage.get(message.id)?.cost}
-                    unavailableReason={costByMessage.get(message.id)?.unavailableReason}
-                    onEditCost={onEditCost}
-                    onOpenSubagent={onOpenSubagent}
-                    onOpenFile={onOpenFile}
-                  />
-                ))}
+                <TimelineMessages t={t} sessionId={sessionId} messages={messages} streaming={streaming}
+                  code={code} base={base} pending={pending} byMessage={costByMessage}
+                  linkedId={linkedReply?.messageId} assistantRef={selectedReply}
+                  onReviewTurn={destination?.kind === "task" ? undefined : review}
+                  onForkMessage={fork} forkPending={forkPending} onEditResend={edit}
+                  onContinue={showContinue ? resume : undefined} onEditCost={changeCost}
+                  onOpenSubagent={agent} onOpenFile={file} />
                 {/* 流式等待行：转圈 + 轮换耐心等待提示，位于时间线最底部。 */}
                 {streaming && <WaitingRow t={t} />}
               </HistoryRecoveryNotice>
@@ -316,10 +245,7 @@ export function ChatView({
             type="button"
             aria-label={t("chat.backToBottom")}
             title={t("chat.backToBottom")}
-            onClick={() => {
-              setPinned(true);
-              scrollToBottom("smooth");
-            }}
+            onClick={() => follow("smooth")}
             // 会话列居中；浮动胶囊退场后不再为右侧槽位偏移。
             className="dropdown-in origin-bottom absolute bottom-4 left-1/2 z-[5] grid size-8 -translate-x-1/2 place-items-center rounded-full border border-(--color-border) bg-(--color-raised) text-(--color-muted) shadow-(--shadow-pop) hover:text-(--color-foreground)"
             data-state="open"
