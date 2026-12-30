@@ -20,6 +20,9 @@ import { SettingsSidebar } from "./components/SettingsSidebar";
 import { useAutomationNavigation } from "./components/automation/navigation/useAutomationNavigation";
 import { AutomationTaskReview } from "./components/automation/history/AutomationTaskReview";
 import { useGuardedView } from "./components/automation/navigation/useGuardedView";
+import { PendingCardContext } from "./components/pendingRequests/context";
+import { usePendingSurface } from "./components/pendingRequests/usePendingSurface";
+import { QuestionDraftProvider } from "./components/pendingRequests/cards/QuestionDraftProvider";
 import { AutomationView } from "./components/AutomationView";
 import { WorkbenchView } from "./components/workbench/WorkbenchView";
 import { SearchDialog } from "./components/SearchDialog";
@@ -54,7 +57,7 @@ import { ModelRatesDialog } from "./components/settings/ModelRatesDialog";
 import { useDockFiles } from "./state/useDockFiles";
 import { latestTodos } from "./components/chat/toolRows";
 import { streamDisplayFromSettings } from "./components/chat/toolGrouping";
-import type { ComposerDraft } from "./components/Composer";
+import { useLandingInput } from "./components/landing/useLandingInput";
 import { BranchPicker } from "./components/BranchPicker";
 import { GitGraphDialog } from "./components/GitGraphDialog";
 import { useAppUpdates } from "./state/useAppUpdates";
@@ -135,7 +138,12 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
   const sessions = useSessions();
   const sidebar = useSidebarState();
   const { view, setView, guardRef, openCreated } = useGuardedView();
-  const newChat = useCallback(() => setView("chat", sessions.newSession), [setView, sessions.newSession]);
+  const landing = sessions.activeId === null;
+  const { prepare, suspend, resume, forgetWorkbench, props: landingInput } = useLandingInput(landing && view === "chat", settings?.workspaceRoot);
+  const newChat = useCallback(() => setView("chat", () => {
+    resume(sessions.pendingProject);
+    sessions.newSession();
+  }), [setView, resume, sessions.newSession, sessions.pendingProject]);
   // 活动会话被归档（侧栏行归档/启动自动归档/重启回放）即离开——主区不得停留在
   // 已归档任务上，标题栏菜单路径之外的全部归档来源由此统一兜底。
   useArchivedSessionGuard(sessions.activeId, sidebar.archived, sessions.newSession);
@@ -143,7 +151,6 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
   const [traceOpen, setTraceOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const errorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [draft, setDraft] = useState<ComposerDraft | undefined>(undefined);
   const [composerDrafts] = useState(createComposerDrafts);
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
@@ -232,6 +239,18 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     return Number.isFinite(saved) && saved > 0 ? clampDockWidth(saved) : DEFAULT_DOCK_WIDTH;
   });
   const [dockResizing, setDockResizing] = useState(false);
+  const requests = usePendingSurface({
+    client: hasBridge() && typeof api.listPendingRequests === "function" && typeof api.locatePendingRequest === "function"
+      && typeof api.onPendingRequestsChanged === "function" ? api : undefined,
+    t, view, setView, guardRef, openCreated, activeId: sessions.activeId,
+    current: activeDockTabId, tabs: dockTabs, dockOpen,
+    activate: setActiveDockTabId, changeTabs: setDockTabs, showDock: setDockOpen,
+    select(id) {
+      if (landing) suspend(sessions.pendingProject);
+      void sidebar.markUnread(id, false);
+      sessions.selectSession(id);
+    },
+  });
   const dockWidthRef = useRef(dockWidth);
   dockWidthRef.current = dockWidth;
   const activeRuns = useMemo(
@@ -355,9 +374,10 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     const fresh = activeRuns.filter((run) => !seenRunsRef.current.has(run.childId));
     if (fresh.length === 0) return;
     seenRunsRef.current = new Set([...seenRunsRef.current, ...fresh.map((run) => run.childId)]);
+    if (requests.keepFocus) return;
     if (!dockOpen) setDockOpen(true);
     newDockTab("subagents");
-  }, [activeRuns, dockOpen, newDockTab]);
+  }, [activeRuns, dockOpen, newDockTab, requests.keepFocus]);
   // 切会话清掉定位选择与归档视图。
   useEffect(() => {
     setSelectedChildId(null);
@@ -711,7 +731,6 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     [chat.streaming, sessions.activeId],
   );
 
-  const landing = sessions.activeId === null;
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const openSettings = useCallback(() => {
     setView("settings", () => setSettingsSection("general"));
@@ -730,10 +749,11 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     if (!hasBridge()) return;
     const dir = await api.pickWorkspace();
     if (dir) setView("chat", () => {
+      prepare("chat");
       sessions.setPendingProject(dir);
       sessions.newSession();
     });
-  }, [sessions, setView]);
+  }, [sessions, setView, prepare]);
 
   // 分组「⊕」/空分组提示：建空会话并归入该组（项目根沿用当前会话/落地态选择）。
   const newSessionInGroup = useCallback(
@@ -855,6 +875,8 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
   }, [landing, activeSession, t, titleProjectRoot, sidebar, copySessionPath, archiveActiveSession, renameActiveSession, markActiveSessionUnread, openSettings]);
 
   return (
+    <PendingCardContext.Provider value={requests.cards}>
+    <QuestionDraftProvider>
     <AppShell
       view={view}
       onViewChange={setView}
@@ -892,6 +914,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
             <AuxChatView
               t={t}
               sessionId={tab.sessionId ?? ""}
+              composerDrafts={requests.auxDrafts}
               permissionLifecycle={permissionLifecycle}
               settings={settings}
               onPatchSettings={patchSettings}
@@ -952,6 +975,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
         />
       }
       dockOpen={dockOpen}
+      onCloseRequestDrawer={requests.closeDrawer}
       onCloseReviewDrawer={activeDockTabId === "review" ? () => setDockOpen(false) : undefined}
       dockWidth={dockWidth}
       dockResizing={dockResizing}
@@ -960,6 +984,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
           t={t}
           platform={appInfo?.platform}
           sidebarOpen={nav.sidebarOpen}
+          pendingEntry={(!nav.sidebarOpen || view === "settings") && requests.entry(true)}
           onToggleSidebar={nav.toggleSidebar}
           landing={landing || view !== "chat"}
           title={activeSession?.title ?? ""}
@@ -1038,6 +1063,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
         ) : (
           <Sidebar
             t={t}
+            pendingEntry={requests.entry(false, dismiss)}
             sessions={sessions.sessions}
             activeId={sessions.activeId}
             runningIds={runningIds}
@@ -1063,6 +1089,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
             onWorkbench={() => { dismiss(); setView("workbench"); }}
             onNewProject={hasBridge() ? () => void openWorkspace() : undefined}
             onNewTaskInProject={(root) => setView("chat", () => {
+              prepare("chat");
               sessions.setPendingProject(root);
               sessions.newSession();
             })}
@@ -1110,7 +1137,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
                 openChat: (root) => {
                   sessions.newSession();
                   sessions.setPendingProject(root ?? "");
-                  setDraft({ text: "", nonce: Date.now() });
+                  prepare("skill", root ?? "");
                   setView("chat");
                 },
               }) : undefined}
@@ -1174,10 +1201,11 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
               t={t}
               api={hasBridge() ? api : undefined}
               onBack={nav.backToChat}
-              onOpenChat={(dir, prompt) => {
-                sessions.setPendingProject(dir);
+              onRemoved={forgetWorkbench}
+              onOpenChat={(item, prompt) => {
+                sessions.setPendingProject(item.dir);
                 sessions.newSession();
-                if (prompt) setDraft({ text: prompt, nonce: Date.now() });
+                prepare("workbench", item.dir, prompt, item);
                 setView("chat");
               }}
             />
@@ -1198,8 +1226,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
               onPatchSettings={patchSettings}
               onSend={(text, attachments) => chat.send(text, attachments)}
               onStop={() => void chat.stop()}
-              draft={draft}
-              onQuickPick={(prompt) => setDraft({ text: prompt, nonce: Date.now() })}
+              {...landingInput}
               onManageModels={openModelSettings}
               contextUsage={chat.contextUsage}
             />
@@ -1229,7 +1256,8 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
             onEditResend={(messageId, text) => void chat.resend(messageId, text)}
             onStop={() => void chat.stop()}
             onPermissionRespond={(requestId, choice, options) => chat.respondPermission(requestId, choice, options)}
-            onQuestionRespond={(requestId, response) => void chat.respondQuestion(requestId, response)}
+            onQuestionRespond={chat.respondQuestion}
+            onReplayRequest={chat.replayRequest}
             activity={activity}
             runsDetail={runsDetail}
             filesDetail={filesDetail}
@@ -1266,6 +1294,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
       overlay={
         <>
           <ForkNotice t={t} notice={fork.notice} />
+          {requests.dialog}
           {budgetMenu?.dialog}
           <SearchDialog
             t={t}
@@ -1308,5 +1337,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
         </>
       }
     />
+    </QuestionDraftProvider>
+    </PendingCardContext.Provider>
   );
 }

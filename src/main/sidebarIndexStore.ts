@@ -256,6 +256,7 @@ export function loadSidebarIndex(file: string, sessions: readonly SessionProject
 
 export interface SidebarIndexStore {
   getSidebarState(): SidebarState;
+  isArchived(sessionId: string): boolean;
   replaceSessions(sessions: readonly SessionProjection[]): void;
   archiveSession(id: string, archived: boolean): void;
   pinSession(id: string, pinned: boolean): void;
@@ -299,6 +300,7 @@ export function createSidebarIndexStore(
 
   return {
     getSidebarState: () => cloneDocument(document),
+    isArchived: id => document.archived[id] === true,
     replaceSessions: (nextSessions) => {
       const nextList = [...nextSessions];
       const previousList = sessionList;

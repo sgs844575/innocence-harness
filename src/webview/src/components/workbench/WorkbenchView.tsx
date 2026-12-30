@@ -15,10 +15,11 @@ export function workbenchBootstrapPrompt(description: string): string {
 
 const iconButton = "rounded-lg border border-(--color-border) p-1.5 text-(--color-muted) hover:bg-(--color-hover) focus-visible:outline-2 focus-visible:outline-(--color-accent) disabled:opacity-45";
 
-export function WorkbenchView({ t, api, onOpenChat, onBack }: {
+export function WorkbenchView({ t, api, onOpenChat, onRemoved, onBack }: {
   t: (key: string) => string;
   api?: WorkbenchApi;
-  onOpenChat: (dir: string, bootstrapPrompt?: string) => void;
+  onOpenChat: (item: WorkbenchMeta, bootstrapPrompt?: string) => void;
+  onRemoved?: (item: WorkbenchMeta) => void;
   onBack: () => void;
 }): React.JSX.Element {
   const [items, setItems] = useState<WorkbenchMeta[]>([]);
@@ -46,10 +47,15 @@ export function WorkbenchView({ t, api, onOpenChat, onBack }: {
     const off = api.onWorkbenchChanged((payload) => { if (payload.id === openedId) setVersion((v) => v + 1); });
     return () => { off(); void api.workbenchUnwatch(openedId).catch(() => undefined); };
   }, [api, openedId]);
-  const remove = async (id: string) => {
+  const remove = async (item: WorkbenchMeta) => {
     if (lock.current || !api) return;
     lock.current = true; setBusy(true); setError("");
-    try { await api.workbenchRemove(id); setTick((n) => n + 1); setDeleting(null); }
+    try {
+      await api.workbenchRemove(item.id);
+      onRemoved?.(item);
+      setTick((n) => n + 1);
+      setDeleting(null);
+    }
     catch (e) { setError(String(e)); }
     finally { lock.current = false; setBusy(false); }
   };
@@ -59,7 +65,7 @@ export function WorkbenchView({ t, api, onOpenChat, onBack }: {
       <div className="flex items-center gap-3 border-b border-(--color-hairline) px-5 py-3">
         <button type="button" aria-label={label("back")} title={label("back")} onClick={() => setOpenedId(null)} className="grid size-7 place-items-center rounded-md text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground)"><ArrowLeft size={15} /></button>
         <h1 className="min-w-0 flex-1 truncate font-bold text-(--color-foreground-strong)">{opened.name}</h1>
-        <button type="button" onClick={() => onOpenChat(opened.dir)} className="flex items-center gap-1 rounded-lg border border-(--color-border) px-2.5 py-1 text-(--color-muted) hover:bg-(--color-hover) focus-visible:outline-2 focus-visible:outline-(--color-accent)"><SquarePen size={14} />{label("editChat")}</button>
+        <button type="button" onClick={() => onOpenChat(opened)} className="flex items-center gap-1 rounded-lg border border-(--color-border) px-2.5 py-1 text-(--color-muted) hover:bg-(--color-hover) focus-visible:outline-2 focus-visible:outline-(--color-accent)"><SquarePen size={14} />{label("editChat")}</button>
         <button type="button" aria-label={label("refresh")} title={label("refresh")} onClick={() => setVersion((v) => v + 1)} className={iconButton}><RefreshCw size={15} /></button>
       </div>
       <iframe sandbox="allow-scripts" title={opened.name} src={`innocenceharness-workbench://${opened.id}/index.html?v=${version}`} className="min-h-0 w-full flex-1 border-0 bg-(--color-background)" />
@@ -89,14 +95,14 @@ export function WorkbenchView({ t, api, onOpenChat, onBack }: {
         <div className="mt-3 flex items-center gap-2">
           <button type="button" onClick={() => { setVersion(0); setOpenedId(item.id); }} className="rounded-lg bg-(--color-brand) px-3 py-1 text-(--color-inverse) focus-visible:outline-2 focus-visible:outline-(--color-accent)">{label("open")}</button>
           {deleting === item.id
-            ? <><button type="button" disabled={busy} className={iconButton} onClick={() => void remove(item.id)}>{label("confirm")}</button><button type="button" disabled={busy} className={iconButton} onClick={() => setDeleting(null)}>{label("cancel")}</button></> :
+            ? <><button type="button" disabled={busy} className={iconButton} onClick={() => void remove(item)}>{label("confirm")}</button><button type="button" disabled={busy} className={iconButton} onClick={() => setDeleting(null)}>{label("cancel")}</button></> :
             <button type="button" disabled={busy} aria-label={`${label("delete")} ${item.name}`} title={`${label("delete")} ${item.name}`} onClick={() => setDeleting(item.id)} className="rounded p-1 text-(--color-muted) hover:bg-(--color-hover) focus-visible:outline-2 focus-visible:outline-(--color-accent)"><Trash2 size={14} /></button>}
         </div>
       </li>)}</ul>}
     </div>
     {creating && api && <WorkbenchCreateDialog label={label} onSubmit={async (name, description) => {
       const meta = await api.workbenchCreate(name);
-      onOpenChat(meta.dir, description ? workbenchBootstrapPrompt(description) : undefined);
+      onOpenChat(meta, description ? workbenchBootstrapPrompt(description) : undefined);
     }} onClose={() => { setCreating(false); setTick((n) => n + 1); }} />}
   </div>;
 }

@@ -3,6 +3,7 @@
 // chat:question-settled、挂起事件留存供切会话回放。不起 Electron：
 // send/notify/messageId 全部注入假件，注册表直接操纵。
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getEventListeners } from "node:events";
 import type { ChatQuestionEvent, ChatQuestionResponse } from "../shared/ipc";
 import type { AskUserItem, AskUserOutcome, AskUserPort } from "@innocenceharness/plugin-ask";
 import {
@@ -89,6 +90,86 @@ function makeBridge(overrides: Partial<AskUserPortDeps> = {}): BridgeHarness {
 }
 
 describe("createAskUserPort", () => {
+  it("窗口断开时仍可从原表回放当前卡，撤卡推送失败也必须释放队列与定时器", async () => {
+    vi.useFakeTimers();
+    const unavailable = () => { throw new Error("window unavailable"); };
+    const deps = makeDeps({ send: unavailable, sendSettled: unavailable, questionAutoContinue: () => true });
+    const port = createAskUserPort(deps, { sessionId: "s1", routeId: "main" });
+    const pending = port(questions);
+    await flush();
+    const [card] = pendingQuestionEvents(deps.registry, "s1");
+    expect(card?.questions).toEqual(questions);
+    deps.registry.get(card!.requestId)!.finish(null);
+    expect(await pending).toEqual({ status: "skipped" });
+    expect(pendingQuestionEvents(deps.registry, "s1")).toEqual([]);
+    expect(deps.queues.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("会话停止覆盖排队中的问题，退出后不再接受新问题", async () => {
+    const deps = makeDeps();
+    const port = createAskUserPort(deps, { sessionId: "s1", routeId: "main" });
+    const first = port(questions);
+    const second = port(questions);
+    await flush();
+    cancelPendingQuestions(deps.registry, "s1");
+    await first;
+    await flush();
+    expect(deps.events).toHaveLength(1);
+    expect(deps.queues.size).toBe(0);
+    expect(await second).toEqual({ status: "skipped" });
+    const next = port(questions);
+    rejectPendingQuestions(deps.registry);
+    const late = port(questions);
+    await flush();
+    expect(deps.events).toHaveLength(1);
+    expect(await Promise.all([next, late])).toEqual([{ status: "skipped" }, { status: "skipped" }]);
+  });
+
+  it("取消尚未出队的子代理不影响另外两张卡的顺序，所有监听与计时器随卡回收", async () => {
+    vi.useFakeTimers();
+    const settled = vi.fn();
+    const deps = makeDeps({ questionAutoContinue: () => true, sendSettled: settled });
+    const port = createAskUserPort(deps, { sessionId: "s1", routeId: "main" });
+    const stops = [new AbortController(), new AbortController(), new AbortController()];
+    const jobs = stops.map(({ signal }, i) => port([{ ...questions[0]!, question: "Q" + i }], {
+      scope: { invocationId: "inv-" + i, toolName: "ask_user", sessionId: "s1" }, signal,
+    }));
+    await flush();
+    const cancelled = vi.fn();
+    void jobs[1]!.then(cancelled);
+    stops[1]!.abort();
+    await flush();
+    expect(cancelled).toHaveBeenCalledExactlyOnceWith({ status: "skipped" });
+    expect(deps.events.map((event) => event.questions[0]!.question)).toEqual(["Q0"]);
+    expect(vi.getTimerCount()).toBe(1);
+    stops[0]!.abort();
+    await flush();
+    expect(deps.events.map((event) => event.questions[0]!.question)).toEqual(["Q0", "Q2"]);
+    expect(settled).toHaveBeenCalledExactlyOnceWith(deps.events[0]!.requestId, "s1");
+    deps.registry.get(deps.events[1]!.requestId)!.finish(null);
+    await Promise.all(jobs);
+    expect(deps.queues.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    for (const stop of stops) expect(getEventListeners(stop.signal, "abort")).toHaveLength(0);
+  });
+
+  it("仅接受对应原问题的完整答复，无效内容不撤卡，普通问题接受自定义答案", async () => {
+    const harness = makeBridge();
+    await flush();
+    const event = harness.events[0]!;
+    const question = event.questions[0]!.question;
+    const card = harness.registry.get(event.requestId)!;
+    for (const answers of [[], [{ question: "wrong", answers: ["x"] }], [{ question, answers: [] }],
+      [{ question, answers: ["x", "y"] }], [{ question, answers: [" "] }]]) {
+      expect(() => card.finish({ answers })).toThrow("Invalid question response");
+      expect(harness.registry.get(event.requestId)).toBe(card);
+    }
+    const answers = [{ question, answers: ["A different approach"] }];
+    card.finish({ answers });
+    expect(await harness.result).toEqual({ status: "answered", answers });
+  });
+
   it("一轮提问推送一张事件卡并挂起注册表；作答直达 answers 并广播落定", async () => {
     const harness = makeBridge();
     await flush();

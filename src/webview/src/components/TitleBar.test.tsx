@@ -45,6 +45,32 @@ function commitButton(extra: Partial<Parameters<typeof TitleBarCommitButton>[0]>
 }
 
 describe("TitleBar", () => {
+  it("无会话时仍保留收起侧栏后的待处理入口", () => {
+    render(<TitleBar {...titleBarProps({ sidebarOpen: false, landing: true, pendingEntry: <button type="button">Needs you</button> })} />);
+    expect(screen.getByRole("button", { name: "Needs you" })).toBeVisible();
+  });
+
+  it("待处理入口占用窄窗顶栏时，提交保留名称与图标，原编辑器在已有菜单中可用", () => {
+    setViewportWidth(390);
+    const props = titleBarProps({
+      sidebarOpen: false, project: "Workspace", commitSlot: commitButton(),
+      menuItems: [{ id: "pin", label: "Pin" }],
+      externalEditor: <button type="button">Open editor</button>,
+      pendingEntry: <button type="button">Needs you</button>,
+    });
+    const view = render(<TitleBar {...props} />);
+    const trigger = screen.getByRole("button", { name: "commit.commit" });
+    expect(trigger.querySelector("svg")).not.toBeNull();
+    expect(trigger).toHaveAttribute("title", "commit.commit");
+    fireEvent.click(screen.getByTitle("titlebar.menu.open"));
+    expect(screen.getByRole("menu")).toContainElement(screen.getByRole("button", { name: "Open editor" }));
+    setViewportWidth(480);
+    expect(screen.getByRole("menu")).not.toContainElement(screen.getByRole("button", { name: "Open editor" }));
+    setViewportWidth(390);
+    view.rerender(<TitleBar {...props} pendingEntry={null} />);
+    expect(screen.getByRole("menu")).not.toContainElement(screen.getByRole("button", { name: "Open editor" }));
+  });
+
   it("不再渲染前进/后退存根", () => {
     render(<TitleBar {...titleBarProps()} />);
     expect(screen.queryByRole("button", { name: "titlebar.back" })).toBeNull();

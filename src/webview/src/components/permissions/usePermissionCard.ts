@@ -110,8 +110,9 @@ export function usePermissionCard({ request, api, note, onNoteChange, denialOpen
     setSaveFailed(false);
     setSaveFailureCode(null);
     const finish = () => {
+      if (!current() || requestSequenceAtStart !== requestSequence.current) return;
       savingRef.current = false;
-      if (current() && stateKeyAtStart === keyRef.current && requestSequenceAtStart === requestSequence.current) setSaving(false);
+      setSaving(false);
     };
     try {
       const result = options === undefined

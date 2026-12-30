@@ -1,4 +1,5 @@
 import type { AppUpdateApi } from "./appUpdateIpc";
+import { pendingRequestChannels, type PendingRequestsApi } from "./pendingRequestsIpc";
 import { budgetChannels, type BudgetApi, type BudgetPolicy } from "./budgetIpc";
 import type { McpSettingsApi } from "./mcpSettingsIpc";
 import { modelConnectionChannels, type ModelConnectionApi, type ModelPrices } from "./modelConnectionIpc";
@@ -56,6 +57,7 @@ export const IPC = {
   sessionFork: "session:fork",
   backgroundStart: "background:start",
   ...budgetChannels,
+  ...pendingRequestChannels,
   sessionsChanged: "sessions:changed",
   messagesList: "messages:list",
   turnReview: "messages:turn-review",
@@ -715,6 +717,8 @@ export interface ChatQuestionAnswerItem {
 }
 
 export interface ChatQuestionEvent {
+  kind?: "question" | "authorization";
+  origin?: PermissionOrigin;
   sessionId: string;
   messageId: string;
   requestId: string;
@@ -727,6 +731,7 @@ export type ChatQuestionResponse = { answers: ChatQuestionAnswerItem[] } | null;
 
 /** 询问卡落定通知（chat:question-settled 载荷）：该 requestId 已在主进程了结。 */
 export interface ChatQuestionSettledEvent {
+  sessionId?: string;
   requestId: string;
 }
 
@@ -896,7 +901,7 @@ import type { SkillSettingsApi } from "./skillSettingsIpc";
 import type { CommandSettingsApi } from "./commandSettingsIpc";
 import type { HookSettingsApi } from "./hookSettingsIpc";
 import type { WorkbenchApi } from "./workbenchIpc";
-export interface InnocenceCodeApi extends AppUpdateApi, BudgetApi, ModelConnectionApi, PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
+export interface InnocenceCodeApi extends AppUpdateApi, BudgetApi, PendingRequestsApi, ModelConnectionApi, PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
   getAppInfo(): Promise<AppInfo>;
   /** 进程监视器：当前各进程 CPU/内存快照（顶栏应用菜单）。 */
   getAppMetrics(): Promise<AppProcessMetric[]>;

@@ -1,3 +1,4 @@
+import { GitCommitHorizontal } from "lucide-react";
 import { CommitPopover, type CommitPopoverProps } from "./CommitPopover";
 
 type TitleBarCommitButtonProps = Pick<
@@ -30,11 +31,14 @@ export function TitleBarCommitButton({
     <button
       type="button"
       disabled={unavailable}
+      aria-label={t("commit.commit")}
+      data-titlebar-commit=""
       aria-description={unavailable ? reason : undefined}
       title={unavailable ? reason : t("commit.commit")}
       className="app-no-drag mr-2 flex h-(--layout-control-height) shrink-0 items-center gap-1 rounded-(--radius-control) border border-(--color-hairline) bg-(--color-raised) px-2 text-(length:--font-size-small) font-(--font-weight-emphasis) whitespace-nowrap text-(--color-foreground) hover:border-(--color-border-hover) hover:bg-(--color-hover) disabled:cursor-not-allowed disabled:opacity-(--state-disabled-opacity) disabled:hover:border-(--color-hairline) disabled:hover:bg-(--color-raised)"
     >
-      {t("commit.commit")}
+      <GitCommitHorizontal size={16} strokeWidth={1.5} aria-hidden className="hidden" />
+      <span>{t("commit.commit")}</span>
     </button>
   );
   if (unavailable) return trigger;

@@ -67,7 +67,8 @@ import { computerActivity } from "./computerActivity";
 import { broadcastTheme, setTheme } from "./theme";
 import { logger } from "./logger";
 import { hostShutdownGate } from "./shutdown";
-import { broadcastSessions, broadcastSidebar } from "./sessionEvents";
+import { broadcastSessions, broadcastSidebar, onSessionMetadataChanged } from "./sessionEvents";
+import { createPendingRequestsHost } from "./pendingRequestsHost";
 import { createCredentialStore } from "./credentialStore";
 import { createDesktopNotifier } from "./desktopNotify";
 import { applyCloseToTray } from "./tray";
@@ -193,15 +194,18 @@ const pendingQuestions: PendingQuestionRegistry = new Map();
 // 会话内询问串行化尾链：同一会话一次只浮出一张卡（渲染层单卡 UI）。
 const askQueues: AskUserQueueRegistry = new Map();
 
-/** 询问卡关联的助手消息 id：取该会话最后一条助手消息（提问总发生在流式
- *  回合内，末条助手消息即当前轮；无历史时为空串——卡片渲染不依赖它）。 */
-function currentAssistantMessageId(sessionId: string): string {
-  const messages = sessions.listMessages(sessionId);
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i]!.role === "assistant") return messages[i]!.id;
-  }
-  return messages.length > 0 ? messages[messages.length - 1]!.id : "";
-}
+export const pendingRequests = createPendingRequestsHost({
+  pendingAsks, pendingQuestions,
+  session: (id) => sessions.getSession(id),
+  archived: (id) => sessions.isSessionArchived(id),
+  changed(revision) {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) win.webContents.send(IPC.pendingRequestsChanged, revision);
+  },
+});
+const releaseRequestMetadata = onSessionMetadataChanged(() => {
+  if (pendingAsks.size || pendingQuestions.size) pendingRequests.refresh();
+});
 
 /** 广播一张询问卡（主窗口 webContents；无窗口时仍挂起等待应答）。 */
 function sendChatQuestionEvent(event: ChatQuestionEvent): void {
@@ -210,9 +214,9 @@ function sendChatQuestionEvent(event: ChatQuestionEvent): void {
 }
 
 /** 广播询问落定（超时跳过/停止/关机等非渲染层落定；渲染层据此清卡）。 */
-function sendChatQuestionSettled(requestId: string): void {
+function sendChatQuestionSettled(requestId: string, sessionId?: string): void {
   const win = getMainWindow();
-  if (win && !win.isDestroyed()) win.webContents.send(IPC.chatQuestionSettled, { requestId });
+  if (win && !win.isDestroyed()) win.webContents.send(IPC.chatQuestionSettled, { requestId, sessionId });
 }
 
 /** 会话激活时回放：该会话仍挂起的问题卡（切会话回来补卡）。 */
@@ -452,7 +456,7 @@ const sessionComposition = createSessionComposition({
         askQueues,
         send: sendChatQuestionEvent,
         sendSettled: sendChatQuestionSettled,
-        resolveMessageId: currentAssistantMessageId,
+        requests: pendingRequests,
         questionAutoContinue: () => settings.questionAutoContinue === true,
         notify: (sessionId) => desktopNotifier.notify("permission", sessionId),
       },
@@ -472,7 +476,7 @@ const sessionComposition = createSessionComposition({
         askQueues,
         send: sendChatQuestionEvent,
         sendSettled: sendChatQuestionSettled,
-        resolveMessageId: currentAssistantMessageId,
+        requests: pendingRequests,
         questionAutoContinue: () => settings.questionAutoContinue === true,
         notify: (sessionId) => desktopNotifier.notify("permission", sessionId),
         tokensRoot: () => accountTokensRoot(appDataRoot()),
@@ -684,6 +688,7 @@ const runtime = new HarnessRuntime({
         ...(context.taskId ? { taskId: context.taskId } : {}),
       },
       {
+        authorization: { messageId: context.messageId, origin: context.origin, signal: context.buildSignal },
         isolatedWorktree: isTaskWorktreeSession(getTaskBridge(), context),
         workbenchFocus: () => getWorkbenchFocus(),
         backgroundIsolation:
@@ -709,6 +714,7 @@ const runtime = new HarnessRuntime({
         open: (...args) => pendingApprovalHost.lifecycle.open(...args),
         finished: (...args) => pendingApprovalHost.lifecycle.finished?.(...args),
       },
+      pendingRequests,
     ),
   },
 });
@@ -915,17 +921,11 @@ export async function pickWorkspace(): Promise<string> {
 
 export const respondPermission = permissionActions.respond;
 
-/** 询问卡应答：作答载荷直达挂起端口；未知 id 幂等空操作（同权限语义）。 */
-export async function respondQuestion(
-  requestId: string,
-  response: ChatQuestionResponse,
-): Promise<void> {
+/** 迟到答复不产生副作用，窗口须区分已经撤卡与本次应答成功。 */
+export async function respondQuestion(requestId: string, response: ChatQuestionResponse): Promise<boolean> {
   const pending = pendingQuestions.get(requestId);
-  if (!pending) {
-    logger.warn("question response for settled request ignored", { requestId });
-    return;
-  }
-  pending.finish(response);
+  if (!pending) return false;
+  return pending.finish(response) === true;
 }
 
 let nextMsg = 0;
@@ -1128,7 +1128,11 @@ export function rejectAllPendingQuestions(): void {
 export async function disposeAllRuntime(): Promise<void> {
   pendingApprovalHost.dispose();
   await restoreHost?.dispose();
-  await runtime.disposeAll();
+  try { await runtime.disposeAll(); }
+  finally {
+    releaseRequestMetadata();
+    pendingRequests.dispose();
+  }
   await budgetHost.dispose().catch(() => logger.warn("Budget settlement unavailable"));
   await pendingInputHost.settled();
 }

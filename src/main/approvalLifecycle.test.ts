@@ -56,6 +56,19 @@ afterEach(() => {
 });
 
 describe("实时审批登记与结算", () => {
+  it("窗口替换期间推送失败的卡仍可完整回放和显式答复", async () => {
+    const f = fixture();
+    send.mockImplementationOnce(() => { throw new Error("window unavailable"); });
+    const pending = f.ask();
+    await Promise.resolve();
+    expect(f.actions.listPending("session").map(item => item.requestId)).toEqual(["req"]);
+    expect(f.settle).not.toHaveBeenCalled();
+    expect(await f.actions.respond("req", "deny")).toEqual({ ok: true });
+    expect(await pending).toBe("deny");
+    expect(f.settle).toHaveBeenCalledExactlyOnceWith("deny");
+    expect(f.actions.listPending("session")).toHaveLength(0);
+  });
+
   it.each(["allow", "allowSession", "deny"] as const)("先完成登记再公开，持久决定之前不放行 %s 或重复决定", async (choice) => {
     const f = fixture();
     const opened = deferred<ApprovalLease>();

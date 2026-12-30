@@ -385,3 +385,39 @@ describe("按请求取消回合", () => {
     }
   });
 });
+
+it.each(["stop", "source"])("构建中的授权提问能观察本轮 %s 中止，后续普通调用不复用旧信号", async via => {
+  const building = gate();
+  const resume = gate();
+  const seen: Parameters<RuntimeOptions["pluginsForSession"]>[0][] = [];
+  const { runtime, release, calls } = fixture({
+    pluginsForSession: async context => {
+      seen.push(context);
+      building.open();
+      await resume.pending;
+      return [];
+    },
+  });
+  const origin = { kind: "background" as const, routeId: "main" };
+  const source = new AbortController();
+  try {
+    const pending = send(runtime, "opening", { origin, ...(via === "source" && { signal: source.signal }) });
+    await building.pending;
+    const context = seen[0]!;
+    expect(context.messageId).toBe("opening");
+    expect(context.origin).toEqual(origin);
+    expect(context.buildSignal?.aborted).toBe(false);
+    if (via === "stop") runtime.stop("session");
+    else source.abort();
+    expect(context.buildSignal?.aborted).toBe(true);
+    resume.open();
+    release.open();
+    await pending;
+    await send(runtime, "next");
+    expect(calls).toEqual(["next"]);
+  } finally {
+    resume.open();
+    release.open();
+    await runtime.disposeAll();
+  }
+});

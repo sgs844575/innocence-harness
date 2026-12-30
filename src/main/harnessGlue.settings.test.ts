@@ -402,3 +402,9 @@ describe("宿主设置恢复", () => {
     expect(JSON.stringify(host.error.mock.calls)).not.toContain("private-fixture");
   });
 });
+
+it("已撤下的提问不能给迟到答复返回成功，不发送其他事件", async () => {
+  const before = host.send.mock.calls.length;
+  await expect(invoke(IPC.chatQuestionRespond, "expired", null)).rejects.toThrow("Question unavailable");
+  expect(host.send.mock.calls).toHaveLength(before);
+});

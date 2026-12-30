@@ -86,8 +86,8 @@ export type ChatStreamAction =
   | { type: "delta"; messageId: string; delta: string; at: number }
   | { type: "thinking"; messageId: string; delta: string; at: number }
   | { type: "tool"; messageId: string; part: ToolCallPart | ToolResultPart; at: number }
-  | { type: "done"; messageId: string; completion?: ChatCompletionMetadata }
-  | { type: "error"; messageId: string; error: string }
+  | { type: "done"; messageId: string; completion?: ChatCompletionMetadata; independentRequests?: boolean }
+  | { type: "error"; messageId: string; error: string; independentRequests?: boolean }
   | { type: "permission"; event: ChatPermissionEvent }
   | { type: "permission-clear" }
   | { type: "permission-rehydrate"; sessionId: string; events: ChatPermissionEvent[]; retain?: ChatPermissionEvent[]; pendingPermissions?: ChatPermissionEvent[]; drafts?: Partial<PermissionDrafts> }
@@ -97,7 +97,7 @@ export type ChatStreamAction =
   | { type: "question"; event: ChatQuestionEvent }
   | { type: "question-clear" }
   /** 询问卡落定通知：仅当匹配当前卡（迟到/他卡的落定不误清）。 */
-  | { type: "question-settled"; requestId: string }
+  | { type: "question-settled"; requestId: string; sessionId?: string }
   /** null = 查询确认该会话尚无快照，清掉残留。 */
   | { type: "context-usage"; snapshot: ChatContextUsageSnapshot | null };
 
@@ -172,6 +172,11 @@ function reducePermission(state: ChatStreamState, action: ChatStreamAction): Cha
     default:
       return state;
   }
+}
+
+/** 仅旧窗口依赖回复结束兜底撤卡。子任务可能在父回复结束后仍然等待。 */
+export function endsWithReply(request: ChatPermissionEvent | ChatQuestionEvent): boolean {
+  return !request.origin || request.origin.kind === "main";
 }
 
 export function reduceChatStream(state: ChatStreamState, action: ChatStreamAction): ChatStreamState {
@@ -265,34 +270,27 @@ export function reduceChatStream(state: ChatStreamState, action: ChatStreamActio
       });
     }
     case "done":
+    case "error": {
+      // 旧轮次的收尾不能清掉已经开始的下一轮及其他承载者的决定。
+      const keep = (card: ChatPermissionEvent | ChatQuestionEvent) =>
+        action.independentRequests || card.messageId !== action.messageId || !endsWithReply(card);
+      const pendingPermissions = state.pendingPermissions.filter(keep);
       return streamState({
         ...state,
         localSubmissions: undefined,
-        streaming: false,
-        // 回合结束兜底清卡：停止路径下权限/询问卡可能未经渲染层落定
-        //（停止先于 done 在主进程取消挂起项，这里保证 UI 不残留死卡）。
-        ...emptyPermissions(),
-        question: null,
+        streaming: state.messages.some(m => m.id !== action.messageId && m.role === "assistant" && m.streaming),
+        pendingPermissions,
+        ...keepDraftsForRequests(state, pendingPermissions),
+        question: state.question && keep(state.question) ? state.question : null,
         messages: patchMessage(state.messages, action.messageId, (m) => ({
           ...m,
           streaming: false,
-          ...(action.completion ? { completion: action.completion } : {}),
+          ...(action.type === "error"
+            ? { streamFailed: true, parts: appendText(m.parts, `\n\n⚠ ${action.error}`) }
+            : action.completion ? { completion: action.completion } : {}),
         })),
       });
-    case "error":
-      return streamState({
-        ...state,
-        localSubmissions: undefined,
-        streaming: false,
-        ...emptyPermissions(),
-        question: null,
-        messages: patchMessage(state.messages, action.messageId, (m) => ({
-          ...m,
-          streaming: false,
-          streamFailed: true,
-          parts: appendText(m.parts, `\n\n⚠ ${action.error}`),
-        })),
-      });
+    }
     case "permission":
     case "permission-clear":
     case "permission-rehydrate":
@@ -305,7 +303,7 @@ export function reduceChatStream(state: ChatStreamState, action: ChatStreamActio
     case "question-clear":
       return streamState({ ...state, question: null });
     case "question-settled":
-      return state.question?.requestId === action.requestId
+      return state.question?.requestId === action.requestId && (!action.sessionId || action.sessionId === state.question.sessionId)
         ? streamState({ ...state, question: null })
         : state;
     case "context-usage":

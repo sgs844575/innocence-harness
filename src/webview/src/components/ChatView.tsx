@@ -2,14 +2,13 @@
 // 中断的末条助手消息带「继续」图标钮；上滚脱离贴底时出回到底部钮；发送即回贴底。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
-import type { AttachmentPart, ChatMessage, ChatContextUsageSnapshot, ChatPermissionEvent, ChatQuestionEvent, ChatQuestionResponse, HarnessSettings, PermissionChoice, PermissionResponseOptions, PermissionResult, SessionCostEstimate, TurnCostEstimate } from "../../../shared/ipc";
+import type { AttachmentPart, ChatMessage, ChatContextUsageSnapshot, ChatPermissionEvent, HarnessSettings, SessionCostEstimate, TurnCostEstimate } from "../../../shared/ipc";
 import { AutomationRunHeader } from "./automation/navigation/AutomationRunHeader";
 import type { AutomationOrigin } from "./automation/navigation/useAutomationNavigation";
 import { MessageItem } from "./MessageItem";
 import type { OpenTurnReview } from "../state/useTurnReview";
 import { Composer } from "./Composer";
-import { PermissionCard } from "./PermissionCard";
-import { QuestionCard } from "./QuestionCard";
+import { useRequestSurface, type RequestCardProps } from "./pendingRequests/cards/useRequestSurface";
 import { CapsuleRow, type CapsuleRowProps } from "./capsule/CapsuleRow";
 import { ChatDashes } from "./chat/ChatDashes";
 import { WaitingRow } from "./chat/WaitingRow";
@@ -31,7 +30,7 @@ import { DEFAULT_CODE_THEME_DARK, DEFAULT_CODE_THEME_LIGHT } from "../../../shar
 // 视口 ≥1280 放宽到 1024（5xl），≥1536 放宽到 1152（6xl）。三处共用保持一致。
 const columnClass = "mx-auto w-full max-w-4xl xl:max-w-5xl 2xl:max-w-6xl";
 
-interface Props {
+interface Props extends RequestCardProps {
   t: (key: string) => string;
   messages: ChatMessage[];
   historyLoading?: boolean;
@@ -44,13 +43,6 @@ interface Props {
   forkInProgress?: boolean;
   streaming: boolean;
   permission?: ChatPermissionEvent | null;
-  /** 待处理队列是事实来源；缺省时兼容只传 permission 的旧调用方。 */
-  pendingPermissions?: ChatPermissionEvent[];
-  permissionNotes?: Record<string, string>;
-  permissionDenialOpen?: Record<string, boolean>;
-  onPermissionNote?: (requestId: string, note: string) => void;
-  onPermissionDenialOpen?: (requestId: string, open: boolean) => void;
-  question: ChatQuestionEvent | null;
   settings: HarnessSettings | null;
   onPatchSettings: (patch: Partial<HarnessSettings>) => void;
   onSend: (text: string, attachments: AttachmentPart[]) => void | Promise<void>;
@@ -59,9 +51,6 @@ interface Props {
   /** 编辑重发（替换语义）：截断 messageId 起的消息并以新文本重开一轮。 */
   onEditResend: (messageId: string, text: string) => void;
   onStop: () => void;
-  onPermissionRespond: (requestId: string, choice: PermissionChoice, options?: PermissionResponseOptions) => void | Promise<void | PermissionResult>;
-  /** 询问卡作答（null = 跳过）。 */
-  onQuestionRespond: (requestId: string, response: ChatQuestionResponse) => void;
   /** 输入卡上方活动胶囊行的视图模型；明细由 App 计算后透传。 */
   activity: CapsuleRowProps["input"];
   runsDetail: CapsuleRowProps["runsDetail"];
@@ -119,6 +108,7 @@ export function ChatView({
   onStop,
   onPermissionRespond,
   onQuestionRespond,
+  onReplayRequest,
   activity,
   runsDetail,
   filesDetail,
@@ -248,11 +238,16 @@ export function ChatView({
   );
   const costCardRef = useRef<HTMLElement>(null);
   const budget = useChatBudget(t, sessionId, sessionTitle, onManageModels);
+  const waiting = useRequestSurface({
+    t, surface: "chat", sessionId, historyLoading, onReplayRequest, pendingPermissions: requests, question,
+    permissionNotes, permissionDenialOpen, onPermissionNote, onPermissionDenialOpen, onPermissionRespond, onQuestionRespond,
+  });
   let completedTurns = 0;
   const showEmpty = Boolean(sessionId || isFork) && !historyLoading && !historyRecovery && !streaming && messages.length === 0 && !hasPermission && !question;
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
+      {waiting.header}
       {automationOrigin && <AutomationRunHeader t={t} origin={automationOrigin} />}
       <div className="relative min-h-0 flex-1">
         {!historyRecovery && messages.length > 0 && (
@@ -329,35 +324,7 @@ export function ChatView({
         )}
       </div>
 
-      {(hasPermission || question) && (
-        <div
-          data-testid="chat-approval-dock"
-          className="scrollbar-thin min-h-0 shrink overflow-y-auto pb-2"
-          style={{ paddingLeft: 24, paddingRight: 24 }}
-        >
-          <div className={columnClass}>
-            {requests.map((request) => (
-              <PermissionCard
-                key={request.requestId}
-                t={t}
-                request={request}
-                onRespond={onPermissionRespond}
-                note={permissionNotes[request.requestId]}
-                onNoteChange={(note) => onPermissionNote?.(request.requestId, note)}
-                {...(onPermissionDenialOpen || Object.hasOwn(permissionDenialOpen, request.requestId)
-                  ? { denialOpen: permissionDenialOpen[request.requestId] === true }
-                  : {})}
-                {...(onPermissionDenialOpen
-                  ? { onDenialOpenChange: (open: boolean) => onPermissionDenialOpen(request.requestId, open) }
-                  : {})}
-              />
-            ))}
-            {question && (
-              <QuestionCard key={question.requestId} t={t} request={question} onRespond={onQuestionRespond} />
-            )}
-          </div>
-        </div>
-      )}
+      {waiting.cards}
 
       {forkInProgress && (
         <div className="mx-auto w-full max-w-(--layout-timeline-max) shrink-0 px-(--layout-chat-padding)">

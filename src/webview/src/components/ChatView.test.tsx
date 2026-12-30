@@ -347,7 +347,7 @@ describe("ChatView", () => {
 
   it("询问卡：单选即选、多选切换、全部作答后提交、跳过回 null", () => {
     const onQuestionRespond = vi.fn();
-    renderChat([message({ id: "u1", role: "user" })], {
+    const view = renderChat([message({ id: "u1", role: "user" })], {
       question: {
         sessionId: "s1",
         messageId: "m1",
@@ -383,9 +383,19 @@ describe("ChatView", () => {
         { question: "要哪些迁移脚本？", answers: ["schema", "seed"] },
       ],
     });
-    // 跳过直接回 null。
+    // 原决定已经提交，连按不允许把它再跳过一次。
     fireEvent.click(screen.getByRole("button", { name: "跳过" }));
-    expect(onQuestionRespond).toHaveBeenCalledWith("q1", null);
+    expect(onQuestionRespond).toHaveBeenCalledOnce();
+    view.rerender(chatElement([], {
+      question: {
+        sessionId: "s1", messageId: "m1", requestId: "q2", toolName: "ask_user",
+        questions: [{ question: "Proceed?", options: [{ label: "Yes" }, { label: "No" }] }],
+      },
+      onQuestionRespond,
+    }));
+    expect(screen.getByRole("button", { name: "提交" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "跳过" }));
+    expect(onQuestionRespond).toHaveBeenNthCalledWith(2, "q2", null);
   });
 
   it("消息流设置生效：showTodos=false 隐藏 todo 行，showThinking=false 只留首个思考块", () => {

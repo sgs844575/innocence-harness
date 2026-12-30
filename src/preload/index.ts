@@ -116,6 +116,9 @@ const api: InnocenceCodeApi = {
     ipcRenderer.invoke(IPC.sessionFork, id, options),
   startBackgroundJob: (prompt, options) =>
     ipcRenderer.invoke(IPC.backgroundStart, prompt, options),
+  listPendingRequests: () => ipcRenderer.invoke(IPC.listPendingRequests),
+  locatePendingRequest: (ref) => ipcRenderer.invoke(IPC.locatePendingRequest, ref),
+  onPendingRequestsChanged: (cb) => subscribe(IPC.pendingRequestsChanged, cb as never),
   getBudget: (target) => ipcRenderer.invoke(IPC.getBudget, target),
   updateBudget: (request) => ipcRenderer.invoke(IPC.updateBudget, request),
   onBudgetChanged: (cb) => subscribe(IPC.budgetChanged, cb as never),

@@ -28,13 +28,15 @@ const t = (key: string) => zhCN[key] ?? key;
 
 it("lists workbenches, deletes with inline confirm, and reports unavailability without a bridge", async () => {
   const bridge = api();
-  const { unmount } = render(<WorkbenchView t={t} api={bridge} onOpenChat={() => {}} onBack={() => {}} />);
+  const removed = vi.fn();
+  const { unmount } = render(<WorkbenchView t={t} api={bridge} onRemoved={removed} onOpenChat={() => {}} onBack={() => {}} />);
   expect(await screen.findByText("演示面板")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "工作台" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "删除 演示面板" }));
   expect(bridge.workbenchRemove).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
   await waitFor(() => expect(bridge.workbenchRemove).toHaveBeenCalledWith("demo"));
+  await waitFor(() => expect(removed).toHaveBeenCalledWith(demo));
   unmount();
   render(<WorkbenchView t={t} onOpenChat={() => {}} onBack={() => {}} />);
   expect(await screen.findByText("当前环境不支持工作台。")).toBeTruthy();
@@ -62,7 +64,7 @@ it("creates through the dialog and opens a chat with the English bootstrap promp
   fireEvent.change(within(dialog).getByLabelText("需求描述"), { target: { value: "a tiny clock" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "创建" }));
   await waitFor(() => expect(bridge.workbenchCreate).toHaveBeenCalledWith("面板"));
-  await waitFor(() => expect(openChat).toHaveBeenCalledWith("/data/workbench/demo", expect.stringMatching(/^Build a personal workbench app in this directory:.*Requirement: a tiny clock$/s)));
+  await waitFor(() => expect(openChat).toHaveBeenCalledWith(demo, expect.stringMatching(/^Build a personal workbench app in this directory:.*Requirement: a tiny clock$/s)));
   // 无描述 → 不带引导 prompt。
   first.unmount();
   openChat.mockClear();
@@ -72,13 +74,16 @@ it("creates through the dialog and opens a chat with the English bootstrap promp
   const dialog2 = await screen.findByRole("dialog");
   fireEvent.change(within(dialog2).getByLabelText("名称"), { target: { value: "面板" } });
   fireEvent.click(within(dialog2).getByRole("button", { name: "创建" }));
-  await waitFor(() => expect(openChat).toHaveBeenCalledWith("/data/workbench/demo", undefined));
+  await waitFor(() => expect(openChat).toHaveBeenCalledWith(demo, undefined));
 });
 
 it("run mode renders the sandboxed iframe and hot-reloads on workbench:changed", async () => {
   const bridge = api();
-  render(<WorkbenchView t={t} api={bridge} onOpenChat={() => {}} onBack={() => {}} />);
+  const openChat = vi.fn();
+  render(<WorkbenchView t={t} api={bridge} onOpenChat={openChat} onBack={() => {}} />);
   fireEvent.click(await screen.findByRole("button", { name: "打开" }));
+  fireEvent.click(await screen.findByRole("button", { name: "在对话中编辑" }));
+  expect(openChat).toHaveBeenCalledWith(demo);
   const frame = await screen.findByTitle("演示面板");
   expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
   expect(frame.getAttribute("src")).toBe("innocenceharness-workbench://demo/index.html?v=0");

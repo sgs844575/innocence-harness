@@ -11,7 +11,7 @@ import {
   type ServerAuthorizationConfig,
   type AuthorizationStore,
 } from "@innocenceharness/harness-auth";
-import { createAskUserPort, type AskUserPortDeps } from "./askUserPort";
+import { createAskUserPort, type AskUserIdentity, type AskUserPortDeps, type AuthorizationBuild } from "./askUserPort";
 
 /**
  * MCP 授权端口的产出结构 —— plugin-mcp McpAuthorizationOutcome 的宿主侧
@@ -60,15 +60,34 @@ export function resetAccountAuthCache(): void {
  */
 export function createMcpAuthorizationPort(
   deps: AccountAuthServiceDeps,
-  identity: { sessionId: string; routeId: string },
+  identity: AskUserIdentity & { build?: AuthorizationBuild },
 ): (server: { name: string; url: string; oauth?: ServerAuthorizationConfig }) => Promise<McpAuthorizationOutcome> {
-  const ask = createAskUserPort(deps, identity);
-  const authorizerPromise = (async (): Promise<AccountAuthorizer> =>
+  const { signal } = identity.build ?? {};
+  const sessionCurrent = deps.requests?.bind(identity.sessionId);
+  const active = () => !signal?.aborted && sessionCurrent?.() !== false;
+  const requireCurrent = () => {
+    if (!active()) throw new DOMException("Authorization cancelled", "AbortError");
+  };
+  const ask = createAskUserPort(deps, identity, identity.build ?? {
+    messageId: deps.requests ? "" : deps.resolveMessageId?.(identity.sessionId) ?? "",
+  });
+  const send = deps.fetchImpl ?? ((url, init) => fetch(url, init));
+  let authorizerPromise: Promise<AccountAuthorizer> | undefined;
+  const create = async (): Promise<AccountAuthorizer> =>
     createAccountAuthorizer({
       store: await tokensStore(deps),
-      fetchImpl: deps.fetchImpl ?? ((url, init) => fetch(url, init)),
-      openExternal: (url) => deps.openExternal(url),
+      signal,
+      fetchImpl: (url, init) => {
+        requireCurrent();
+        if (!signal) return send(url, init);
+        return send(url, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
+      },
+      openExternal: (url) => {
+        requireCurrent();
+        return deps.openExternal(url);
+      },
       consent: async (server) => {
+        if (!active()) return false;
         const outcome = await ask([
           {
             question: `MCP 服务器 ${server.key} 需要账号授权。现在打开浏览器完成登录吗？`,
@@ -79,14 +98,23 @@ export function createMcpAuthorizationPort(
             ],
           },
         ]);
-        if (outcome.status !== "answered") return false;
-        return outcome.answers[0]?.answers.includes(CONSENT_OPEN_LABEL) ?? false;
+        if (!active() || outcome.status !== "answered") return false;
+        const [answer] = outcome.answers;
+        return outcome.answers.length === 1 && answer?.answers.length === 1 && answer.answers[0] === CONSENT_OPEN_LABEL;
       },
       ...(deps.log ? { log: deps.log } : {}),
-    }))();
+    });
   return async (server) => {
-    const authorizer = await authorizerPromise;
-    return authorizer.authorize({ key: server.name, url: server.url, oauth: server.oauth });
+    const cancelled = { status: "declined", reason: "Authorization cancelled" } as const;
+    if (!active()) return cancelled;
+    try {
+      const authorizer = await (authorizerPromise ??= create());
+      if (!active()) return cancelled;
+      const result = await authorizer.authorize({ key: server.name, url: server.url, oauth: server.oauth });
+      return active() ? result : cancelled;
+    } catch {
+      return active() ? { status: "failed", reason: "Authorization unavailable" } : cancelled;
+    }
   };
 }
 

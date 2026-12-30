@@ -43,10 +43,15 @@ interface Props {
   onToggleTerminal?: () => void;
   /** 应用菜单（⌄）位（AppMenu 交互内容）；渲染在窗口控制左侧，缺省不渲染。 */
   appMenu?: ReactNode;
+  pendingEntry?: ReactNode;
 }
 
 const pill =
   "app-no-drag ml-3 flex h-7 items-center gap-2 rounded-full bg-(--color-raised) px-3 whitespace-nowrap text-(--color-foreground)";
+
+function toolLayout() {
+  return window.innerWidth >= TITLEBAR_INLINE_TOOLS_MIN ? "inline" : window.innerWidth <= 430 ? "compact" : "normal";
+}
 
 export function TitleBar({
   t,
@@ -67,16 +72,30 @@ export function TitleBar({
   terminalActive,
   onToggleTerminal,
   appMenu,
+  pendingEntry,
 }: Props): React.JSX.Element {
   const menuRef = useRef<HTMLDetailsElement>(null);
-  const [inlineTools, setInlineTools] = useState(() => window.innerWidth >= TITLEBAR_INLINE_TOOLS_MIN);
+  const [tools, setTools] = useState(toolLayout);
+  const inlineTools = tools === "inline";
+  const editorInMenu = !!pendingEntry && tools === "compact" && !landing && !!menuItems?.length;
   useEffect(() => {
-    const onResize = (): void => setInlineTools(window.innerWidth >= TITLEBAR_INLINE_TOOLS_MIN);
+    const onResize = (): void => setTools(toolLayout());
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+  const editor = externalEditor ?? <button
+    type="button"
+    aria-label={t("titlebar.externalEditor")}
+    title={t("titlebar.externalEditor")}
+    disabled={onOpenExternalEditor === undefined}
+    onClick={onOpenExternalEditor}
+    className="app-no-drag mr-2 flex h-8 shrink-0 items-center gap-1 rounded-lg bg-(--color-raised) px-2.5 text-(--color-foreground) hover:bg-(--color-hover) disabled:opacity-40"
+  >
+    <Code size={15} strokeWidth={1.5} />
+    <ChevronDown size={12} className="text-(--color-muted)" />
+  </button>;
   return (
-    <header className="app-drag relative z-30 flex h-12 min-w-0 shrink-0 items-stretch">
+    <header className={"app-drag relative z-30 flex h-12 min-w-0 shrink-0 items-stretch" + (pendingEntry ? " titlebar-pending" : "")}>
       {/* 左段：侧栏展开时透明落于灰色页面（直通窗顶）；收缩时并入主区。
           折叠宽与全高 46px 开关一致，不再为已删除的前进/后退留空。 */}
       <div
@@ -108,7 +127,7 @@ export function TitleBar({
         }`}
       >
       {!landing && (
-        <div className="app-no-drag flex min-w-0 flex-1 items-center gap-2 pl-4">
+        <div className="app-no-drag titlebar-current flex min-w-0 flex-1 items-center gap-2 pl-4">
           {title && (
             <span className="min-w-0 truncate font-(--font-weight-emphasis) whitespace-nowrap text-(--color-foreground-strong)" title={title}>
               {title}
@@ -116,7 +135,7 @@ export function TitleBar({
           )}
           {project && (
             /* 项目胶囊：静态展示（无下拉箭头），文字在胶囊内上下左右居中。 */
-            <span className={`${pill} min-w-0 justify-center`} title={`${t("titlebar.project")} ${project}`}>
+            <span className={`${pill} titlebar-project min-w-0 justify-center`} title={`${t("titlebar.project")} ${project}`}>
               <FolderGit2 size={14} strokeWidth={1.3} className="shrink-0 text-(--color-muted)" />
               <span className="min-w-0 max-w-[180px] truncate text-center leading-7">{project}</span>
             </span>
@@ -143,6 +162,10 @@ export function TitleBar({
                 <MoreHorizontal size={16} />
               </summary>
               <div role="menu" data-state="open" className="dropdown-in origin-top-left absolute left-0 top-9 z-50 min-w-44 rounded-(--radius-pop) border border-(--color-border) bg-(--color-popup) p-1 shadow-(--shadow-pop)">
+                {editorInMenu && editor && <div className="flex items-center justify-between gap-2 border-b border-(--color-hairline) py-1.5 pl-2.5">
+                  <span className="whitespace-nowrap">{t("titlebar.externalEditor")}</span>
+                  {editor}
+                </div>}
                 {menuItems.map((item) => (
                   <div key={item.id}>
                     {item.separatorBefore && <div className="mx-1 my-1 h-px bg-(--color-hairline)" role="separator" />}
@@ -171,18 +194,9 @@ export function TitleBar({
       {!landing && commitSlot}
 
       <div className="ml-auto flex shrink-0 items-center">
+      {pendingEntry}
       {/* 右簇：提交按钮（App 注入）+ 编辑器芯片（未配置时禁用）+ dock 开关（会话态）+ 自绘窗口控制。 */}
-      {externalEditor ?? <button
-        type="button"
-        aria-label={t("titlebar.externalEditor")}
-        title={t("titlebar.externalEditor")}
-        disabled={onOpenExternalEditor === undefined}
-        onClick={onOpenExternalEditor}
-        className="app-no-drag mr-2 flex h-8 shrink-0 items-center gap-1 rounded-lg bg-(--color-raised) px-2.5 text-(--color-foreground) hover:bg-(--color-hover) disabled:opacity-40"
-      >
-        <Code size={15} strokeWidth={1.5} />
-        <ChevronDown size={12} className="text-(--color-muted)" />
-      </button>}
+      {!editorInMenu && editor}
       {!landing && inlineTools && onToggleTerminal && (
         <button
           type="button"

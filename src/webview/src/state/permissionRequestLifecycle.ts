@@ -6,6 +6,7 @@ import type {
   PermissionResult,
 } from "../../../shared/ipc";
 import { api } from "../lib/ipc";
+import { endsWithReply } from "./chatStream";
 
 interface PermissionDrafts {
   permissionNotes: Record<string, string>;
@@ -15,6 +16,7 @@ interface PermissionDrafts {
 interface LiveRequest {
   event: ChatPermissionEvent;
   arrival: number;
+  responding?: boolean;
 }
 
 interface SessionRequests {
@@ -26,6 +28,7 @@ interface SessionRequests {
 interface RestoreSession {
   startRevision: number;
   settled: Set<string>;
+  ended: Set<string>;
 }
 
 interface SettledEvent {
@@ -59,6 +62,8 @@ export class PermissionRequestLifecycle {
 
   upsert(sessionId: string, request: ChatPermissionEvent): void {
     if (this.disposed || request.sessionId !== sessionId) return;
+    const restore = this.restores.get(sessionId);
+    if (restore?.settled.has(request.requestId) || (endsWithReply(request) && restore?.ended.has(request.messageId))) return;
     const session = this.session(sessionId);
     if (session.requests.has(request.requestId)) return;
     session.revision += 1;
@@ -105,13 +110,37 @@ export class PermissionRequestLifecycle {
       delete session.drafts.permissionDenialOpen[requestId];
       changed = true;
     }
-    if (session && session.requests.size === 0 && Object.keys(session.drafts.permissionNotes).length === 0
-      && Object.keys(session.drafts.permissionDenialOpen).length === 0) {
-      this.sessions.delete(sessionId);
-      changed = true;
-    }
+    if (!this.restores.has(sessionId)) this.deleteEmptySession(sessionId);
     if (changed) this.notifyRequests(sessionId);
     this.settledListeners.forEach((listener) => listener({ sessionId, requestId }));
+  }
+
+  endTurn(sessionId: string, messageId: string): void {
+    if (!messageId) return;
+    this.restores.get(sessionId)?.ended.add(messageId);
+    for (const request of this.requests(sessionId)) {
+      if (request.messageId === messageId && endsWithReply(request)) this.settle(sessionId, request.requestId);
+    }
+  }
+
+  async respond(sessionId: string, requestId: string, choice: PermissionChoice,
+    options?: PermissionResponseOptions): Promise<void | PermissionResult> {
+    const current = () => this.sessions.get(sessionId)?.requests.get(requestId);
+    const entry = current();
+    if (!entry) return { ok: false, reasonCode: "expired" };
+    if (entry.responding) return { ok: false, reasonCode: "stale" };
+    entry.responding = true;
+    try {
+      const result = await api.respondChatPermission(requestId, choice, options);
+      // 旧式空回执仅兼容普通决定，保存项目规则需主机明确确认。
+      if (result === undefined && options?.save) return { ok: false, reasonCode: "writeFailed" };
+      if (current() === entry && (result === undefined || result.ok)) this.settle(sessionId, requestId);
+      return result;
+    } catch {
+      return { ok: false, reasonCode: "writeFailed" };
+    } finally {
+      entry.responding = false;
+    }
   }
 
   async restore(sessionId: string, load: () => Promise<ChatPermissionEvent[]>): Promise<void> {
@@ -121,6 +150,7 @@ export class PermissionRequestLifecycle {
     const restore: RestoreSession = {
       startRevision: session.revision,
       settled: previous?.settled ?? new Set(),
+      ended: previous?.ended ?? new Set(),
     };
     this.restores.set(sessionId, restore);
     try {
@@ -131,18 +161,24 @@ export class PermissionRequestLifecycle {
         if (entry.arrival > restore.startRevision && !restore.settled.has(id)) merged.set(id, entry);
       }
       for (const event of events) {
-        if (event.sessionId !== sessionId || restore.settled.has(event.requestId)) continue;
-        if (!merged.has(event.requestId)) merged.set(event.requestId, { event, arrival: session.revision + 1 });
+        if (event.sessionId !== sessionId || restore.settled.has(event.requestId)
+          || (endsWithReply(event) && restore.ended.has(event.messageId))) continue;
+        if (!merged.has(event.requestId)) {
+          const existing = session.requests.get(event.requestId);
+          merged.set(event.requestId, existing ?? { event, arrival: session.revision + 1 });
+        }
       }
       session.requests = merged;
       session.revision += 1;
       this.pruneDrafts(session);
-      this.deleteEmptySession(sessionId);
       this.notifyRequests(sessionId);
     } catch {
       // 读取失败不是权威空响应：保留仍有效的请求与草稿。
     } finally {
-      if (this.restores.get(sessionId) === restore) this.restores.delete(sessionId);
+      if (this.restores.get(sessionId) === restore) {
+        this.restores.delete(sessionId);
+        this.deleteEmptySession(sessionId);
+      }
     }
   }
 
@@ -201,22 +237,13 @@ export class PermissionRequestLifecycle {
 export function usePermissionRequestLifecycle(): PermissionRequestLifecycle {
   const ownerRef = useRef<PermissionRequestLifecycle | null>(null);
   if (ownerRef.current === null) ownerRef.current = new PermissionRequestLifecycle();
-  useEffect(() => () => ownerRef.current?.dispose(), []);
+  const generation = useRef(0);
+  useEffect(() => {
+    const mounted = ++generation.current;
+    // 同一轮挂载检查可能重用这份所有者，真正离开界面才释放。
+    return () => queueMicrotask(() => {
+      if (mounted === generation.current) ownerRef.current?.dispose();
+    });
+  }, []);
   return ownerRef.current;
-}
-
-export async function respondPermissionWithOwner(
-  owner: PermissionRequestLifecycle,
-  sessionId: string,
-  requestId: string,
-  choice: PermissionChoice,
-  options?: PermissionResponseOptions,
-): Promise<void | PermissionResult> {
-  let failed = false;
-  const result = await api.respondChatPermission(requestId, choice, options).catch(() => {
-    failed = true;
-    return undefined;
-  });
-  if (!failed && (result === undefined || result.ok === true)) owner.settle(sessionId, requestId);
-  return result;
 }

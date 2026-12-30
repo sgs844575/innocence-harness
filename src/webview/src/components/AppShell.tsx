@@ -36,6 +36,8 @@ interface Props {
   dockOpen?: boolean;
   /** 只在“更改”页传入。并排模式及其他停靠页仍允许操作主区。 */
   onCloseReviewDrawer?: () => void;
+  /** 从待处理清单打开的辅助抽屉同样限制背景交互。 */
+  onCloseRequestDrawer?: () => void;
   /** dock 宽度（拖拽可调）；缺省 340。 */
   dockWidth?: number;
   /** 拖拽调宽期间 = 关闭宽度过渡（跟随指针，不留动画残影）。 */
@@ -65,14 +67,14 @@ function loopReviewFocus(event: ElementKeyEvent<HTMLDivElement>) {
 
 export function AppShell({
   titleBar, sidebar, main, onNewSession, onOpenSearch, onOpenWorkspace, view: controlledView,
-  onViewChange, dock, dockOpen, onCloseReviewDrawer, dockWidth = 340, dockResizing = false, overlay, toast,
+  onViewChange, dock, dockOpen, onCloseReviewDrawer, onCloseRequestDrawer, dockWidth = 340, dockResizing = false, overlay, toast,
 }: Props): React.JSX.Element {
   const [uncontrolledView, setUncontrolledView] = useState<ShellView>("chat");
   const view = controlledView ?? uncontrolledView;
   const guardClick = useActivationPointer();
   const guardKey = useHeldActivation();
   const guardActivation = (target: EventTarget) =>
-    view === "automation" || (target instanceof Element && !!target.closest("[data-budget-dialog], [data-budget-action]"));
+    view === "automation" || (target instanceof Element && !!target.closest("[data-budget-dialog], [data-budget-action], [data-pending-requests], [data-pending-overlay], [data-pending-entry], [data-request-id], [data-testid=pending-request-back]"));
   const changeView = useCallback(
     (next: ShellView) => {
       onViewChange?.(next);
@@ -97,7 +99,8 @@ export function AppShell({
 
   // 视口 ≤1084 时右侧面板改为覆盖抽屉；侧栏开合不改变这个平铺断点。
   const [dockDrawer, setDockDrawer] = useState(() => isDockDrawer(window.innerWidth));
-  const reviewDrawer = dockDrawer && dockOpen === true && dock !== undefined && !!onCloseReviewDrawer;
+  const closeDrawer = onCloseRequestDrawer ?? onCloseReviewDrawer;
+  const reviewDrawer = dockDrawer && dockOpen === true && dock !== undefined && !!closeDrawer;
   const drawer = useRef<HTMLDivElement>(null);
   const returnTo = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -105,7 +108,8 @@ export function AppShell({
     if (!reviewDrawer || !root) {
       const previous = returnTo.current;
       returnTo.current = null;
-      if (!dockOpen && previous?.isConnected && !previous.closest("[inert]")) previous.focus({ preventScroll: true });
+      if (!dockOpen && previous?.isConnected && !previous.closest("[inert]") &&
+          !document.activeElement?.closest("[data-request-id][data-located=true]")) previous.focus({ preventScroll: true });
       return;
     }
     setDrawerOpen(false);
@@ -129,19 +133,28 @@ export function AppShell({
   const openSettings = useCallback(() => changeView("settings"), [changeView]);
   const openAutomation = useCallback(() => changeView("automation"), [changeView]);
   const toggleSidebar = useCallback(() => {
-    if (reviewDrawer) onCloseReviewDrawer?.();
+    if (reviewDrawer) closeDrawer?.();
     if (narrow) {
       if (!drawerOpen) trigger.current = document.activeElement as HTMLElement | null;
       setDrawerOpen((value) => !value);
     } else {
       setPinnedOpen((value) => !value);
     }
-  }, [drawerOpen, narrow, reviewDrawer, onCloseReviewDrawer]);
+  }, [drawerOpen, narrow, reviewDrawer, closeDrawer]);
 
   const nav: AppShellNav = { view, sidebarOpen, toggleSidebar, openSettings, openAutomation, backToChat };
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && reviewDrawer && onCloseRequestDrawer && !event.defaultPrevented &&
+          !event.isComposing && !event.repeat && event.keyCode !== 229 &&
+          !Array.from(document.querySelectorAll<HTMLElement>('[data-pending-requests], [role="dialog"], [role="menu"]'))
+            .some(node => !node.closest('[hidden], [inert], [aria-hidden=true], [data-state="closed"], .hidden') &&
+              node.checkVisibility?.({ visibilityProperty: true }) !== false)) {
+        event.preventDefault();
+        onCloseRequestDrawer();
+        return;
+      }
       if (event.key === "Escape" && drawerOpen && !event.defaultPrevented) {
         event.preventDefault();
         dismiss();
@@ -149,7 +162,7 @@ export function AppShell({
       }
       if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
-      if (["k", "n", "o"].includes(key) && document.querySelector("[data-budget-dialog]")) {
+      if (["k", "n", "o"].includes(key) && document.querySelector("[data-budget-dialog], [data-pending-requests]")) {
         event.preventDefault();
         return;
       }
@@ -168,7 +181,7 @@ export function AppShell({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [backToChat, controlledView, dismiss, drawerOpen, onNewSession, onOpenSearch, onOpenWorkspace]);
+  }, [backToChat, controlledView, dismiss, drawerOpen, onNewSession, onOpenSearch, onOpenWorkspace, reviewDrawer, onCloseRequestDrawer]);
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-(--color-sidebar) text-(--color-foreground)"
@@ -200,7 +213,7 @@ export function AppShell({
           {main(nav)}
         </main>
         {reviewDrawer && <div
-          data-testid="review-drawer-shade" aria-hidden="true" onClick={onCloseReviewDrawer}
+          data-testid="review-drawer-shade" data-pending-overlay={onCloseRequestDrawer ? "" : undefined} aria-hidden="true" onClick={closeDrawer}
           className="absolute inset-0 z-40 bg-[color-mix(in_srgb,var(--color-shadow)_20%,transparent)]"
         />}
         {/* 右侧 dock：宽视口与侧栏同模式只裁剪内层；窄视口覆盖主区并从右缘滑出。 */}

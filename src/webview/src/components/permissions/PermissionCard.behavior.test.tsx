@@ -280,6 +280,29 @@ describe("PermissionCard 拒绝附注", () => {
 });
 
 describe("PermissionCard 项目规则预览与保存", () => {
+  it.each([true, false])("加载规则预览时保留卡内焦点，离开后不抢回，主动离开=%s", async away => {
+    const bridge = mockBridge();
+    let resolve!: (result: RulePreview) => void;
+    bridge.previewPermissionRule.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    const onRespond = vi.fn();
+    render(<><PermissionCard t={t} request={readRequest()} onRespond={onRespond} />
+      <button type="button">Other</button></>);
+    const card = screen.getByRole("alertdialog");
+    const trigger = screen.getByRole("button", { name: "预览项目规则" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(card).toHaveFocus();
+    const direction = screen.getByRole("button", { name: "拒绝" });
+    direction.focus();
+    fireEvent.click(direction);
+    expect(card).toHaveFocus();
+    const other = screen.getByRole("button", { name: "Other" });
+    (away ? other : screen.getByRole("button", { name: "取消" })).focus();
+    await act(async () => resolve({ ...previewData, kind: "deny" }));
+    expect(away ? other : card).toHaveFocus();
+    expect(onRespond).not.toHaveBeenCalled();
+  });
+
   it("先选择方向，再显示项目、配置、规则原文、范围与明确保存按钮", async () => {
     const bridge = mockBridge();
     const onRespond = vi.fn();

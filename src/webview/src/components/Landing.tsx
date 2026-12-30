@@ -5,9 +5,11 @@ import type { AttachmentPart, ChatContextUsageSnapshot, HarnessSettings } from "
 import { Composer, type ComposerDraft } from "./Composer";
 import { ProjectPicker } from "./composer/ProjectPicker";
 import { QuickActions } from "./QuickActions";
+import { landingOwner, type LandingSource } from "./landing/useLandingInput";
 import { LandingStatusRow } from "./landing/LandingStatusRow";
 import { activeModelVision } from "../lib/modelVision";
 import { greetingKeyForHour } from "../lib/time";
+import type { ComposerDrafts } from "../state/composerDrafts";
 import type { RecentProject } from "../state/useSessions";
 
 interface Props {
@@ -25,6 +27,9 @@ interface Props {
   onSend: (text: string, attachments: AttachmentPart[]) => void | Promise<void>;
   onStop: () => void;
   draft?: ComposerDraft;
+  composerDrafts?: ComposerDrafts;
+  draftSource?: LandingSource;
+  draftFallback?: string;
   onQuickPick: (prompt: string) => void;
   onManageModels?: () => void;
   /** 落地页上下文容量快照；缺省显示 0% 灰环。 */
@@ -45,10 +50,14 @@ export function Landing({
   onSend,
   onStop,
   draft,
+  composerDrafts,
+  draftSource = "chat",
+  draftFallback,
   onQuickPick,
   onManageModels,
   contextUsage,
 }: Props): React.JSX.Element {
+  const owner = composerDrafts && landingOwner(draftSource, pendingProject, draftFallback ?? settings?.workspaceRoot);
   return (
     <div className="relative flex h-full min-w-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8 [@media(max-height:760px)]:justify-start [@media(max-height:760px)]:py-4">
       <div className="w-full max-w-(--layout-composer-max)">
@@ -74,6 +83,9 @@ export function Landing({
           <Composer
             t={t}
             mode="landing"
+            key={owner}
+            sessionId={owner}
+            composerDrafts={composerDrafts}
             streaming={streaming}
             settings={settings}
             onPatchSettings={onPatchSettings}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Settings } from "lucide-react";
 import logoUrl from "../../../../logo.svg";
 import type { Session } from "../../../shared/ipc";
@@ -17,6 +17,7 @@ export type SidebarView = "groups" | "projects";
 
 interface Props {
   t: (key: string) => string;
+  pendingEntry?: ReactNode;
   sessions: Session[];
   activeId: string | null;
   /** 流式中的会话 id 集合（运行态图标）。 */
@@ -46,6 +47,7 @@ interface Props {
 
 export function Sidebar({
   t,
+  pendingEntry,
   sessions,
   activeId,
   runningIds,
@@ -132,7 +134,7 @@ export function Sidebar({
       aria-label={t("sidebar.label")}
       className="flex h-full w-full flex-col overflow-hidden bg-(--color-sidebar)"
     >
-      <SidebarNav t={t} onNew={onNew} onAutomation={onAutomation} onWorkbench={onWorkbench} />
+      <SidebarNav t={t} onNew={onNew} pendingEntry={pendingEntry} onAutomation={onAutomation} onWorkbench={onWorkbench} />
 
       <div className="flex min-h-0 flex-1 flex-col border-t border-(--color-hairline) pt-3">
         <SidebarListHeader

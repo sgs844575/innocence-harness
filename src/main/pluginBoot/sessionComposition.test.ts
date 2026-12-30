@@ -885,3 +885,28 @@ it.each([
   expect(importPlugin).toHaveBeenCalledWith(expectedPlugin);
   expect(create.mock.calls[0]).toEqual([expect.objectContaining({ apiFormat })]);
 });
+
+it("只有授权工厂接收构建回合信号，工具询问始终按自身调用取信号", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "pending-auth-"));
+  const createMcpAuthorizer = vi.fn(() => vi.fn());
+  const createAskUserPort = vi.fn(() => vi.fn());
+  const composition = createSessionComposition({
+    resolvePaths: stagingBootPaths, getWorkspaceRoot: () => undefined, log: vi.fn(),
+    enableHmrWatcher: false, getUserPluginRoot: () => path.join(root, "plugins"),
+    createAskUserPort, createMcpAuthorizer,
+  });
+  try {
+    const identity = { sessionId: "s", routeId: "main" };
+    const build = { messageId: "m", origin: { kind: "main" as const }, signal: new AbortController().signal };
+    const plugins = await composition.composePlugins(root, undefined, mockSettings(""), identity, { authorization: build });
+    const entry = plugins.find(plugin => plugin.name === "ask");
+    const factory = entry && "plugin" in entry ? entry.plugin : undefined;
+    await factory?.apply({ tools: { register: vi.fn() } } as never);
+    expect(createMcpAuthorizer).toHaveBeenCalledExactlyOnceWith({ ...identity, build });
+    expect(createAskUserPort).toHaveBeenCalledWith(identity);
+    expect(identity).not.toHaveProperty("build");
+  } finally {
+    await composition.disposePluginBoot();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

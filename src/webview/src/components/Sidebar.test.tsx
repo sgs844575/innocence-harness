@@ -54,6 +54,14 @@ function groupActions(overrides: Partial<Parameters<typeof Sidebar>[0]["groupAct
 }
 
 describe("Sidebar", () => {
+  it("待处理入口仅在注入时出现，位于新建与自动化之间", () => {
+    renderSidebar({ pendingEntry: <button type="button">Needs you</button> });
+    const controls = within(screen.getByRole("navigation")).getAllByRole("button");
+    expect(controls[0]).toHaveAccessibleName(/sidebar.nav.newChat/);
+    expect(controls[1]).toHaveAccessibleName("Needs you");
+    expect(controls[2]).toHaveAccessibleName("sidebar.nav.automation");
+  });
+
   it("保留 full-sidebar 契约，导航只列新建任务/自动化/工作台", () => {
     renderSidebar();
     expect(screen.getByTestId("full-sidebar").getAttribute("aria-label")).toBe("sidebar.label");

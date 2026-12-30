@@ -162,6 +162,7 @@ export class HarnessRuntime {
         request.messageId,
         request.origin,
         request.signal,
+        controller.signal,
       );
       const agent = await (cancelled ? Promise.race([building, cancelled]) : building);
       if (!agent || signal?.aborted || (preflight && controller.signal.aborted)) return;
@@ -474,9 +475,10 @@ export class HarnessRuntime {
     messageId: string,
     origin?: PermissionOrigin,
     signal?: AbortSignal,
+    buildSignal?: AbortSignal,
   ): Promise<AgentSession> {
     const key = routeCacheKey(sessionId, routeId);
-    const context: RouteBuildContext = { sessionId, routeId, taskId, messageId, origin };
+    const context: RouteBuildContext = { sessionId, routeId, taskId, messageId, origin, buildSignal };
     // 本次发送接管路由上下文。若旧构建仍在运行，只有当前请求能在它结束后重新核验。
     this.buildContexts.set(key, context);
     try {

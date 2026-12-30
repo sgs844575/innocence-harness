@@ -16,6 +16,32 @@ function permissionEvent(requestId: string): ChatPermissionEvent {
 }
 
 describe("手动自动化插入消息", () => {
+  it.each(["subagent", "teammate", "background"] as const)("父轮结束不能撤销仍在等待的 %s 原卡", kind => {
+    const origin = { kind };
+    const request = { ...permissionEvent("pending"), origin };
+    const question = { ...request, requestId: "question", questions: [] };
+    let state = reduceChatStream(initialChatStreamState, { type: "permission", event: request });
+    state = reduceChatStream(state, { type: "question", event: question });
+    state = reduceChatStream(state, { type: "done", messageId: request.messageId });
+    expect(state.permission).toBe(request);
+    expect(state.question).toBe(question);
+  });
+
+  it.each(["done", "error"] as const)("其他轮 %s 仅移除自己的卡和附注，保留正在运行的轮次", type => {
+    let state = reduceChatStream(initialChatStreamState, { type: "delta", messageId: "active", delta: "Reply", at: 1 });
+    state = reduceChatStream(state, { type: "permission", event: permissionEvent("old") });
+    state = reduceChatStream(state, { type: "permission", event: { ...permissionEvent("live"), messageId: "active" } });
+    state = reduceChatStream(state, { type: "permission-note", requestId: "live", note: "keep" });
+    state = reduceChatStream(state, { type: "question", event: {
+      sessionId: "s1", messageId: "active", requestId: "q", toolName: "ask_user", questions: [],
+    } });
+    const after = reduceChatStream(state, { type, messageId: "m1", error: "failed" });
+    expect(after.pendingPermissions.map(card => card.requestId)).toEqual(["live"]);
+    expect(after.permissionNotes).toEqual({ live: "keep" });
+    expect(after.question?.requestId).toBe("q");
+    expect(after.streaming).toBe(true);
+  });
+
   const event: ChatAutomationStartedEvent = {
     sessionId: "s1", index: 1,
     prompt: { id: "auto-u", role: "user", parts: [{ type: "text", text: "Check status." }], createdAt: 2 },

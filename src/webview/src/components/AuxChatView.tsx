@@ -5,7 +5,8 @@ import type { HarnessSettings } from "../../../shared/ipc";
 import { useChatStream } from "../state/useChatStream";
 import type { PermissionRequestLifecycle } from "../state/permissionRequestLifecycle";
 import { MessageItem } from "./MessageItem";
-import { PermissionCard } from "./PermissionCard";
+import type { ComposerDrafts } from "../state/composerDrafts";
+import { useRequestSurface } from "./pendingRequests/cards/useRequestSurface";
 import { Composer } from "./Composer";
 import { HistoryRecoveryNotice, useHistoryControls } from "./chat/HistoryRecoveryNotice";
 import { streamDisplayFromSettings } from "./chat/toolGrouping";
@@ -17,18 +18,26 @@ interface Props {
   /** 该标签绑定的 aux 会话 id（创建标签时即建）。 */
   sessionId: string;
   permissionLifecycle?: PermissionRequestLifecycle;
+  composerDrafts?: ComposerDrafts;
   settings: HarnessSettings | null;
   onPatchSettings: (patch: Partial<HarnessSettings>) => void;
   onManageModels?: () => void;
   onError: (message: string) => void;
 }
 
-export function AuxChatView({ t, sessionId, permissionLifecycle, settings, onPatchSettings, onManageModels, onError }: Props): React.JSX.Element {
+export function AuxChatView({ t, sessionId, permissionLifecycle, composerDrafts, settings, onPatchSettings, onManageModels, onError }: Props): React.JSX.Element {
   const chat = useChatStream({
     activeId: sessionId,
     permissionLifecycle,
     ensureSessionForSend: () => Promise.resolve(sessionId),
     onError,
+  });
+  const waiting = useRequestSurface({
+    t, surface: "aux", sessionId, historyLoading: chat.historyLoading, onReplayRequest: chat.replayRequest,
+    pendingPermissions: chat.pendingPermissions, question: chat.question, permissionNotes: chat.permissionNotes,
+    permissionDenialOpen: chat.permissionDenialOpen, onPermissionNote: chat.setPermissionNote,
+    onPermissionDenialOpen: chat.setPermissionDenialOpen, onPermissionRespond: chat.respondPermission,
+    onQuestionRespond: chat.respondQuestion,
   });
   const scrollRef = useRef<HTMLDivElement>(null);
   const history = useHistoryControls(t, chat.historyLoading, chat.historyRecovery);
@@ -52,6 +61,7 @@ export function AuxChatView({ t, sessionId, permissionLifecycle, settings, onPat
   const streamDisplay = streamDisplayFromSettings(settings);
   return (
     <div data-testid="aux-chat" className="flex min-h-0 flex-1 flex-col">
+      {waiting.header}
       <div ref={scrollRef} onScroll={onScroll} className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
         <div className="space-y-5 px-3 py-4">
           <HistoryRecoveryNotice key={sessionId} {...history.notice}>
@@ -61,28 +71,13 @@ export function AuxChatView({ t, sessionId, permissionLifecycle, settings, onPat
           </HistoryRecoveryNotice>
         </div>
       </div>
-      {chat.pendingPermissions.length > 0 && (
-        <div
-          data-testid="aux-chat-approval-dock"
-          className="scrollbar-thin min-h-0 shrink space-y-2 overflow-y-auto px-3 pb-2"
-        >
-          {chat.pendingPermissions.map((request) => (
-            <PermissionCard
-              key={request.requestId}
-              t={t}
-              request={request}
-              onRespond={(requestId, choice, options) => chat.respondPermission(requestId, choice, options)}
-              note={chat.permissionNotes[request.requestId]}
-              onNoteChange={(note) => chat.setPermissionNote(request.requestId, note)}
-              denialOpen={chat.permissionDenialOpen[request.requestId] === true}
-              onDenialOpenChange={(open) => chat.setPermissionDenialOpen(request.requestId, open)}
-            />
-          ))}
-        </div>
-      )}
+      {waiting.cards}
       <div className="shrink-0 px-3 pb-3">
         <Composer
+          key={sessionId}
           {...history.composer}
+          composerDrafts={composerDrafts}
+          sessionId={sessionId}
           t={t}
           mode="existing"
           streaming={chat.streaming}

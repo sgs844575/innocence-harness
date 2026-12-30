@@ -5,6 +5,7 @@
 // when the permissions spine service is live; the distribution default
 // export is the factory itself).
 import { describe, expect, it } from "vitest";
+import { getEventListeners } from "node:events";
 import { Context } from "@innocenceharness/kernel";
 import { ToolsPlugin } from "@innocenceharness/harness-tools";
 import type { PolicyRule } from "@innocenceharness/harness-permissions";
@@ -138,6 +139,27 @@ describe("ask_user validation", () => {
 });
 
 describe("ask_user execution through the injected port", () => {
+  it("passes only the exact invocation scope and cancellation signal and releases the listener", async () => {
+    const controller = new AbortController();
+    const scope = { toolName: "ask_user", sessionId: "parent", routeId: "work", parentInvocationId: "spawn", invocationId: "ask" };
+    let received: unknown;
+    const tool = createAskUserTool({ askUser: async (_questions, context) => {
+      received = context;
+      return { status: "skipped" };
+    } });
+    await tool.execute({ questions: sampleQuestions }, { signal: controller.signal, scope } as never);
+    expect(received).toEqual({ scope, signal: controller.signal });
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+  });
+
+  it("never publishes an already cancelled invocation", async () => {
+    const port = fakePort(async () => ({ status: "skipped" }));
+    const tool = createAskUserTool({ askUser: port });
+    await expect(tool.execute({ questions: sampleQuestions }, toolCtx(AbortSignal.abort())))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(port.calls).toEqual([]);
+  });
+
   it("answered: returns the formatted answers block", async () => {
     const port = fakePort(async () => ({
       status: "answered",

@@ -523,6 +523,11 @@ export function truncateMessagesFrom(id: string, fromMessageId: string): Session
   return rewind;
 }
 
+/** 活卡定位只需单个会话的状态，避免为每张卡复制整份侧栏。 */
+export function isSessionArchived(id: string): boolean {
+  return sidebarStore?.isArchived(id) === true;
+}
+
 export function getSidebarState(): SidebarState {
   return sidebarStore?.getSidebarState() ?? {
     version: 1,

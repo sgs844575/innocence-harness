@@ -2,6 +2,8 @@
 import { useState } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useLandingInput } from "./landing/useLandingInput";
+import { createComposerDrafts } from "../state/composerDrafts";
 import { Landing } from "./Landing";
 import type { ComposerDraft } from "./Composer";
 import type { ChatContextUsageSnapshot } from "../../../shared/ipc";
@@ -106,4 +108,57 @@ describe("Landing", () => {
     expect(screen.getByText("main")).toBeTruthy();
     expect(screen.getByText("InnocenceCode")).toBeTruthy();
   });
+});
+
+it("离开欢迎页去核对其他会话，返回时原未发草稿仍在且不会自动执行", () => {
+  const onSend = vi.fn();
+  const composerDrafts = createComposerDrafts();
+  const first = renderLanding({ composerDrafts, onSend, draft: { text: "Suggestion", nonce: 1 } });
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Follow up draft" } });
+  first.unmount();
+  renderLanding({ composerDrafts, onSend });
+  expect(screen.getByRole("textbox")).toHaveValue("Follow up draft");
+  expect(onSend).not.toHaveBeenCalled();
+});
+
+it.each([["D:/b", "chat"], ["D:/a", "workbench"], ["D:/a", "skill"]] as const)(
+  "欢迎页项目或来源变化不移交未发送内容 %s %s", (project, draftSource) => {
+    const composerDrafts = createComposerDrafts(), onSend = vi.fn();
+    const acquire = vi.spyOn(composerDrafts, "acquire");
+    const initial = { pendingProject: "D:/a", composerDrafts, onSend };
+    renderLanding(initial).unmount();
+    composerDrafts.write(acquire.mock.calls[0]![0], {
+      text: "Private draft",
+      attachments: [{ part: { type: "attachment", name: "Private.txt", representations: [],
+        source: { key: "sha256:" + "a".repeat(64), mediaType: "text/plain", byteLength: 1 } },
+        preview: { kind: "text" }, warnings: [] }],
+    });
+    const other = renderLanding({ composerDrafts, onSend, pendingProject: project, draftSource,
+      ...(draftSource === "workbench" && { draft: { text: "New task", nonce: 1 } }) });
+    expect(screen.queryByText("Private.txt")).toBeNull();
+    expect(screen.getByRole("textbox")).toHaveValue(draftSource === "workbench" ? "New task" : "");
+    other.unmount();
+    renderLanding(initial);
+    expect(screen.getByRole("textbox")).toHaveValue("Private draft");
+    expect(screen.getByText("Private.txt")).toBeVisible();
+    expect(onSend).not.toHaveBeenCalled();
+  },
+);
+
+it("首次配置到达时不丢输入，后续明确换默认项目时隔离草稿", () => {
+  function Page({ root }: { root?: string }) {
+    const { props } = useLandingInput(true, root);
+    return <Landing {...props} t={t} appName="Workbench" pendingProject="" branch={null}
+      recentProjects={[]} onPickProject={vi.fn()} onOpenProjectDir={vi.fn()}
+      settings={root == null ? null : { workspaceRoot: root, profiles: [] } as never} streaming={false}
+      onPatchSettings={vi.fn()} onSend={vi.fn()} onStop={vi.fn()} />;
+  }
+  const page = render(<Page />);
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "First draft" } });
+  page.rerender(<Page root="A" />);
+  expect(screen.getByRole("textbox")).toHaveValue("First draft");
+  page.rerender(<Page root="" />);
+  expect(screen.getByRole("textbox")).toHaveValue("");
+  page.rerender(<Page root="A" />);
+  expect(screen.getByRole("textbox")).toHaveValue("First draft");
 });

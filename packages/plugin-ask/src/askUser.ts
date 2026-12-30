@@ -9,7 +9,7 @@
 // drift). Persisted args carry the questions verbatim so replay and the
 // question card render the same content; errors name the failing field only.
 import type { PolicyRule } from "@innocenceharness/harness-permissions";
-import type { Tool } from "@innocenceharness/harness-tools";
+import type { Tool, ToolContext } from "@innocenceharness/harness-tools";
 
 export const ASK_USER_TOOL_NAME = "ask_user";
 
@@ -53,7 +53,8 @@ export type AskUserOutcome =
  * the port must honor the tool-context signal by resolving "skipped" (the
  * real bridge resolves through its own stop/cancel registry as well).
  */
-export type AskUserPort = (questions: AskUserItem[]) => Promise<AskUserOutcome>;
+export type AskUserContext = Pick<ToolContext, "scope" | "signal">;
+export type AskUserPort = (questions: AskUserItem[], context?: AskUserContext) => Promise<AskUserOutcome>;
 
 /** Port used when the host composition provides no question surface. */
 export const unavailableAskUserPort: AskUserPort = async () => ({
@@ -192,20 +193,18 @@ export function formatAskUserAnswers(answers: AskUserAnswerItem[]): string {
     : block;
 }
 
-/** Rejects when the run signal aborts (the executor classifies it "aborted"). */
-function signalAbort(signal: AbortSignal): Promise<never> {
-  return new Promise((_resolve, reject) => {
-    const fail = () => {
-      const err = new Error("运行已中止（询问被取消）");
-      err.name = "AbortError";
-      reject(err);
-    };
-    if (signal.aborted) {
-      fail();
-      return;
-    }
-    signal.addEventListener("abort", fail, { once: true });
-  });
+/** 旧端口可能不监听信号。保留工具侧竞速，所有退出路径都释放监听器。 */
+async function askOnce(port: AskUserPort, questions: AskUserItem[], { scope, signal }: ToolContext) {
+  const aborted = () => new DOMException("Question cancelled", "AbortError");
+  if (signal.aborted) throw aborted();
+  let cancel!: () => void;
+  const stopped = new Promise<never>((_resolve, reject) => { cancel = () => reject(aborted()); });
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return await Promise.race([stopped, port(questions, { scope, signal })]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
 }
 
 export interface AskUserToolOptions {
@@ -271,16 +270,7 @@ export function createAskUserTool(options: AskUserToolOptions): Tool {
       } catch (err) {
         return { content: err instanceof Error ? err.message : String(err), isError: true };
       }
-      let outcome: AskUserOutcome;
-      try {
-        outcome = await Promise.race([
-          options.askUser(questions),
-          signalAbort(ctx.signal),
-        ]);
-      } catch (err) {
-        // 停止/中止：抛出交由执行器归类（parentAborted → outcome "aborted"）。
-        throw err;
-      }
+      const outcome = await askOnce(options.askUser, questions, ctx);
       if (outcome.status === "unavailable") {
         return { content: outcome.error, isError: true };
       }

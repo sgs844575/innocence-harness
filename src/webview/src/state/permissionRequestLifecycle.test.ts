@@ -20,6 +20,32 @@ function deferred<T>() {
 }
 
 describe("PermissionRequestLifecycle", () => {
+  it("补卡中原队列最后一个请求被撤下，保留仍等待的其他快照请求与新请求", async () => {
+    const owner = new PermissionRequestLifecycle();
+    const restoring = deferred<ChatPermissionEvent[]>();
+    owner.upsert("s1", request("old"));
+    const restore = owner.restore("s1", () => restoring.promise);
+    owner.settle("s1", "old");
+    owner.upsert("s1", request("live"));
+    restoring.resolve([request("old"), request("saved")]);
+    await restore;
+    expect(owner.requests("s1").map(item => item.requestId)).toEqual(["live", "saved"]);
+  });
+
+  it("已结束的回复不会由在途审批回放复活，后续草稿同步不受影响", async () => {
+    const owner = new PermissionRequestLifecycle();
+    const restoring = deferred<ChatPermissionEvent[]>();
+    const restore = owner.restore("s1", () => restoring.promise);
+    owner.upsert("s1", request("done"));
+    owner.upsert("s1", request("next"));
+    owner.setNote("s1", "next", "stay");
+    owner.endTurn("s1", "m-done");
+    restoring.resolve([request("done"), { ...request("old"), messageId: "m-done" }]);
+    await restore;
+    expect(owner.requests("s1").map(item => item.requestId)).toEqual(["next"]);
+    expect(owner.snapshot("s1").permissionNotes).toEqual({ next: "stay" });
+  });
+
   it("只保留活跃请求，结算后删除草稿与空会话", () => {
     const owner = new PermissionRequestLifecycle();
     owner.upsert("s1", request("r1"));

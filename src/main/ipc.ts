@@ -20,6 +20,7 @@ import { discoverMcpFile, importMcpServers, parseMcpImport } from "./mcpImport";
 import { authorizeWorkspaceRoot } from "./mcpAuthorization";
 import { TaskIpcChannels } from "../shared/taskIpc";
 import { registerAutomationIpc } from "./automationHostIpc";
+import { registerPendingRequestsIpc } from "./pendingRequestsIpc";
 import { registerBudgetIpc } from "./budgetHostIpc";
 import { broadcastTheme, getTheme, setTheme } from "./theme";
 import * as sessions from "./sessions";
@@ -56,6 +57,7 @@ import {
   deleteChatSession,
   getBackgroundJobs,
   budgetHost,
+  pendingRequests,
 } from "./harnessGlue";
 import type { HarnessSettingsPatch } from "../shared/settingsPatch";
 import { popupMenu } from "./menu";
@@ -281,6 +283,7 @@ export function registerIpcHandlers(): void {
       return session ?? null;
     },
   );
+  registerPendingRequestsIpc(() => getMainWindow()?.webContents, () => pendingRequests);
   registerBudgetIpc(() => getMainWindow()?.webContents, () => budgetHost, () => getBackgroundJobs());
   ipcMain.handle(IPC.sessionDelete, async (_e, id: string) => {
     await deleteChatSession(id);
@@ -359,7 +362,8 @@ export function registerIpcHandlers(): void {
   // 询问卡作答：载荷校验后直达 harnessGlue 的挂起问题注册表（未知 id 幂等）。
   ipcMain.handle(IPC.chatQuestionRespond, async (_e, requestId: string, response: unknown): Promise<void> => {
     if (!isChatQuestionResponse(response)) throw new Error("invalid question response");
-    await respondQuestion(requestId, response);
+    if (typeof requestId !== "string" || !await respondQuestion(requestId, response))
+      throw new Error("Question unavailable");
   });
 
   // 询问卡回放：会话激活时拉取该会话仍挂起的问题卡（切会话回来补卡）。

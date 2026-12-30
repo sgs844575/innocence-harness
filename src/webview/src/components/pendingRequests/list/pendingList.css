@@ -1,0 +1,241 @@
+.pending-list-entry, .pending-requests {
+  --pending-sub: color-mix(in srgb, var(--color-foreground) 74%, var(--color-background));
+  --pending-ink: color-mix(in srgb, var(--color-accent) 45%, var(--color-foreground));
+  --pending-warning: color-mix(in srgb, var(--color-tool-warn) 64%, var(--color-foreground));
+  --pending-inset: var(--space-5);
+  color: var(--color-foreground-strong);
+}
+:is(.pending-list-entry, .pending-requests) svg { flex: none; stroke-width: var(--icon-stroke); }
+.pending-list-entry, .pending-requests button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  text-align: left;
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-small);
+  border-radius: var(--radius-row);
+  transition: color var(--duration-quick), background-color var(--duration-quick);
+}
+.pending-list-entry:focus-visible, .pending-requests button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-accent);
+  outline-offset: var(--focus-ring-offset);
+}
+.pending-list-entry:enabled:hover, .pending-requests button:enabled:hover { background-color: var(--color-hover); }
+.pending-list-entry:enabled:active, .pending-list-entry[aria-expanded=true],
+.pending-requests button:enabled:active, .pending-requests [data-request-serial][aria-busy=true] {
+  background-color: var(--color-selected);
+}
+.pending-list-entry {
+  height: var(--layout-sidebar-row-height);
+  padding-inline: var(--layout-row-padding-inline);
+}
+.pending-list-entry > svg, .pending-requests header > svg { color: var(--pending-sub); }
+.pending-list-entry-text { flex: 1; }
+.pending-mini {
+  flex: none;
+  gap: var(--space-1);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-control-sm);
+}
+.pending-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--space-5);
+  min-height: var(--space-5);
+  padding: 0 var(--layout-capsule-gap);
+  border-radius: var(--radius-pill);
+  color: var(--pending-ink);
+  background: color-mix(in srgb, var(--color-accent) 15%, transparent);
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-emphasis);
+  font-variant-numeric: tabular-nums;
+}
+.pending-overlay { position: fixed; inset: 0; z-index: 60; background: var(--color-markdown-table-backdrop); }
+.pending-requests {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  translate: -50% -50%;
+  z-index: 61;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  width: min(552px, calc(100vw - var(--space-8)));
+  max-height: min(664px, calc(100dvh - var(--space-8)));
+  overflow: hidden;
+  outline: none;
+  background: var(--color-popup);
+  border: var(--border-width-hairline) solid var(--color-border);
+  border-radius: var(--radius-pop);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+  animation: pending-list-enter var(--duration-quick) var(--ease-smooth-out);
+}
+.pending-requests header, .pending-update {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-2);
+}
+.pending-requests header { padding: var(--space-3) var(--pending-inset) var(--space-1); }
+.pending-requests header h2 {
+  font-size: var(--font-size-heading);
+  font-weight: var(--font-weight-emphasis);
+  line-height: var(--line-height-heading);
+}
+.pending-requests header span {
+  margin-left: var(--space-1);
+  font-variant-numeric: tabular-nums;
+  color: var(--pending-sub);
+}
+.pending-requests header button {
+  margin-left: auto;
+  width: var(--layout-control-height);
+  height: var(--layout-control-height);
+  justify-content: center;
+  border-radius: var(--radius-control-sm);
+  color: var(--pending-sub);
+}
+.pending-guide {
+  flex: none;
+  padding: 0 var(--pending-inset) var(--space-3);
+  border-bottom: var(--border-width-hairline) solid var(--color-border);
+  color: var(--pending-sub);
+}
+.pending-update {
+  padding: var(--space-2) var(--pending-inset);
+  background: var(--color-surface);
+  color: var(--pending-warning);
+}
+.pending-requests[aria-busy=true] .pending-update { color: var(--pending-sub); }
+.pending-update > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pending-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 208px;
+  padding: var(--pending-inset);
+  text-align: center;
+  color: var(--pending-sub);
+}
+.pending-empty strong { font-size: var(--font-size-body); color: var(--color-foreground); }
+.pending-empty button { margin-top: var(--space-2); }
+.pending-requests :is(.pending-update, .pending-empty) button {
+  min-height: var(--space-8);
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-width-hairline) solid var(--color-border);
+  background: var(--color-surface);
+  border-radius: var(--radius-control-sm);
+  font-size: var(--font-size-small);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-foreground);
+}
+.pending-requests ul {
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-1) var(--space-2) var(--space-2);
+  scroll-padding: var(--space-2);
+  overscroll-behavior: contain;
+}
+.pending-requests li { position: relative; }
+.pending-requests li + li::before {
+  content: "";
+  position: absolute;
+  inset: 0 var(--space-3) auto;
+  height: var(--border-width-hairline);
+  background: var(--color-hairline);
+  pointer-events: none;
+}
+.pending-requests [data-request-serial] {
+  width: 100%;
+  min-height: var(--space-16);
+  padding: var(--layout-row-padding-inline) var(--space-3);
+  gap: var(--space-3);
+  color: var(--pending-sub);
+}
+.pending-requests [data-request-serial]:focus-visible {
+  background: var(--color-selected);
+  outline-offset: calc(-1 * var(--focus-ring-width));
+}
+.pending-requests [data-request-serial]:disabled { cursor: default; }
+.pending-requests [data-request-serial][aria-busy=false]:disabled { opacity: var(--state-disabled-opacity); }
+.pending-requests :is(.pending-type, .pending-list-summary, .pending-title, .pending-origin) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.pending-requests .pending-type {
+  flex: none;
+  width: 98px;
+  align-self: flex-start;
+  line-height: var(--line-height-body);
+  font-size: var(--font-size-small);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-foreground);
+}
+.pending-requests:lang(zh) .pending-type { width: 68px; }
+.pending-type svg { color: var(--pending-ink); }
+.pending-type[data-kind=permission] svg { color: var(--pending-warning); }
+.pending-requests .pending-list-summary {
+  flex: 1;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
+}
+.pending-title { color: var(--color-foreground-strong); font-weight: var(--font-weight-medium); }
+.pending-title span, .pending-title code, .pending-origin span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pending-title code { max-width: 44%; }
+.pending-title code, .pending-serial { flex: none; font-variant-numeric: tabular-nums; font-family: var(--font-mono); }
+.pending-title code, .pending-origin, .pending-serial {
+  color: var(--pending-sub);
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-meta);
+}
+.pending-requests .pending-origin { gap: var(--layout-capsule-gap); }
+.pending-origin span:first-child { max-width: 35%; }
+.pending-origin i { font-style: normal; }
+.pending-list-spin { animation: pending-list-spin calc(var(--duration-slow) * 2) linear infinite; }
+@media (max-width: 760px) {
+  .titlebar-pending .titlebar-current { padding-left: 0; gap: var(--space-1); }
+  .titlebar-pending .titlebar-current details { margin-left: 0; }
+  .titlebar-pending .titlebar-project { display: none; }
+}
+@media (max-width: 570px) {
+  .titlebar-pending [data-titlebar-commit] {
+    width: var(--space-8);
+    justify-content: center;
+    margin-right: 0;
+    padding-inline: 0;
+  }
+  .titlebar-pending [data-titlebar-commit] svg { display: block; }
+  .titlebar-pending [data-titlebar-commit] span { display: none; }
+  .pending-mini { padding-inline: var(--space-1); }
+  .pending-requests { --pending-inset: var(--space-4); }
+  .pending-requests [data-request-serial] { padding-inline: var(--space-2); gap: var(--space-2); }
+  .pending-requests .pending-type { width: 84px; }
+  .pending-requests:lang(zh) .pending-type { width: 56px; }
+}
+@media (max-width: 430px) {
+  .pending-requests { --pending-inset: var(--space-3); }
+  .pending-requests [data-request-serial] { padding-inline: var(--space-1); gap: var(--layout-capsule-gap); }
+  .pending-requests .pending-type { width: 76px; font-size: var(--font-size-meta); gap: var(--space-1); }
+  .pending-requests .pending-origin { gap: var(--space-1); }
+  .pending-origin span:first-child { max-width: 44%; }
+  .pending-origin span:last-child { flex: 1; }
+}
+@keyframes pending-list-enter { from { opacity: 0; transform: scale(var(--scale-medium)); } }
+@keyframes pending-list-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .pending-requests, .pending-list-spin { animation: none; }
+  .pending-list-entry, .pending-requests button { transition: none; }
+}

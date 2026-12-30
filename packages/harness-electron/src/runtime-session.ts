@@ -26,6 +26,7 @@ export interface RouteBuildContext {
   taskId: string;
   messageId: string;
   origin?: PermissionOrigin;
+  buildSignal?: AbortSignal;
   /** 老提供方没有随请求带回窗口时，只能按本次构建时的服务与模型回填。 */
   meter?: { providerId: string; modelId: string; window?: number; unambiguous: boolean };
 }
@@ -154,6 +155,8 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
       routeId,
       taskId: taskId || undefined,
       messageId,
+      origin: { ...origin },
+      buildSignal: context.buildSignal,
       settings,
       workspaceRoot,
       scope: createExecutionScope("session", undefined, {

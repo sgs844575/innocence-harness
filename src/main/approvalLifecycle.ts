@@ -68,6 +68,8 @@ export async function shutdownPendingAsks(pending: PendingPermissionRegistry, st
 
 interface ApprovalBridge {
   lifecycle?: ApprovalLifecycle;
+  currentSession?(): boolean;
+  refresh?(): void;
   timeoutMs?: number;
   publish(): void;
   dismiss(): void;
@@ -92,7 +94,8 @@ export function awaitApproval(
     owner.stop?.(sessionId);
     return Promise.resolve("deny");
   }
-  if (signal?.aborted || pending.has(requestId) || owner.waiting.has(requestId)) return Promise.resolve("deny");
+  if (signal?.aborted || pending.has(requestId) || owner.waiting.has(requestId) || bridge.currentSession?.() === false)
+    return Promise.resolve("deny");
 
   let resolve!: (answer: Answer) => void;
   const done = new Promise<Answer>((complete) => { resolve = complete; });
@@ -111,7 +114,8 @@ export function awaitApproval(
   };
 
   function current() {
-    return !ended && !interrupted && !signal?.aborted && !closing() && pending.get(requestId) === entry;
+    return !ended && !interrupted && !signal?.aborted && !closing() && pending.get(requestId) === entry &&
+      bridge.currentSession?.() !== false;
   }
 
   function detach() {
@@ -122,6 +126,7 @@ export function awaitApproval(
     if (pending.get(requestId) !== entry) return;
     pending.delete(requestId);
     try { bridge.dismiss(); } catch { /* 窗口已销毁也必须继续结算。 */ }
+    bridge.refresh?.();
   }
 
   function complete(choice: PermissionChoice, note?: string, source?: PermissionSource) {
@@ -193,7 +198,8 @@ export function awaitApproval(
     if (lifecycle) {
       try {
         // 用户停止或超时不能再发布等待记录，关机仍需持久封存未答请求。
-        lease = await lifecycle.open(sessionId, messageId, ask, () => !ended && interrupted !== "cancel");
+        lease = await lifecycle.open(sessionId, messageId, ask,
+          () => !ended && interrupted !== "cancel" && bridge.currentSession?.() !== false);
       } catch {
         complete("deny");
         return;
@@ -205,9 +211,10 @@ export function awaitApproval(
       else complete("deny");
       return;
     }
-    if (signal?.aborted || closing() || pending.has(requestId)) { cancel(); return; }
+    if (signal?.aborted || closing() || pending.has(requestId) || bridge.currentSession?.() === false) { cancel(); return; }
     pending.set(requestId, entry);
-    try { bridge.publish(); } catch { cancel(); }
+    try { bridge.publish(); } catch { /* 窗口重建后可从原表回放，推送失败不是用户拒绝。 */ }
+    bridge.refresh?.();
   }
 
   owner.waiting.set(requestId, { sessionId, done, interrupt });

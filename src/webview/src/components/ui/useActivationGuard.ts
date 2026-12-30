@@ -6,7 +6,7 @@ export function useActivationPointer() {
   useLayoutEffect(() => () => active.current?.abort(), []);
   return (event: Activation<HTMLElement>) => {
     if (event.detail !== 1 || event.button !== 0 || !(event.target instanceof Element) ||
-        (event.target !== event.currentTarget && !event.target.closest("button"))) return;
+        (event.target !== event.currentTarget && !event.target.closest("button, [data-pending-overlay]"))) return;
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;

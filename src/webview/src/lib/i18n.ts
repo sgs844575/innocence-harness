@@ -20,6 +20,9 @@ import { automationHistoryEnUS, automationHistoryZhCN } from "./automationHistor
 import { budgetChatEnUS, budgetChatZhCN } from "./budgetChatI18n";
 import { budgetJobsEnUS, budgetJobsZhCN } from "./budgetJobsI18n";
 import { budgetDialogEnUS, budgetDialogZhCN } from "./budgetDialogI18n";
+import { pendingSourceEnUS, pendingSourceZhCN } from "./pendingSourceI18n";
+import { pendingCardEnUS, pendingCardZhCN } from "./pendingCardI18n";
+import { pendingListEnUS, pendingListZhCN } from "./pendingListI18n";
 import { pendingRecoveryEnUS, pendingRecoveryZhCN } from "./pendingRecoveryI18n";
 import { forkEn, forkZh } from "./forkI18n";
 import { documentEnUS, documentZhCN } from "./documentI18n";
@@ -37,6 +40,9 @@ export const zhCN: Dict = {
   ...budgetChatZhCN,
   ...budgetJobsZhCN,
   ...budgetDialogZhCN,
+  ...pendingSourceZhCN,
+  ...pendingCardZhCN,
+  ...pendingListZhCN,
   ...pendingRecoveryZhCN,
   ...modelCostZh,
   ...forkZh,
@@ -708,6 +714,9 @@ export const enUS: Dict = {
   ...budgetChatEnUS,
   ...budgetJobsEnUS,
   ...budgetDialogEnUS,
+  ...pendingSourceEnUS,
+  ...pendingCardEnUS,
+  ...pendingListEnUS,
   ...pendingRecoveryEnUS,
   ...modelCostEn,
   ...forkEn,

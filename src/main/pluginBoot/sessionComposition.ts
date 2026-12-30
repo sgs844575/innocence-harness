@@ -11,6 +11,7 @@ import path from "node:path";
 import os from "node:os";
 import {
   loadInnocenceConfig,
+  type PermissionOrigin,
   type InnocenceConfig,
 } from "@innocenceharness/harness-permissions";
 import { projectRulesPlugin } from "./projectRules";
@@ -132,7 +133,7 @@ export interface SessionCompositionOptions {
    * （同意卡归属该会话）。缺省或无身份 = 不注入，url 服务器匿名连接。
    */
   createMcpAuthorizer?: (
-    identity: ComposeSessionIdentity,
+    identity: ComposeSessionIdentity & { build?: AuthorizationBuild },
   ) => (server: { name: string; url: string; oauth?: ServerAuthorizationConfig }) => Promise<McpAuthorizationOutcome>;
   /**
    * Reads one session's cumulative token usage from the host session store
@@ -155,6 +156,12 @@ export interface SessionCompositionOptions {
    * always runs at session unwind.
    */
   isHostShuttingDown?: () => boolean;
+}
+
+interface AuthorizationBuild {
+  messageId: string;
+  origin?: PermissionOrigin;
+  signal?: AbortSignal;
 }
 
 /** Identity of the route session a composePlugins call assembles for. */
@@ -195,6 +202,7 @@ export interface SessionComposition {
       workbenchFocus?: () => WorkbenchFocusInput | undefined;
       /** A:58：武装会话（后台作业）的写隔离面（EnterWorktree + 围栏）。 */
       backgroundIsolation?: boolean;
+      authorization?: AuthorizationBuild;
     },
   ): Promise<SessionPlugin[]>;
   /**
@@ -929,6 +937,7 @@ export function createSessionComposition(
         isolatedWorktree?: boolean;
         workbenchFocus?: () => WorkbenchFocusInput | undefined;
         backgroundIsolation?: boolean;
+        authorization?: AuthorizationBuild;
       },
     ): Promise<SessionPlugin[]> {
       const boot = await ensureBoot();
@@ -1027,7 +1036,8 @@ export function createSessionComposition(
       // MCP 授权端口：绑定当次路由会话身份（同意卡归属）；无身份/未注入
       // 工厂时保持 undefined，url 服务器匿名连接（行为与此前一致）。
       const mcpAuthorizeServer = sessionIdentity && options.createMcpAuthorizer
-        ? options.createMcpAuthorizer(sessionIdentity)
+        ? options.createMcpAuthorizer(sessionSurface?.authorization
+          ? { ...sessionIdentity, build: sessionSurface.authorization } : sessionIdentity)
         : undefined;
       const bundleAgents = await collectBundleAgents(sessionEntries.flatMap((entry) => {
         const dir = ecosystemDirs.get(entry.id);

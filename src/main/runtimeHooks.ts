@@ -26,6 +26,7 @@ import { awaitApproval, type ApprovalLifecycle } from "./approvalLifecycle";
 import { appendSubagentHistoryEvent } from "./subagentHistoryStore";
 import { createSubagentPrechecks } from "./subagentPrecheck";
 import { createToolPermissionReceipts } from "./toolPermissionReceipts";
+import type { PendingRequestsHost } from "./pendingRequestsHost";
 export type { PendingPermission, PendingPermissionRegistry } from "./permissionActions";
 export { cancelPendingAsks, shutdownPendingAsks } from "./approvalLifecycle";
 import type { DesktopNotifyKind } from "./desktopNotify";
@@ -59,15 +60,19 @@ export function createRuntimeHooks(
   permissionRoot?: (sessionId: string) => string | undefined,
   provisional?: (sessionId: string, messageId: string) => boolean,
   lifecycle?: ApprovalLifecycle,
+  requests?: PendingRequestsHost,
 ): RuntimeHooks {
   const receipts = createToolPermissionReceipts();
   const children = createSubagentPrechecks();
   return {
     onSubagentLifecycle: (event) => {
+      requests?.origins.child(event);
       appendSubagentHistoryEvent(sessions.sessionSubagentHistoryFile(event.parentSessionId), event, Date.now());
       send(IPC.subagentLifecycle, children.live(event));
     },
-    onPermission: (sessionId, messageId, { id, origin, resolution, invocationId, toolName }) => {
+    onPermission: (sessionId, messageId, event) => {
+      requests?.origins.record(sessionId, messageId, event);
+      const { id, origin, resolution, invocationId, toolName } = event;
       // 子代理工具结果走独立的生命周期通道，不能按同名调用关联到父会话。
       if (origin?.kind === "subagent") {
         if (resolution.precheck) children.decided(sessionId, origin.childId, invocationId, toolName, resolution.precheck);
@@ -109,6 +114,7 @@ export function createRuntimeHooks(
       if (normalized.type === "toolCall") {
         receipts.begin(sessionId, messageId, normalized.id, normalized.invocationId);
       } else {
+        requests?.origins.finish(sessionId, normalized.invocationId);
         const receipt = receipts.take(sessionId, messageId, normalized.toolCallId, normalized.invocationId);
         precheck = receipt?.precheck;
         if (receipt?.source) {
@@ -139,6 +145,7 @@ export function createRuntimeHooks(
       send(IPC.chatThinking, { sessionId, messageId, delta });
     },
     onCompleted: (sessionId, messageId, completion) => {
+      requests?.origins.done(sessionId, messageId);
       receipts.clear(sessionId, messageId);
       markObservedReplyCompleted(messageId, completion.aborted || completion.finishReason === "aborted");
       if (completion.aborted || completion.finishReason === "error") {
@@ -175,6 +182,7 @@ export function createRuntimeHooks(
       send(IPC.chatContextUsage, { sessionId, snapshot: metered } satisfies ChatContextUsageEvent);
     },
     onError: (sessionId, messageId, error) => {
+      requests?.origins.done(sessionId, messageId);
       // 入账前的失败由清单接管。此时不存在可终止的回复，不能误关另一轮的审批。
       if (provisional?.(sessionId, messageId)) return;
       receipts.clear(sessionId, messageId);
@@ -207,6 +215,8 @@ export function createRuntimeHooks(
       if (!target.ok) event.ruleUnavailable = target.reasonCode;
       return awaitApproval(pendingAsks, event, ask, {
         lifecycle,
+        currentSession: requests?.bind(sessionId),
+        refresh: requests?.refresh,
         timeoutMs: questionAutoContinue?.() === true ? QUESTION_AUTO_CONTINUE_TIMEOUT_MS : undefined,
         publish() {
           send(IPC.chatPermission, event);

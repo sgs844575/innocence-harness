@@ -133,6 +133,9 @@ export interface PluginFactoryContext {
   taskId?: string;
   /** Id of the message/turn that triggered this session build. */
   messageId: string;
+  /** 仅在组装阶段发起交互时使用。工具调用始终使用自己的取消信号。 */
+  buildSignal?: AbortSignal;
+  origin?: PermissionOrigin;
   /** Settings value this session is built under (settings() at build time). */
   settings: HarnessSettings;
   /** Resolved workspace root (never empty; falls back to process.cwd()). */

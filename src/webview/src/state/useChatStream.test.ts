@@ -630,6 +630,30 @@ describe("useChatStream 分叉切口", () => {
 });
 
 describe("useChatStream 权限请求", () => {
+  it("同一请求响应中重复操作、落定后的旧选择均不再提交", async () => {
+    const response = deferred<PermissionResult>();
+    bridge.respondChatPermission.mockReturnValueOnce(response.promise);
+    bridge.chatPendingPermissions.mockResolvedValue([permission("same")]);
+    const { result } = mount();
+    await waitFor(() => expect(result.current.permission).toBeTruthy());
+    const submit = result.current.respondPermission;
+    const first = submit("same", "allow");
+    await submit("same", "deny");
+    await act(async () => { response.resolve({ ok: true }); await first; });
+    await submit("same", "allowSession");
+    expect(bridge.respondChatPermission).toHaveBeenCalledOnce();
+  });
+
+  it("审批 IPC 失败保留拒绝原文并显式报告响应失败", async () => {
+    bridge.respondChatPermission.mockRejectedValueOnce(new Error("private"));
+    bridge.chatPendingPermissions.mockResolvedValue([permission("note")]);
+    const { result } = mount();
+    await waitFor(() => expect(result.current.permission).toBeTruthy());
+    act(() => result.current.setPermissionNote("note", "keep"));
+    await expect(result.current.respondPermission("note", "deny")).resolves.toEqual({ ok: false, reasonCode: "writeFailed" });
+    expect(result.current.permissionNotes).toEqual({ note: "keep" });
+  });
+
   it("切会话回来只恢复仍有效的同一请求，并保留它的附注和拒绝编辑状态", async () => {
     const first = permission("r1");
     const second = permission("r2");
@@ -884,6 +908,84 @@ describe("useChatStream 权限请求", () => {
     await act(async () => { await result.current.respondPermission("legacy", "allowSession"); });
     expect(bridge.respondChatPermission).toHaveBeenCalledWith("legacy", "allowSession", undefined);
     expect(result.current.pendingPermissions).toEqual([]);
+  });
+});
+
+describe("等待用户回答的原卡", () => {
+  const old = { sessionId: "s1", requestId: "before", messageId: "prior" };
+  const next = { sessionId: "s1", requestId: "new", messageId: "reply" };
+  const send = (event: typeof old) => act(() => bridge.onChatQuestion.mock.calls[0]![0](event));
+  const settle = (event: { sessionId?: string; requestId: string }) =>
+    act(() => bridge.onChatQuestionSettled.mock.calls[0]![0](event));
+  it.each([true, false])("父轮结束不能撤销异步子请求，结束时回读中 %s", async early => {
+    const child = { ...old, origin: { kind: "subagent", childId: "live" } } as const;
+    const approval = { ...permission("child"), origin: child.origin, messageId: old.messageId };
+    const late = deferred<unknown[]>();
+    const saved = deferred<ChatPermissionEvent[]>();
+    bridge.listPendingQuestions.mockReturnValueOnce(late.promise);
+    bridge.chatPendingPermissions.mockReturnValueOnce(saved.promise);
+    const { result } = mount();
+    const end = () => act(() => bridge.onChatDone.mock.calls[0]![0](old));
+    if (early) end();
+    await act(async () => { late.resolve([child]); saved.resolve([approval]); });
+    if (!early) end();
+    expect(result.current.permission).toEqual(approval);
+    expect(result.current.question).toEqual(child);
+    settle(child);
+    expect(result.current.question).toBeNull();
+  });
+
+  it("接入活卡清单时，不根据完成事件推测来源不明的卡已撤下", async () => {
+    window.innocencecode = { ...window.innocencecode, listPendingRequests: vi.fn() };
+    bridge.listPendingQuestions.mockResolvedValueOnce([old]);
+    const { result } = mount();
+    await waitFor(() => expect(result.current.question).toEqual(old));
+    act(() => bridge.onChatError.mock.calls[0]![0]({ ...old, error: "failed" }));
+    expect(result.current.question).toEqual(old);
+    settle(old);
+    expect(result.current.question).toBeNull();
+  });
+
+  it("实时问题先到，慢回放不覆盖，跨会话同编号落定不误清", async () => {
+    const late = deferred<unknown[]>();
+    bridge.listPendingQuestions.mockReturnValueOnce(late.promise);
+    const { result } = mount();
+    send(next);
+    await act(async () => late.resolve([old]));
+    expect(result.current.question).toEqual(next);
+    settle({ ...next, sessionId: "other" });
+    expect(result.current.question).toEqual(next);
+    settle({ requestId: next.requestId });
+    expect(result.current.question).toBeNull();
+  });
+
+  it.each(["settled", "done", "error", "foreign"])("在途回放忽略撤回、已结束或不同会话的卡 %s", async reason => {
+    const late = deferred<unknown[]>();
+    bridge.listPendingQuestions.mockReturnValueOnce(late.promise);
+    const { result } = mount();
+    if (reason === "settled") settle(old);
+    if (reason === "done") act(() => bridge.onChatDone.mock.calls[0]![0](old));
+    if (reason === "error") act(() => bridge.onChatError.mock.calls[0]![0]({ ...old, error: "stopped" }));
+    await act(async () => late.resolve([reason === "foreign" ? { ...old, sessionId: "other" } : old]));
+    expect(result.current.question).toBeNull();
+  });
+
+  it("提问 IPC 失败不能当作成功，重试回执也不能清掉下一张卡", async () => {
+    const late = deferred<void>();
+    bridge.listPendingQuestions.mockResolvedValueOnce([old]);
+    bridge.respondChatQuestion.mockRejectedValueOnce(new Error("private")).mockReturnValueOnce(late.promise);
+    const { result } = mount();
+    await waitFor(() => expect(result.current.question).toEqual(old));
+    const respond = result.current.respondQuestion;
+    await expect(respond(old.requestId, null)).rejects.toThrow();
+    expect(result.current.question).toEqual(old);
+    const pending = respond(old.requestId, null);
+    settle(old);
+    send(next);
+    await act(async () => { late.resolve(); await pending; });
+    expect(result.current.question).toEqual(next);
+    await expect(respond(old.requestId, null)).rejects.toThrow();
+    expect(bridge.respondChatQuestion).toHaveBeenCalledTimes(2);
   });
 });
 

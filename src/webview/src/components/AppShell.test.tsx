@@ -146,3 +146,40 @@ describe("AppShell", () => {
     removeListener.mockRestore();
   });
 });
+
+it("辅助原卡所在抽屉限制焦点，输入法、弹层或已消费的取消键不关闭抽屉", () => {
+  setViewportWidth(760);
+  const close = vi.fn();
+  renderShell({ dock: <button type="button">Auxiliary</button>, dockOpen: true, onCloseRequestDrawer: close });
+  const key = screen.getByText("Auxiliary");
+  expect(screen.getByRole("main", { hidden: true })).toHaveAttribute("inert");
+  expect(fireEvent.keyDown(key, { key: "Tab" })).toBe(false);
+  fireEvent.keyDown(key, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(key, { key: "Escape", repeat: true });
+  expect(close).not.toHaveBeenCalled();
+  const prompt = render(<div role="dialog" data-pending-requests=""><button>Return</button></div>);
+  fireEvent.keyDown(screen.getByText("Return"), { key: "Escape" });
+  expect(close).not.toHaveBeenCalled();
+  prompt.unmount();
+  fireEvent.keyDown(key, { key: "Escape" });
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("隐藏的常驻菜单不拦截辅助抽屉取消键，遮罩关闭后的第二击不会落入主区", () => {
+  setViewportWidth(760);
+  const close = vi.fn(), send = vi.fn();
+  renderShell({
+    dock: <button type="button">Auxiliary</button>, dockOpen: true, onCloseRequestDrawer: close,
+    main: () => <><div role="menu" hidden /><button onClick={send}>Send</button></>,
+    overlay: <div data-pending-overlay="" data-testid="overlay" />,
+  });
+  fireEvent.keyDown(screen.getByText("Auxiliary"), { key: "Escape" });
+  expect(close).toHaveBeenCalledOnce();
+  for (const id of ["overlay", "review-drawer-shade"]) {
+    fireEvent.click(screen.getByTestId(id), { detail: 1 });
+    fireEvent.click(screen.getByText("Send"), { detail: 2 });
+    expect(send).not.toHaveBeenCalled();
+  }
+  fireEvent.click(screen.getByText("Send"), { detail: 1 });
+  expect(send).toHaveBeenCalledOnce();
+});

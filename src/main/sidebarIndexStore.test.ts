@@ -152,3 +152,16 @@ describe("sidebar index migration", () => {
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(previous);
   });
 });
+
+it("聚合大量活卡直接读取最新归档状态，无需复制整个侧栏", () => {
+  const store = createSidebarIndexStore(dir, sessions);
+  const whole = store.getSidebarState;
+  let reads = 0;
+  store.getSidebarState = () => { reads++; return whole(); };
+  expect(store.isArchived("s-alpha")).toBe(false);
+  store.archiveSession("s-alpha", true);
+  for (let i = 0; i < 124; i++) expect(store.isArchived("s-alpha")).toBe(true);
+  expect(store.isArchived("s-beta")).toBe(false);
+  expect(store.isArchived("unknown")).toBe(false);
+  expect(reads).toBe(0);
+});
