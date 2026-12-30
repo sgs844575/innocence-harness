@@ -43,6 +43,7 @@ const runningRun: SubagentRun = {
   description: "定位 Write 渲染",
   prompt: "去查代码",
   status: "running",
+  canCancel: true,
   text: "正在读取文件……",
   entries: [{ kind: "tool", tool: { name: "Read", phase: "call", at: 1100 } }],
   startedAt: 1000,
@@ -137,10 +138,10 @@ describe("RightDock 两行页签头", () => {
     expect(tabs.map((tab) => tab.textContent)).toEqual([
       "capsule.changes",
       "capsule.process",
-      "capsule.subagents",
+      "subagent.agents",
       "dock.tile.terminal",
     ]);
-    expect(within(tablist).getByRole("tab", { name: "capsule.subagents" }).getAttribute("aria-selected")).toBe("true");
+    expect(within(tablist).getByRole("tab", { name: "subagent.agents" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.click(within(tablist).getByRole("tab", { name: "capsule.changes" }));
     fireEvent.click(within(tablist).getByRole("tab", { name: "capsule.process" }));
     expect(onNewTab.mock.calls).toEqual([["review"], ["todo"]]);
@@ -153,7 +154,7 @@ describe("RightDock 两行页签头", () => {
     );
     expect(screen.getByRole("tab", { name: /capsule.changes/ }).textContent).toContain("2");
     expect(screen.getByRole("tab", { name: "capsule.process" }).textContent).toBe("capsule.process");
-    expect(screen.getByRole("tab", { name: "capsule.subagents" }).textContent).toBe("capsule.subagents");
+    expect(screen.getByRole("tab", { name: "subagent.agents" }).textContent).toBe("subagent.agents");
     expect(screen.getByRole("tab", { name: /dock.tile.terminal/ }).textContent).toContain("3");
   });
 
@@ -246,24 +247,24 @@ describe("RightDock 进程标签", () => {
 describe("RightDock 子代理标签", () => {
   it("空态文案", () => {
     render(<RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents" />);
-    expect(screen.getByText("dock.empty")).toBeTruthy();
+    expect(screen.getByText("subagent.none")).toBeTruthy();
   });
 
-  it("列表视图：运行前缀 + 两行文案 + 无卡片底色的列表行 + 活跃计数", () => {
+  it("列表视图：真实名称、编号、摘要与状态分列，平铺和活跃计数保持", () => {
     const { container } = render(
       <RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents" runs={[runningRun]} />,
     );
     const row = screen.getByText("定位 Write 渲染").closest("div")!;
-    expect(screen.getByText(/capsule\.subagents\.elapsed/)).toBeTruthy();
-    expect(screen.queryByText("explore")).toBeNull();
-    expect(screen.queryByText(/dock\.status\.running/)).toBeNull();
+    expect(screen.getByTestId("subagent-duration")).toBeTruthy();
+    expect(screen.getByText("explore")).toBeTruthy();
+    expect(screen.getByText("#00C1")).toBeTruthy();
+    expect(screen.getByText("subagent.progress")).toBeTruthy();
     expect(container.querySelector(".line-clamp-2")).toBeNull();
-    expect(row.className).toContain("min-h-(--space-8)");
-    expect(row.className).toContain("text-(length:--font-size-small)");
-    expect(row.className).toContain("text-(--color-muted)");
+    expect(row.className).toContain("hover:bg-(--color-hover)");
+    expect(screen.getByText("定位 Write 渲染").className).toContain("text-(length:--font-size-small)");
     expect(row.className).not.toContain("bg-(--color-raised)");
     expect(row.className).not.toContain("rounded-(--radius-control)");
-    expect(within(screen.getByRole("tab", { name: /capsule.subagents/ })).getByText("1")).toBeTruthy();
+    expect(within(screen.getByRole("tab", { name: /subagent.agents/ })).getByText("1")).toBeTruthy();
   });
 
   it("运行行唯一控制是停止，回调走 subagent:cancel 宿主入口且没有暂停/恢复", () => {
@@ -272,13 +273,13 @@ describe("RightDock 子代理标签", () => {
       <RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents"
         runs={[runningRun]} onCancelRun={onCancelRun} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "capsule.stop 定位 Write 渲染" }));
+    fireEvent.click(screen.getByTestId("subagent-stop"));
     expect(onCancelRun).toHaveBeenCalledWith("c1");
     expect(screen.queryByText("capsule.subagents.pause")).toBeNull();
     expect(screen.queryByText(/恢复/)).toBeNull();
   });
 
-  it("列表主视图：只展示进行中的子代理（倒序），终态全部收进「查看全部」行", () => {
+  it("列表主视图：进行中的子代理倒序，三条以内的归档直接展示", () => {
     const oldRunning: SubagentRun = { ...runningRun, childId: "c_older", description: "较早存活", startedAt: 1000 };
     const newRunning: SubagentRun = { ...runningRun, childId: "c_newer", description: "较新存活", startedAt: 2000 };
     const oldDone: SubagentRun = { ...doneRun, childId: "d_older", description: "较早完成", startedAt: 3000 };
@@ -295,18 +296,14 @@ describe("RightDock 子代理标签", () => {
       <RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents"
         runs={[oldRunning, oldDone, newRunning, newFailed]} />,
     );
-    expect(screen.getByText("dock.subagents.runningGroup")).toBeTruthy();
-    // 终态不出现在主列表，也不出该组标题。
-    expect(screen.queryByText("dock.subagents.completedGroup")).toBeNull();
-    expect(screen.queryByText("较早完成")).toBeNull();
-    expect(screen.queryByText("较新失败")).toBeNull();
+    expect(screen.getByText("subagent.liveTitle")).toBeTruthy();
+    expect(screen.getByText("subagent.archiveTitle").parentElement).toHaveTextContent("2");
+    expect(screen.getByText("较早完成")).toBeTruthy();
+    expect(screen.getByText("较新失败")).toBeTruthy();
     // 组内倒序：较新存活在较早存活之前。
     const order = [screen.getByText("较新存活"), screen.getByText("较早存活")];
     expect(order[0]!.compareDocumentPosition(order[1]!) & 4).toBeTruthy();
-    // 「查看全部」行携带终态计数 2。
-    const viewAll = screen.getByRole("button", { name: /dock\.subagents\.viewAll/ });
-    expect(viewAll.textContent).toContain("2");
-    expect(viewAll.className).toContain("text-(--color-accent)");
+    expect(screen.queryByTestId("subagent-archive")).toBeNull();
   });
 
   it("「查看全部」进入归档视图：终态倒序（含各自状态标），返回钮回主列表", () => {
@@ -321,29 +318,33 @@ describe("RightDock 子代理标签", () => {
       error: "出错了",
       startedAt: 4000,
     };
+    const runs = [runningRun, oldDone, newFailed, { ...doneRun, childId: "d3", description: "更早记录" },
+      { ...doneRun, childId: "d4", description: "最早记录", startedAt: 1 }];
     const { rerender } = render(
       <RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents"
-        runs={[runningRun, oldDone, newFailed]} subagentsArchive={false} onSubagentsArchive={onSubagentsArchive} />,
+        runs={runs} subagentsArchive={false} onSubagentsArchive={onSubagentsArchive} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /dock\.subagents\.viewAll/ }));
+    expect(screen.queryByText("最早记录")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "subagent.archiveAll" }));
     expect(onSubagentsArchive).toHaveBeenCalledWith(true);
     // 归档视图：终态倒序（新→旧），失败/完成各自状态标在行内。
     rerender(
       <RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents"
-        runs={[runningRun, oldDone, newFailed]} subagentsArchive onSubagentsArchive={onSubagentsArchive} />,
+        runs={runs} subagentsArchive onSubagentsArchive={onSubagentsArchive} />,
     );
-    expect(screen.getByText("dock.subagents.completedGroup")).toBeTruthy();
+    expect(screen.getByText("subagent.archived")).toBeTruthy();
+    expect(screen.getByText("最早记录")).toBeTruthy();
     // 主列表的运行组标题不再渲染（归档视图不混排存活行）。
-    expect(screen.queryByText("dock.subagents.runningGroup")).toBeNull();
+    expect(screen.queryByText("subagent.liveTitle")).toBeNull();
     expect(screen.queryByText("定位 Write 渲染")).toBeNull();
     const order = [screen.getByText("较新失败"), screen.getByText("较早完成")];
     expect(order[0]!.compareDocumentPosition(order[1]!) & 4).toBeTruthy();
     const failedRow = screen.getByText("较新失败").closest("div")!;
     const completedRow = screen.getByText("较早完成").closest("div")!;
-    expect(within(failedRow).getByText(/dock\.status\.failed.*time\./)).toBeTruthy();
-    expect(within(completedRow).getByText(/dock\.status\.completed.*time\./)).toBeTruthy();
-    expect(screen.queryByText("explore")).toBeNull();
-    fireEvent.click(screen.getByLabelText("dock.back"));
+    expect(within(failedRow).getByText("subagent.failed")).toBeTruthy();
+    expect(within(completedRow).getByText("subagent.completed")).toBeTruthy();
+    expect(within(completedRow).getByText("explore")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("subagent-archive-back"));
     expect(onSubagentsArchive).toHaveBeenCalledWith(false);
   });
 
@@ -351,13 +352,12 @@ describe("RightDock 子代理标签", () => {
     const { rerender } = render(
       <RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents" runs={[doneRun]} />,
     );
-    // 只有终态：主列表空态提示 + 「查看全部」入口。
-    expect(screen.getByText("dock.subagents.liveEmpty")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /dock\.subagents\.viewAll/ })).toBeTruthy();
+    expect(screen.getByText("subagent.noLive")).toBeTruthy();
+    expect(screen.getByText("subagent.archiveTitle")).toBeTruthy();
     rerender(<RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents" runs={[]} />);
     // 完全无运行：整体空态，无「查看全部」。
-    expect(screen.getByText("dock.empty")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /dock\.subagents\.viewAll/ })).toBeNull();
+    expect(screen.getByText("subagent.none")).toBeTruthy();
+    expect(screen.queryByTestId("subagent-archive")).toBeNull();
   });
 
   it("点击卡片进入对话视图；对话视图含 Markdown 正文 + prompt + 工具轨迹，返回钮回列表", () => {
@@ -368,13 +368,13 @@ describe("RightDock 子代理标签", () => {
     );
     expect(container.textContent).toContain("结论全文");
     expect(screen.getByText("去查代码")).toBeTruthy();
-    const elapsed = screen.getByText(/capsule\.subagents\.elapsed/);
+    const elapsed = screen.getByTestId("subagent-duration");
     expect(elapsed.className).toContain("text-(length:--font-size-meta)");
-    expect(screen.queryByText(/dock\.status\.completed/)).toBeNull();
+    expect(screen.getByText("subagent.completed")).toBeTruthy();
     // 工具轨迹动词走 i18n（verbKeyFor），不再裸显原始工具名。
     expect(screen.getByText("tool.verb.read")).toBeTruthy();
     expect(screen.queryByText("Read")).toBeNull();
-    fireEvent.click(screen.getByLabelText("dock.back"));
+    fireEvent.click(screen.getByTestId("subagent-detail-back"));
     expect(onSelect).toHaveBeenCalledWith(null);
   });
 
@@ -482,7 +482,7 @@ describe("RightDock 子代理标签", () => {
         selectedChildId="c3" />,
     );
     expect(container.textContent).toContain("模型失败");
-    expect(screen.getByText(/capsule\.subagents\.elapsed/)).toBeTruthy();
+    expect(screen.getByTestId("subagent-duration")).toBeTruthy();
   });
 
   it("正文按段与工具轨迹穿插（text 条目），末个正文帧带 hover 复制 + 时间戳", () => {
@@ -528,7 +528,7 @@ describe("RightDock 子代理标签", () => {
       <RightDock {...baseProps} t={t} tabs={[subagentsTab]} activeTabId="subagents" runs={[run]} selectedChildId="c2" />,
     );
     // 会话列：初始 prompt 气泡（无包装）+ 每个 chunk 的间距包装层。
-    const children = [...container.querySelector(".px-3.py-4")!.children];
+    const children = [...container.querySelector('[data-testid="subagent-timeline"]')!.children];
     expect(children[0]!.className).not.toContain("mt-");
     expect(children[1]!.className).toContain("mt-8"); // 思考（跟在初始 prompt 气泡后）
     expect(children[2]!.className).toContain("mt-4"); // 工具组
@@ -589,7 +589,7 @@ describe("RightDock 子代理标签", () => {
         runs={[runningRun]} selectedChildId="missing" />,
     );
     expect(screen.getByText("定位 Write 渲染")).toBeTruthy();
-    expect(screen.queryByLabelText("dock.back")).toBeNull();
+    expect(screen.queryByTestId("subagent-detail-back")).toBeNull();
   });
 });
 

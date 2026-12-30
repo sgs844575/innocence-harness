@@ -30,6 +30,7 @@ export {
   type SubagentRunRegistry,
 } from "./run-registry";
 export { AgentsPlugin, type AgentDef, type AgentsService } from "./agents";
+export { safeSubagentSummary } from "./run-owner";
 export {
   PARKED_CHILD_LIMIT,
   SUBAGENT_CONCURRENCY,

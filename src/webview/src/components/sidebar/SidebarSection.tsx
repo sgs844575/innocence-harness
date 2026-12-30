@@ -25,7 +25,7 @@ export function SidebarSection({
           bare ? "py-1" : "h-(--layout-sidebar-section-height)"
         }`}
       >
-        <h3 className="min-w-0 flex-1 truncate px-(--layout-row-padding-inline) text-(length:--font-size-body) font-(--font-weight-medium) text-(--color-text-tertiary)">
+        <h3 className="min-w-0 flex-1 truncate px-2 text-(length:--font-size-small) font-(--font-weight-medium) text-(--color-text-secondary)">
           {title}
         </h3>
         {actions}

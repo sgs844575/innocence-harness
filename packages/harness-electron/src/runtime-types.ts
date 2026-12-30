@@ -86,7 +86,7 @@ export interface RuntimeHooks {
   onCompleted(sessionId: string, messageId: string, completion: TurnCompletion): void;
   onError(sessionId: string, messageId: string, error: string): void;
   /** Optional host-neutral child-agent lifecycle sink. */
-  onSubagentLifecycle?(event: SubagentLifecycleEvent): void;
+  onSubagentLifecycle?(event: SubagentLifecycleEvent, canCancel?: boolean): void;
   /** 主路由上下文计量快照（已富化：会话级缓存累计 + contextWindow）。 */
   onContextUsage?(sessionId: string, snapshot: MeteredSnapshot): void;
   /** Ask the user about a tool call; resolves with their choice. */

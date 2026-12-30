@@ -20,6 +20,7 @@ import type {
 import { INHERITED_CONTEXT_BRIEFING, sanitizeInheritedHistory } from "./subagent";
 import { summarizeToolTitle } from "./tool-summary";
 import { createRunRegistry, type SubagentRunRecord } from "./run-registry";
+import { bindRun, canResume, runOwner, taskSummary, type RunOwner } from "./run-owner";
 
 // Services are typed on `Context` through declaration merging by their
 // publisher (kernel ServiceTable contract). The member is live only while the
@@ -89,6 +90,7 @@ export interface SpawnerSessionInput {
   description?: string;
   /** Agent preset id spawning this child (shown in lifecycle projections). */
   agentType?: string;
+  displayName?: string;
   /** Optional lifecycle observer local to this spawn. */
   onLifecycle?: (event: SubagentLifecycleEvent) => void;
   signal?: AbortSignal;
@@ -188,7 +190,7 @@ export interface SpawnerService {
    */
   wait(runId: string, timeoutMs?: number): Promise<SubagentRunInfo>;
   /** Aborts a live run by id; returns its snapshot. Unknown runId throws. */
-  cancel(runId: string): SubagentRunInfo;
+  cancel(runId: string, parentInvocationId?: string): SubagentRunInfo;
   /** Takes the pending per-run progress notes (auto-report channel). */
   drainProgress(): string[];
 }
@@ -270,8 +272,7 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
   /** Completed child sessions parked for resume (own full history). */
   interface ParkedChild {
     child: SpawnerChildSession;
-    agentType?: string;
-    description: string;
+    owner: RunOwner;
   }
   const parkedChildren = new Map<string, ParkedChild>();
   const disposeQuietly = (child: SpawnerChildSession) =>
@@ -295,11 +296,11 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
   const settleChild = (
     childId: string,
     child: SpawnerChildSession,
-    entry: Pick<ParkedChild, "agentType" | "description">,
+    owner: RunOwner,
     record: SubagentRunRecord,
   ): Promise<void> => {
     if (record.info.status === "completed") {
-      parkChild(childId, { child, ...entry });
+      parkChild(childId, { child, owner });
       return Promise.resolve();
     }
     return disposeQuietly(child);
@@ -329,6 +330,7 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
       // Registry mirror: every lifecycle event keeps the queryable run
       // info current; detached runs additionally queue progress notes.
       record.info.status = event.status;
+      if (event.phase) record.info.phase = event.phase;
       if (event.tool) {
         if (event.tool.phase === "call") record.info.toolCalls += 1;
         record.info.lastActivity = `tool ${event.tool.name} ${event.tool.phase}`;
@@ -378,7 +380,7 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
     identity: ExecutionScopeIdentity;
   }): Promise<SubagentResult> => {
     const { emit, record, child, prompt, signal, identity } = params;
-    emit({ status: "running" });
+    emit({ status: "running", phase: "running" });
     let childFailed = false;
     // Assistant text since the last boundary: deltas stream out as they
     // arrive, but the segment is also closed as a persisted textSegment
@@ -509,8 +511,9 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
 
     const promise = (async (): Promise<SubagentResult> => {
       const parent = input.parentScope;
-      const parentSessionId = parent?.sessionId ?? input.sessionId ?? "";
-      const description = input.description ?? "";
+      const owner = runOwner(input, record.info.startedAt);
+      const { parentSessionId, description, displayName } = owner;
+      bindRun(record, owner, parent?.invocationId, signal);
       const emit = makeEmitter(record, {
         childId,
         parentSessionId,
@@ -520,7 +523,11 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
       });
       // started 在取槽前即发：并发上限内排队的派发也立刻进面板/登记——
       // N 路并行派发 N 行全可见，槽位 FIFO 释放后逐个转 running。
-      emit({ status: "started", agentType: input.agentType, prompt: input.prompt });
+      emit({
+        status: "started", agentType: owner.agentType, prompt: input.prompt,
+        ...(displayName && { displayName }),
+        ...(!signal.aborted && activeChildren >= concurrency && { phase: "queued" }),
+      });
       registry.note(
         record,
         `${childId} started (${input.agentType ?? "agent"}): ${description || "(no description)"}`,
@@ -530,6 +537,7 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
       } catch (error) {
         // Withdrawn while queued: the run was already announced — close it
         // with a cancelled event instead of vanishing from the panel.
+        input.signal?.removeEventListener("abort", linkParent);
         emit({ status: "cancelled" });
         throw error;
       }
@@ -607,10 +615,7 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
         releaseSlot();
         input.signal?.removeEventListener("abort", linkParent);
         if (child) {
-          void settleChild(childId, child, {
-            ...(input.agentType ? { agentType: input.agentType } : {}),
-            description: input.description ?? "",
-          }, record);
+          void settleChild(childId, child, owner, record);
         }
       }
     })();
@@ -625,7 +630,7 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
    */
   const resume = (input: SpawnerResumeInput & { sessionId?: string }): Promise<SubagentResult> => {
     const entry = parkedChildren.get(input.runId);
-    if (!entry) {
+    if (!entry || !canResume(entry.owner, input)) {
       return Promise.reject(new Error(`子代理不可续跑：${input.runId}（未知、未完成或已释放）`));
     }
     parkedChildren.delete(input.runId);
@@ -641,8 +646,7 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
     // abort handle always points at the CURRENT (resumed) controller.
     const record = registry.record(input.runId) ?? registry.create({
       runId: input.runId,
-      ...(entry.agentType ? { agentType: entry.agentType } : {}),
-      description: entry.description,
+      description: entry.owner.description,
       detached: false,
       abort,
     });
@@ -650,21 +654,30 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
 
     return (async (): Promise<SubagentResult> => {
       const parent = input.parentScope;
-      const description = input.description ?? entry.description;
+      const { owner } = entry;
+      const description = taskSummary(input, owner);
+      bindRun(record, owner, parent?.invocationId, signal);
+      record.info.description = description;
       const emit = makeEmitter(record, {
         childId: input.runId,
-        parentSessionId: parent?.sessionId ?? input.sessionId ?? "",
+        parentSessionId: owner.parentSessionId,
         description,
         parentInvocationId: parent?.invocationId,
         onLifecycle: input.onLifecycle,
       });
       // 与 spawn 同律：重开事件在取槽前即发（排队中的续跑在面板上先行回到
       // 运行态），取槽失败（排队中被取消）以 cancelled 事件收尾。
-      emit({ status: "running", resumed: true, prompt: input.prompt });
+      emit({
+        status: "running", resumed: true, prompt: input.prompt,
+        ...(owner.displayName && { displayName: owner.displayName }),
+        ...(owner.agentType && { agentType: owner.agentType }),
+        ...(!signal.aborted && activeChildren >= concurrency && { phase: "queued" }),
+      });
       registry.note(record, `${input.runId} resumed: ${description || "(no description)"}`);
       try {
         await acquireSlot(signal);
       } catch (error) {
+        input.signal?.removeEventListener("abort", linkParent);
         emit({ status: "cancelled" });
         // 清理不阻塞（挂起的 dispose 不拖住运行 promise）。
         void disposeQuietly(entry.child);
@@ -678,7 +691,7 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
           prompt: input.prompt,
           signal,
           identity: {
-            sessionId: parent?.sessionId ?? input.sessionId,
+            sessionId: owner.parentSessionId || undefined,
             taskId: parent?.taskId,
             routeId: parent?.routeId,
             parentInvocationId: parent?.invocationId,
@@ -689,7 +702,7 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
         // 并发预算，也不得拖住运行 promise）。
         releaseSlot();
         input.signal?.removeEventListener("abort", linkParent);
-        void settleChild(input.runId, entry.child, entry, record);
+        void settleChild(input.runId, entry.child, owner, record);
       }
     })();
   };
@@ -711,7 +724,7 @@ export function createSpawnerPlugin(deps: SpawnerDeps): SpawnerPlugin {
     },
     runs: () => registry.list(),
     wait: (runId, timeoutMs) => registry.wait(runId, timeoutMs),
-    cancel: (runId) => registry.cancel(runId),
+    cancel: (runId, parentInvocationId) => registry.cancel(runId, parentInvocationId),
     drainProgress: () => registry.drainProgress(),
   };
 

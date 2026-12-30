@@ -30,6 +30,10 @@ export function useCapsulePop() {
   }, []);
 
   const close = useCallback(() => setOpenKind(null), []);
+  const closeToTrigger = useCallback((kind: CapsuleKind) => {
+    setOpenKind(null);
+    triggersRef.current.get(kind)?.focus({ preventScroll: true });
+  }, []);
   const toggle = useCallback((kind: CapsuleKind) => {
     setOpenKind((current) => (current === kind ? null : kind));
   }, []);
@@ -58,34 +62,53 @@ export function useCapsulePop() {
     };
 
     place();
-    const onPointerDown = (event: PointerEvent): void => {
+    if (openKind === "activity") {
+      pop.querySelector<HTMLButtonElement>('[data-testid="capsule-activity-close"]')?.focus({ preventScroll: true });
+    }
+    const size = openKind === "activity" && typeof ResizeObserver !== "undefined" ? new ResizeObserver(place) : undefined;
+    size?.observe(pop);
+    const onOutside = (event: PointerEvent | FocusEvent): void => {
       const target = event.target;
       if (!(target instanceof Node)) return;
       if (pop.contains(target) || trigger.contains(target)) return;
       close();
     };
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      // 搜索等浮层可通过快捷键接管焦点。收起期间也不能抢回按键或把焦点移到后台。
+      if (openKind === "activity" && !pop.contains(document.activeElement)) return;
+      if (openKind === "activity" && event.key === "Tab") {
+        const actions = pop.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
+        const first = actions[0], last = actions[actions.length - 1];
+        if (first && document.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        }
+        return;
+      }
       if (event.key !== "Escape") return;
       event.preventDefault();
-      close();
-      trigger.focus();
+      if (!event.repeat) closeToTrigger(openKind);
     };
     const onScroll = (event: Event): void => {
       if (event.target instanceof Node && pop.contains(event.target)) return;
       close();
     };
 
-    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("pointerdown", onOutside, true);
+    if (openKind === "activity") document.addEventListener("focusin", onOutside, true);
     document.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", place);
     return () => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
+      size?.disconnect();
+      document.removeEventListener("pointerdown", onOutside, true);
+      if (openKind === "activity") document.removeEventListener("focusin", onOutside, true);
       document.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", place);
     };
-  }, [close, openKind]);
+  }, [close, closeToTrigger, openKind]);
 
-  return { openKind, position, toggle, close, setTriggerRef, setPopRef };
+  return { openKind, position, toggle, close, closeToTrigger, setTriggerRef, setPopRef };
 }

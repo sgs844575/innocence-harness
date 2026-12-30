@@ -81,6 +81,52 @@ describe("subagentHistoryStore", () => {
     expect(entries).toEqual([{ at: 1000, event: started }]);
   });
 
+  it("同一运行保留初始名称和每次续跑的调用，拒绝混入其他父会话或伪造控制", () => {
+    const file = path.join(dir, "s1.subagents.jsonl");
+    const open = { ...started, displayName: "原名称", canCancel: true };
+    appendSubagentHistoryEvent(file, open, 100);
+    appendSubagentHistoryEvent(file, { ...started, status: "completed" }, 200);
+    appendSubagentHistoryEvent(file, {
+      ...open, parentInvocationId: "next", status: "running", resumed: true, prompt: "follow-up",
+    }, 300);
+    expect(readFileSync(file, "utf8")).not.toContain("canCancel");
+    const extra = [
+      { at: 400, event: { ...open, parentSessionId: "other", prompt: "foreign private task" } },
+      { at: 500, event: { ...open, status: "unknown" } },
+      { at: 600, live: true, canCancel: true, event: { ...open, status: "running", parentInvocationId: "next" } },
+    ];
+    writeFileSync(file, readFileSync(file, "utf8") + extra.map(record => JSON.stringify(record)).join("\n"), "utf8");
+    const records = readSubagentHistory(file, "s1");
+    expect(records.map(entry => entry.event.parentInvocationId)).toEqual(["inv-1", "inv-1", "next", "next"]);
+    expect(records[0]?.event.displayName).toBe("原名称");
+    expect(records[2]?.event).toMatchObject({ resumed: true, displayName: "原名称" });
+    expect(JSON.stringify(records)).not.toMatch(/foreign|canCancel|live/);
+  });
+
+  it("档案不可读与从未产生档案分别返回失败和空清单", () => {
+    expect(readSubagentHistory(path.join(dir, "absent"), "s1")).toEqual([]);
+    expect(() => readSubagentHistory(dir, "s1")).toThrow("Subagent history unavailable");
+  });
+
+  it("正文和工具坏行不进入回放，不影响后续合法记录，控制字段不能从旧档案注入", () => {
+    const file = path.join(dir, "s1.subagents.jsonl");
+    const malformed = [
+      ...["prompt", "final", "error", "thinkingSegment", "textSegment", "delta", "thinkingDelta"].map(name => ({ [name]: {} })),
+      ...[null, [], "bad", 1, {}, { name: "Read", phase: "other" }, { name: 4, phase: "call" },
+        { name: "Read", phase: "call", title: [] }, { name: "Read", phase: "result", result: 7 },
+        { name: "Read", phase: "call", args: "bad" }].map(tool => ({ tool })),
+    ];
+    const lines = malformed.map(part => ({ ...started, status: "running", ...part }));
+    const terminal = { ...started, status: "completed", final: "done" };
+    const rows = [started, ...lines, terminal].map((event, at) => JSON.stringify({
+      at, live: true, canCancel: true, event: { ...event, live: true, canCancel: true },
+    }));
+    writeFileSync(file, rows.join("\n"), "utf8");
+    expect(readSubagentHistory(file, "s1")).toEqual([
+      { at: 0, event: started }, { at: rows.length - 1, event: terminal },
+    ]);
+  });
+
   it("空 parentSessionId 事件不落盘（无主事件不汇入垃圾档案）", () => {
     const file = subagentHistoryFile(path.join(dir, "s0.jsonl"), "")!;
     appendSubagentHistoryEvent(file, { childId: "c0", parentSessionId: "", description: "", status: "started" }, 1000);

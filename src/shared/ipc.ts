@@ -103,6 +103,8 @@ export const IPC = {
   /** 上下文容量指示器：按会话查询当前快照（重启回放/切会话补拉；无 → null）。 */
   contextUsageQuery: "chat:context-usage-query",
   subagentLifecycle: "subagent:lifecycle",
+  /** 所有真实存活运行的简短投影，不含提示词和运行结果。 */
+  subagentLive: "subagent:live",
   /** 子代理运行档案回放：按会话拉取落盘的 lifecycle 记录（重启后建档）。 */
   subagentHistory: "subagent:history",
   /** 取消一个存活子代理运行（childId = lifecycle 事件 id = 运行注册表 id）。 */
@@ -511,10 +513,18 @@ export interface ChatContextUsageEvent {
 export type SubagentStatus = "started" | "running" | "completed" | "failed" | "cancelled";
 
 export interface SubagentLifecycleEvent {
+  /** 宿主给可归档事件分配的关联值，仅用于窗口重载时合并同一条记录。 */
+  recordId?: string;
   childId: string;
   parentSessionId: string;
   description: string;
   status: SubagentStatus;
+  /** 启动时实际选中的预设名，旧记录可能缺失。 */
+  displayName?: string;
+  /** 只在实际排队或开始执行的边界提供。 */
+  phase?: "queued" | "running";
+  /** 仅来自当前运行的核实，归档禁止沿用。 */
+  canCancel?: boolean;
   /** Correlation key of the spawning Task invocation, when scope was bound. */
   parentInvocationId?: string;
   /** Agent preset id and task prompt (started event only). */
@@ -553,6 +563,27 @@ export interface SubagentLifecycleEvent {
   };
   final?: string;
   error?: string;
+}
+
+export interface LiveSubagent {
+  childId: string;
+  parentSessionId: string;
+  parentInvocationId?: string;
+  displayName?: string;
+  agentType?: string;
+  description: string;
+  startedAt: number;
+  status: "started" | "running";
+  phase?: "queued" | "running";
+  canCancel: boolean;
+}
+
+export interface SubagentHistoryEntry {
+  at: number;
+  event: SubagentLifecycleEvent;
+  /** 只有当前登记与这次调用一致的末条记录可带实时标记。 */
+  live?: true;
+  canCancel?: boolean;
 }
 
 // ---- Harness contract (M3+) -------------------------------------------------
@@ -990,10 +1021,11 @@ export interface InnocenceCodeApi extends AppUpdateApi, BudgetApi, PendingReques
   onChatTool(cb: (e: ChatToolEvent) => void): () => void;
   onChatThinking(cb: (e: ChatThinkingEvent) => void): () => void;
   onSubagentLifecycle(cb: (e: SubagentLifecycleEvent) => void): () => void;
+  listLiveSubagents(): Promise<LiveSubagent[]>;
   /** 子代理运行档案：按会话读回落盘的 lifecycle 记录（重启后回放建档）。 */
-  listSubagentHistory(sessionId: string): Promise<{ at: number; event: SubagentLifecycleEvent }[]>;
-  /** 取消一个存活子代理运行；返回是否命中存活注册表项（终态/未知 id → false）。 */
-  cancelSubagent(sessionId: string, childId: string): Promise<boolean>;
+  listSubagentHistory(sessionId: string): Promise<SubagentHistoryEntry[]>;
+  /** 只取消归属当前调用的存活运行，旧调用方缺少执行编号时返回 false。 */
+  cancelSubagent(sessionId: string, childId: string, parentInvocationId?: string): Promise<boolean>;
   onChatPermission(cb: (e: ChatPermissionEvent) => void): () => void;
   respondChatPermission(requestId: string, choice: PermissionChoice, options?: PermissionResponseOptions): Promise<void | PermissionResult>;
   /** 询问卡（ask_user）：结构化问题推送，按激活会话过滤渲染。 */

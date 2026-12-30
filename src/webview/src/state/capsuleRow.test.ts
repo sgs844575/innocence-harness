@@ -44,9 +44,9 @@ describe("buildCapsules", () => {
       {
         kind: "activity",
         hideableLabel: false,
-        primary: "capsule.activity.running",
+        primary: "subagent.agents",
         secondary: "2",
-        ariaLabel: "capsule.activity.running",
+        ariaLabel: "subagent.activeCount",
       },
     ]);
   });
@@ -65,13 +65,16 @@ describe("buildCapsules", () => {
     ).toEqual([]);
   });
 
-  it("shows the finished activity state only for a finish in the current turn", () => {
+  it("uses the archive count without claiming that older runs finished during this turn", () => {
     expect(
       buildCapsules({
         ...empty,
         runs: { running: 0, finished: 3, failed: 1, finishedThisTurn: false },
       }),
-    ).toEqual([]);
+    ).toEqual([{
+      kind: "activity", hideableLabel: false, primary: "subagent.agents", secondary: "3",
+      ariaLabel: "subagent.agentStatus",
+    }]);
     expect(
       buildCapsules({
         ...empty,
@@ -81,9 +84,9 @@ describe("buildCapsules", () => {
       {
         kind: "activity",
         hideableLabel: false,
-        primary: "activity.finished",
+        primary: "subagent.agents",
         secondary: "3",
-        ariaLabel: "activity.finished",
+        ariaLabel: "subagent.agentStatus",
       },
     ]);
   });
@@ -93,7 +96,7 @@ describe("buildCapsules", () => {
       ...empty,
       runs: { running: 1, finished: 2, failed: 0, finishedThisTurn: true },
     });
-    expect(capsule).toMatchObject({ kind: "activity", primary: "capsule.activity.running", secondary: "1" });
+    expect(capsule).toMatchObject({ kind: "activity", primary: "subagent.agents", ariaLabel: "subagent.activeCount", secondary: "1" });
   });
 });
 

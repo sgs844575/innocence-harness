@@ -17,7 +17,7 @@ import type { Logger } from "./registry";
 import { mountSessionKernel, type SessionKernel } from "./session-kernel";
 import type { SessionRegistryView } from "./session-registry-view";
 import { createSpawnerChildSession, makeSessionSpawner } from "./session-spawner";
-import type { SubagentSpawner } from "@innocenceharness/harness-agent";
+import type { SubagentRunInfo, SubagentSpawner } from "@innocenceharness/harness-agent";
 import { staticSpineSuite, type SessionSpineSuite } from "./session-spine";
 import { canonicalUserMessage, executeSessionRun, settleSessionKernel } from "./session-lifecycle";
 import type { AgentSessionOptions, RunSummary } from "./session-options";
@@ -230,6 +230,11 @@ export class AgentSession {
     this.abort?.abort();
   }
 
+  /** 只读快照，不向宿主借出派生器或控制器本身。 */
+  subagentRuns(): readonly SubagentRunInfo[] {
+    return this.disposed ? [] : this.kernel.services.spawner.runs();
+  }
+
   /**
    * Cancels one spawned child run by its lifecycle childId (the run registry
    * keys runs by that same id). Aborting is asynchronous — the child settles
@@ -237,9 +242,10 @@ export class AgentSession {
    * session's registry holds no non-terminal entry for the id (foreign id,
    * already finished, or pruned by the finished-record cap).
    */
-  cancelSubagent(childId: string): boolean {
+  cancelSubagent(childId: string, parentInvocationId?: string): boolean {
+    if (this.disposed) return false;
     try {
-      const info = this.kernel.services.spawner.cancel(childId);
+      const info = this.kernel.services.spawner.cancel(childId, parentInvocationId);
       return info.status === "started" || info.status === "running";
     } catch {
       return false;

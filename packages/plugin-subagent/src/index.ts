@@ -201,6 +201,7 @@ export function createTaskTool(presets: readonly RuntimeSubagentPreset[], availa
           ? (Array.isArray(preset.tools) ? preset.tools : availableTools().filter((tool) => preset.tools === "all" || tool.readOnly).map((tool) => tool.name)).filter((name) => !preset.disallowedTools!.includes(name))
           : preset.tools,
         agentType,
+        ...(typeof preset.title === "string" && preset.title.trim() && { displayName: preset.title.trim() }),
         prompt,
         description: typeof description === "string" ? description : undefined,
         signal: ctx.signal,

@@ -22,6 +22,25 @@ const taskTool = createTaskTool(BUILTIN_PRESETS);
 const EXPLORE_MARKER = "Read-Only Codebase Explorer";
 
 describe("Task tool via session spawner", () => {
+  it("启动只采纳实际选中预设的标题，不能从工具入参、任务摘要或提示补名", async () => {
+    const run = vi.fn(async (_input: SubagentOptions) => ({ turns: 1, finalText: "ok" }));
+    const ctx = {
+      workspaceRoot: ".", signal: new AbortController().signal, log: () => {},
+      scope: createExecutionScope("Task"), subagent: { run },
+    };
+    const args = { agentType: "explore", prompt: "private prompt", description: "short task", displayName: "input" };
+    await taskTool.execute(args, ctx);
+    expect(run.mock.calls[0]![0]).toMatchObject({ agentType: "explore", displayName: "Explorer", description: "short task" });
+    const custom = { ...BUILTIN_PRESETS[0]!, title: "自定义名称".repeat(35) };
+    await createTaskTool([custom]).execute(args, ctx);
+    expect(run.mock.calls[1]![0].displayName).toBe(custom.title);
+    const contributed = { ...custom, id: "extension", title: "From extension", tools: ["Read"] };
+    await createTaskTool([contributed]).execute({ ...args, agentType: "extension" }, ctx);
+    expect(run.mock.calls[2]![0]).toMatchObject({ displayName: "From extension", agentType: "extension" });
+    await createTaskTool([{ ...custom, title: "  " }]).execute(args, ctx);
+    expect(run.mock.calls[3]![0]).not.toHaveProperty("displayName");
+  });
+
   it("spawns a child session that runs tools and reports back to the parent", async () => {
     let childPeeked = 0;
     let parentTurn = 0;

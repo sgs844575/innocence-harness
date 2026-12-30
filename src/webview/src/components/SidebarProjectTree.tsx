@@ -10,13 +10,14 @@ import {
   Shrink,
 } from "lucide-react";
 import type { Session } from "../../../shared/ipc";
-import { partitionPinned, visibleSlice } from "../state/sidebarGroups";
+import { partitionPinned } from "../state/sidebarGroups";
 import type { ProjectNode } from "../state/sidebarTree";
 import { ChangeCounts } from "./ChangeCounts";
 import { SessionRow } from "./SessionRow";
 import { DropdownMenu, DropdownMenuItem } from "./ui/DropdownMenu";
 import { SidebarSection } from "./sidebar/SidebarSection";
 import type { SidebarSort } from "./sidebar/SidebarListHeader";
+import { visibleParents, type SidebarAgentGroups } from "./sidebar/SidebarAgents";
 
 /** 顶层任务分区 id（收起全部沿用本地折叠状态）。 */
 export const GROUP_ID_TASKS = "__grp_tasks__";
@@ -30,6 +31,7 @@ interface Props {
   sort: SidebarSort;
   activeId: string | null;
   runningIds?: ReadonlySet<string>;
+  agents?: SidebarAgentGroups;
   pinned?: Readonly<Record<string, boolean>>;
   unread?: Readonly<Record<string, boolean>>;
   changesByRoot?: Readonly<Record<string, { additions: number; deletions: number } | undefined>>;
@@ -53,6 +55,7 @@ export function SidebarProjectTree({
   sort,
   activeId,
   runningIds,
+  agents,
   pinned = {},
   unread = {},
   changesByRoot,
@@ -99,6 +102,7 @@ export function SidebarProjectTree({
         session={session}
         active={session.id === activeId}
         running={runningIds?.has(session.id) === true}
+        agents={agents?.get(session.id)}
         pinned={pinned[session.id] === true}
         unread={unread[session.id] === true}
         changes={session.id === activeId ? changesByRoot?.[root] : undefined}
@@ -112,7 +116,7 @@ export function SidebarProjectTree({
   const renderProject = (node: ProjectNode): React.JSX.Element => {
     const isCollapsed = collapsed.has(node.id);
     const expanded = expandedProjects.has(node.id);
-    const slice = visibleSlice(node.sessions, expanded, 3, activeId ?? undefined);
+    const slice = visibleParents(node.sessions, expanded, activeId, agents);
     const changes = changesByRoot?.[node.id];
     const hasActions = Boolean(onRevealProject || onOpenProjectFiles || onNewTaskInProject);
     const actionButton =
@@ -120,14 +124,14 @@ export function SidebarProjectTree({
 
     return (
       <section key={node.id}>
-        <div className="group mx-2 flex h-(--layout-sidebar-row-height) min-w-0 items-center gap-(--layout-list-gap) rounded-(--radius-row) pr-(--layout-row-padding-end) transition-colors duration-(--duration-quick) hover:bg-(--color-row-hover) motion-reduce:transition-none">
+        <div className="group ml-2 flex h-(--layout-sidebar-section-height) min-w-0 items-center gap-(--layout-list-gap) rounded-(--radius-row) pr-(--layout-row-padding-end) transition-colors duration-(--duration-quick) hover:bg-(--color-row-hover) motion-reduce:transition-none">
           <button
             type="button"
             onClick={() => onToggleCollapsed(node.id)}
             aria-expanded={!isCollapsed}
             aria-label={`${isCollapsed ? t("sidebar.expand") : t("sidebar.collapse")} ${node.name}`}
             title={`${isCollapsed ? t("sidebar.expand") : t("sidebar.collapse")} ${node.name}`}
-            className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-(--radius-row) px-(--layout-row-padding-inline) text-left text-(length:--font-size-body) whitespace-nowrap"
+            className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-(--radius-row) px-2 text-left text-(length:--font-size-small) font-(--font-weight-medium) whitespace-nowrap"
           >
             <ChevronRight
               size={12}
@@ -202,21 +206,21 @@ export function SidebarProjectTree({
           )}
         </div>
         {!isCollapsed && (
-          <div className="flex flex-col px-2 pt-1">
+          <div className="flex flex-col pl-2">
             {node.sessions.length === 0 ? (
               <p className="py-2 pl-(--layout-sidebar-indent) text-(length:--font-size-body) text-(--color-text-tertiary)">
                 {t("sidebar.noTasks")}
               </p>
             ) : (
               <>
-                {slice.rows.map(renderSession)}
+                <ul>{slice.rows.map(renderSession)}</ul>
                 {slice.showMore && (
                   <button
                     type="button"
                     onClick={() =>
                       setExpandedProjects((current) => new Set([...current, node.id]))
                     }
-                    className="h-(--layout-sidebar-row-height) text-left text-(length:--font-size-body) text-(--color-text-tertiary) transition-colors duration-(--duration-quick) hover:text-(--color-foreground) motion-reduce:transition-none"
+                    className="h-(--layout-sidebar-row-height) text-left text-(length:--font-size-small) text-(--color-text-secondary) transition-colors duration-(--duration-quick) hover:text-(--color-foreground) motion-reduce:transition-none"
                     style={{ marginLeft: "var(--layout-sidebar-indent)" }}
                   >
                     {t("sidebar.showMore")}
@@ -234,7 +238,7 @@ export function SidebarProjectTree({
     <div className="flex flex-col gap-3">
       {pinnedSessions.length > 0 && (
         <SidebarSection title={t("sidebar.pinned.title")} bare>
-          <div className="flex flex-col px-2">{pinnedSessions.map(renderSession)}</div>
+          <ul className="flex flex-col pl-2">{pinnedSessions.map(renderSession)}</ul>
         </SidebarSection>
       )}
       {projectNodes.length > 0 && (
@@ -284,7 +288,7 @@ export function SidebarProjectTree({
           }
         >
           {!collapsed.has(GROUP_ID_TASKS) && (
-            <div className="flex flex-col px-2">{taskSessions.map(renderSession)}</div>
+            <ul className="flex flex-col pl-2">{taskSessions.map(renderSession)}</ul>
           )}
         </SidebarSection>
       )}

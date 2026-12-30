@@ -169,8 +169,10 @@ const api: InnocenceCodeApi = {
   onChatTool: (cb) => subscribe(IPC.chatTool, cb as never),
   onChatThinking: (cb) => subscribe(IPC.chatThinking, cb as never),
   onSubagentLifecycle: (cb) => subscribe(IPC.subagentLifecycle, cb as never),
+  listLiveSubagents: () => ipcRenderer.invoke(IPC.subagentLive),
   listSubagentHistory: (sessionId) => ipcRenderer.invoke(IPC.subagentHistory, sessionId),
-  cancelSubagent: (sessionId, childId) => ipcRenderer.invoke(IPC.subagentCancel, sessionId, childId),
+  cancelSubagent: (sessionId, childId, parentInvocationId) =>
+    ipcRenderer.invoke(IPC.subagentCancel, sessionId, childId, parentInvocationId),
   onChatPermission: (cb) => subscribe(IPC.chatPermission, cb as never),
   respondChatPermission: (requestId, choice, options) =>
     options === undefined

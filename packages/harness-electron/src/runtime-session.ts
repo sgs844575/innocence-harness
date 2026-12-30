@@ -9,6 +9,7 @@ import { AgentSession } from "./session";
 import type { PermissionAttribution } from "./permission-attribution";
 import { decodeTranscript } from "./transcript";
 import type { MeteredSnapshot } from "./context-usage";
+import type { RuntimeSubagents } from "./runtime-subagents";
 import { routeTranscriptFile } from "./turn-persistence";
 import { BUILTIN_FALLBACK_PROMPT } from "./agents";
 import { RouteSessionCache, sessionDisposedError } from "./route-cache";
@@ -36,6 +37,7 @@ export interface RouteBuildContext {
 export interface RuntimeSessionBuildHost {
   readonly options: RuntimeOptions;
   readonly cache: RouteSessionCache;
+  readonly subagents: RuntimeSubagents;
   readonly buildContexts: Map<string, RouteBuildContext>;
   readonly attribution: PermissionAttribution;
   readonly nextId: (prefix: string) => string;
@@ -232,7 +234,7 @@ export async function buildSession(host: RuntimeSessionBuildHost, key: string): 
         telemetry: host.options.telemetry,
         resolveAttachment: host.options.resolveAttachment,
         lifecycle: host.options.hooks.onSubagentLifecycle
-          ? { emit: host.options.hooks.onSubagentLifecycle }
+          ? host.subagents.lifecycle(key, sessionId, host.options.hooks.onSubagentLifecycle)
           : undefined,
         permissionEvent: onPermission,
         ...(host.pendingInputsFor ? { pendingInputs: host.pendingInputsFor(key) } : {}),

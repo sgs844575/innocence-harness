@@ -21,6 +21,8 @@ export interface SubagentRunRecord {
   /** Aborts the run's own controller (linked to the spawning signal).
    *  Reassigned on resume so cancel always reaches the CURRENT controller. */
   abort: () => void;
+  /** 当前调用的控制信号，续跑时和 abort 一起更新。 */
+  signal?: AbortSignal;
   /** Latest-wins pending progress note for the auto-report drain. */
   pendingNote?: string;
   /** Resolve functions parked in wait() until the run turns terminal. */
@@ -56,7 +58,7 @@ export interface SubagentRunRegistry {
    */
   wait(runId: string, timeoutMs?: number): Promise<SubagentRunInfo>;
   /** Aborts a run by id and returns its live snapshot; unknown id throws. */
-  cancel(runId: string): SubagentRunInfo;
+  cancel(runId: string, parentInvocationId?: string): SubagentRunInfo;
   /** Aborts every non-terminal run (session teardown). */
   abortActive(): void;
   /** Marks a run terminal: stamps finish fields and releases waiters. */
@@ -66,7 +68,10 @@ export interface SubagentRunRegistry {
 export function createRunRegistry(): SubagentRunRegistry {
   const records = new Map<string, SubagentRunRecord>();
 
-  const snapshot = (record: SubagentRunRecord): SubagentRunInfo => ({ ...record.info });
+  const snapshot = (record: SubagentRunRecord): SubagentRunInfo => ({
+    ...record.info,
+    ...(record.signal && { canCancel: !record.signal.aborted && !TERMINAL.has(record.info.status) }),
+  });
 
   const pruneFinished = () => {
     const finished = [...records.values()].filter((r) => TERMINAL.has(r.info.status));
@@ -129,9 +134,13 @@ export function createRunRegistry(): SubagentRunRegistry {
         }
       });
     },
-    cancel(runId) {
+    cancel(runId, parentInvocationId) {
       const record = records.get(runId);
       if (!record) throw new Error(`未知的子代理运行：${runId}`);
+      if (parentInvocationId !== undefined && (!parentInvocationId || record.info.parentInvocationId !== parentInvocationId ||
+          !record.signal || record.signal.aborted || TERMINAL.has(record.info.status))) {
+        throw new Error("Subagent invocation is not active");
+      }
       if (!TERMINAL.has(record.info.status)) record.abort();
       return snapshot(record);
     },
@@ -142,6 +151,8 @@ export function createRunRegistry(): SubagentRunRegistry {
     },
     settle(record, patch) {
       Object.assign(record.info, patch, { finishedAt: Date.now() });
+      delete record.signal;
+      delete record.info.phase;
       const waiters = record.waiters.splice(0);
       for (const wake of waiters) wake();
       pruneFinished();

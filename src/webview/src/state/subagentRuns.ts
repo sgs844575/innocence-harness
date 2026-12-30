@@ -1,12 +1,11 @@
-// 子代理运行面板的数据源（纯模块，可单测）：把 subagent:lifecycle 事件流折叠成
-// 按 childId 索引的运行记录——delta 累加为 text、thinkingDelta/tool/textSegment
-// 载荷按事件顺序追加 entries 对话时间线（思考/正文段被工具活动打断即分段）、
-// 终态记 endedAt。进程内实况（子会话随跑随弃，不持久化）。
+import { safeSubagentSummary } from "@innocenceharness/harness-agent";
 import { archivedSubagentEvent } from "../../../shared/subagentIpc";
 import type { SubagentRunTool } from "./subagentTools";
-import type { SubagentLifecycleEvent, SubagentStatus } from "../../../shared/ipc";
+import type { LiveSubagent, SubagentHistoryEntry, SubagentLifecycleEvent, SubagentStatus } from "../../../shared/ipc";
+import { applyRunEntries } from "./subagentTimeline";
 
 export { pairedRunTools, type SubagentRunTool, type SubagentRunToolRow } from "./subagentTools";
+export { runConversationChunks, type SubagentRunChunk } from "./subagentTimeline";
 
 /** 对话时间线条目：一段思考文本、一段已闭合正文、一次工具活动（call/result
  *  各自成条）或一条续跑 prompt（resume 重开时追加，与初始 prompt 同形态展示）。 */
@@ -22,6 +21,18 @@ export interface SubagentRun {
   /** 派生它的 Task 调用 id（关联时间线工具行）。 */
   parentInvocationId?: string;
   agentType?: string;
+  displayName?: string;
+  /** 仅有真实阶段、授权的回执才显示明确状态和控制。 */
+  phase?: "queued" | "running";
+  canCancel?: boolean;
+  resumed?: true;
+  invocationIds?: readonly string[];
+  /** 存活快照仅带摘要，等待归档补全原始详情。 */
+  partial?: true;
+  firstLiveRecord?: string;
+  shortId?: string;
+  stopping?: boolean;
+  cancelFailed?: boolean;
   description: string;
   prompt?: string;
   status: SubagentStatus;
@@ -30,6 +41,7 @@ export interface SubagentRun {
   /** 已闭合正文段（textSegment）的累计长度：run.text.slice(0, closedTextLength)
    *  已入 entries 的 text 条目，slice 之后是未闭合的流式尾部。 */
   closedTextLength?: number;
+  thinkingOpen?: boolean;
   /** 对话时间线（按事件顺序）：思考/正文段与工具活动穿插成段。 */
   entries: SubagentRunEntry[];
   final?: string;
@@ -39,104 +51,72 @@ export interface SubagentRun {
 }
 
 export type SubagentRunsState = Readonly<Record<string, SubagentRun>>;
-
 export const initialSubagentRunsState: SubagentRunsState = {};
+export const runKey = (parentSessionId: string, childId: string) => JSON.stringify([parentSessionId, childId]);
 
 const TERMINAL: ReadonlySet<SubagentStatus> = new Set(["completed", "failed", "cancelled"]);
 
-/** 事件 → 对话时间线：thinkingDelta/textSegment 只延续紧邻的同类条目（其余
- *  任何事件都已把末位换走，天然分段）；tool 载荷按 call/result 独立成条追加。
- *  thinkingSegment（段落闭合事件，落盘）与实况 thinkingDelta 去重：delta 已把
- *  同一段推理累积成紧邻的思考条目时（等长同文 = 同一段）不重复落条；回放流
- *  没有 delta，闭合段直接落成新条目。 */
-function applyRunEntries(
-  entries: SubagentRunEntry[],
-  event: SubagentLifecycleEvent,
-  at: number,
-): SubagentRunEntry[] {
-  let next = entries;
-  if (event.thinkingDelta) {
-    const last = entries[entries.length - 1];
-    next =
-      last?.kind === "thinking"
-        ? [...entries.slice(0, -1), { kind: "thinking", text: last.text + event.thinkingDelta }]
-        : [...entries, { kind: "thinking", text: event.thinkingDelta }];
-  }
-  if (event.thinkingSegment) {
-    const last = next[next.length - 1];
-    if (!(last?.kind === "thinking" && last.text === event.thinkingSegment)) {
-      next = [...next, { kind: "thinking", text: event.thinkingSegment }];
-    }
-  }
-  if (event.textSegment) {
-    const last = next[next.length - 1];
-    next =
-      last?.kind === "text"
-        ? [...next.slice(0, -1), { kind: "text", text: last.text + event.textSegment }]
-        : [...next, { kind: "text", text: event.textSegment }];
-  }
-  if (event.tool) {
-    next = [...next, { kind: "tool", tool: { ...event.tool, at } }];
-  }
-  return next;
+function callFields(event: SubagentLifecycleEvent, ids: readonly string[] = []) {
+  const id = event.parentInvocationId;
+  return {
+    parentInvocationId: id, invocationIds: id ? [...ids, id] : ids,
+    canCancel: !!id && event.canCancel === true, phase: event.phase,
+  };
 }
 
 export function reduceSubagentRuns(
-  state: SubagentRunsState,
-  event: SubagentLifecycleEvent,
-  at: number = Date.now(),
+  state: SubagentRunsState, event: SubagentLifecycleEvent, at: number = Date.now(),
 ): SubagentRunsState {
-  const existing = state[event.childId];
-  if (existing && existing.parentSessionId !== event.parentSessionId) return state;
+  if (!event.childId || !event.parentSessionId) return state;
+  const key = runKey(event.parentSessionId, event.childId);
+  const existing = state[key];
+  const resume = event.status === "running" && event.resumed === true;
   if (!existing) {
-    // 面板从 started 起建档；started 之前/之外的迟到事件无档可落，忽略。
-    if (event.status !== "started") return state;
+    if (event.status !== "started" && !resume) return state;
     const run: SubagentRun = {
-      childId: event.childId,
-      parentSessionId: event.parentSessionId,
-      ...(event.parentInvocationId ? { parentInvocationId: event.parentInvocationId } : {}),
-      ...(event.agentType ? { agentType: event.agentType } : {}),
-      description: event.description,
-      ...(event.prompt ? { prompt: event.prompt } : {}),
-      status: event.status,
-      text: "",
-      entries: [],
-      startedAt: at,
+      childId: event.childId, parentSessionId: event.parentSessionId, ...callFields(event),
+      ...(event.displayName && { displayName: event.displayName }),
+      ...(event.agentType && { agentType: event.agentType }),
+      description: safeSubagentSummary(event.description, [event.prompt]), status: event.status, text: "", startedAt: at,
+      ...(resume ? { resumed: true, partial: true, firstLiveRecord: event.recordId } : event.prompt ? { prompt: event.prompt } : {}),
+      entries: resume && event.prompt ? [{ kind: "prompt", text: event.prompt }] : [],
     };
-    return { ...state, [event.childId]: run };
+    return { ...state, [key]: run };
   }
-  // 重放的 started 对已建档运行是幂等空操作；终态档案只被 resume 重开事件
-  // （resumed running）拉回运行，其余迟到事件一律忽略。
-  if (existing.endedAt !== undefined) {
-    if (event.status !== "running" || event.resumed !== true) return state;
+
+  if (resume) {
+    if (existing.endedAt === undefined ||
+        (event.parentInvocationId && existing.invocationIds?.includes(event.parentInvocationId))) return state;
     const run: SubagentRun = {
-      ...existing,
-      status: "running",
-      endedAt: undefined,
-      final: undefined,
-      error: undefined,
-      // 续跑 prompt 追加为时间线条目（初始 prompt 仍在 run.prompt 独立渲染）。
-      entries: event.prompt
-        ? [...existing.entries, { kind: "prompt", text: event.prompt } as const]
-        : existing.entries,
-      ...(event.parentInvocationId ? { parentInvocationId: event.parentInvocationId } : {}),
+      ...existing, ...callFields(event, existing.invocationIds), status: "running", resumed: true,
+      description: safeSubagentSummary(event.description || existing.description, [
+        existing.prompt, event.prompt, ...existing.entries.flatMap(entry => entry.kind === "prompt" ? [entry.text] : []),
+      ]),
+      ...(existing.partial && !existing.firstLiveRecord && { firstLiveRecord: event.recordId }),
+      endedAt: undefined, final: undefined, error: undefined, thinkingOpen: false,
+      entries: event.prompt ? [...existing.entries, { kind: "prompt", text: event.prompt }] : existing.entries,
     };
-    return { ...state, [event.childId]: run };
+    return { ...state, [key]: run };
   }
-  if (event.status === "started") return state;
+  if (existing.endedAt !== undefined || event.status === "started") return state;
+  // 续跑中旧回执可能晚到，不允许仅凭同一运行编号结束新调用。
+  if (existing.parentInvocationId && (event.parentInvocationId || existing.resumed) &&
+      event.parentInvocationId !== existing.parentInvocationId) return state;
   const next: SubagentRun = {
-    ...existing,
-    status: event.status,
-    text: event.delta ? existing.text + event.delta : existing.text,
-    ...(event.textSegment
-      ? { closedTextLength: (existing.closedTextLength ?? 0) + event.textSegment.length }
-      : {}),
-    entries: applyRunEntries(existing.entries, event, at),
+    ...existing, status: event.status,
+    ...(event.phase && { phase: event.phase }),
+    ...(existing.partial && !existing.firstLiveRecord && { firstLiveRecord: event.recordId }),
+    // 窗口重载时可能只收到一段正文的后半部，闭合事件提供这一段的完整版本。
+    text: event.textSegment ? existing.text.slice(0, existing.closedTextLength ?? 0) + event.textSegment
+      : event.delta ? existing.text + event.delta : existing.text,
+    ...(event.textSegment && { closedTextLength: (existing.closedTextLength ?? 0) + event.textSegment.length }),
+    entries: applyRunEntries(existing.entries, event, at, existing.thinkingOpen === true),
+    thinkingOpen: !!event.thinkingDelta && !event.thinkingSegment,
     ...(event.final !== undefined ? { final: event.final } : {}),
     ...(event.error !== undefined ? { error: event.error } : {}),
-    ...(TERMINAL.has(event.status) ? { endedAt: at } : {}),
+    ...(TERMINAL.has(event.status) && { endedAt: at, canCancel: false }),
   };
-  return { ...state, [event.childId]: next };
+  return { ...state, [key]: next };
 }
 
 /** 一个会话的运行列表（按开始时间升序）。 */
@@ -168,82 +148,109 @@ export function groupRunsByLiveness(runs: readonly SubagentRun[]): SubagentRunGr
   return { running, completed };
 }
 
-/** 按 Task 调用 id 反查运行（时间线工具行 → 面板卡片）。限定会话：旧档案的
- *  关联键可能与其他会话撞键（重启前生成的 id），不按会话过滤会开错会话记录。 */
-export function runByInvocation(
-  state: SubagentRunsState,
-  sessionId: string | null,
-  invocationId: string,
-): SubagentRun | undefined {
-  if (sessionId === null) return undefined;
-  return Object.values(state).find(
-    (run) => run.parentSessionId === sessionId && run.parentInvocationId === invocationId,
-  );
+/** 关联键仅在所属会话内唯一时有效。原始调用与续跑调用均可回到同一档案。 */
+export function runByInvocation(state: SubagentRunsState, sessionId: string | null, id: string) {
+  if (!sessionId || !id) return;
+  const matches = Object.values(state).filter(run => run.parentSessionId === sessionId &&
+    (run.parentInvocationId === id || run.invocationIds?.includes(id)));
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
-/** 时间线 Task 工具行的定位线索：关联键（新记录）、行标题（= Task 调用的
- *  description，即运行的 description）、工具结果文本（= 运行的 final）。 */
 export interface TaskRowClue {
   invocationId?: string;
   title?: string;
   resultText?: string;
 }
 
-/** 把 Task 工具行解析为唯一运行：关联键优先；无键（重启前的旧记录）或键失
- *  配时按标题在本会话内精确匹配，重名时用结果文本（= run.final）消歧。只在
- *  唯一确定时返回——重名又无结果文本可辨时宁可让调用方落归档列表，也不猜
- *  错记录。 */
-export function runForTaskRow(
-  state: SubagentRunsState,
-  sessionId: string | null,
-  clue: TaskRowClue,
-): SubagentRun | undefined {
-  if (sessionId === null) return undefined;
-  if (clue.invocationId !== undefined) {
-    const byKey = runByInvocation(state, sessionId, clue.invocationId);
-    if (byKey) return byKey;
-  }
-  if (clue.title === undefined || clue.title === "") return undefined;
-  const byTitle = runsForSession(state, sessionId).filter((run) => run.description === clue.title);
-  if (byTitle.length === 1) return byTitle[0];
-  if (byTitle.length > 1 && clue.resultText !== undefined && clue.resultText !== "") {
-    const byFinal = byTitle.filter((run) => run.final !== undefined && run.final === clue.resultText);
-    if (byFinal.length === 1) return byFinal[0];
-  }
-  return undefined;
+export function runForTaskRow(state: SubagentRunsState, sessionId: string | null, clue: TaskRowClue) {
+  return clue.invocationId ? runByInvocation(state, sessionId, clue.invocationId) : undefined;
 }
 
-/** 回放过滤：内存已有档案的 childId 不回放（实况优先，历史不覆盖）。 */
-export function filterHydrationEntries(
-  state: SubagentRunsState,
-  entries: readonly { at: number; event: SubagentLifecycleEvent }[],
-): { at: number; event: SubagentLifecycleEvent }[] {
-  return entries.filter((entry) => state[entry.event.childId] === undefined);
+export function filterHydrationEntries(state: SubagentRunsState, entries: readonly SubagentHistoryEntry[]) {
+  return entries.filter(({ event }) => {
+    const current = state[runKey(event.parentSessionId, event.childId)];
+    return !current || current.partial;
+  });
 }
 
-/**
- * 回放折叠（复合 action 的 reducer 内实现，以最新 state 为准）：过滤 → 逐条
- * 归约 → 中断对账——回放建档后仍无终态的 run 必是上次进程退出时被打断
- *（落盘流以非终态收尾），补 cancelled 终态（时长锚在该流最后事件时刻），
- * 面板/胶囊不再出现永远转圈的幽灵运行。实况档案（回放前已存在）不动。
- */
-export function hydrateSubagentRuns(
-  state: SubagentRunsState,
-  entries: readonly { at: number; event: SubagentLifecycleEvent }[],
-): SubagentRunsState {
-  const existingIds = new Set(Object.keys(state));
-  const lastAt = new Map<string, number>();
-  let next = filterHydrationEntries(state, entries).reduce((acc, entry) => {
-    lastAt.set(entry.event.childId, Math.max(lastAt.get(entry.event.childId) ?? 0, entry.at));
-    return reduceSubagentRuns(acc, archivedSubagentEvent(entry.event), entry.at);
-  }, state);
-  for (const [childId, run] of Object.entries(next)) {
-    if (existingIds.has(childId) || run.endedAt !== undefined) continue;
-    next = reduceSubagentRuns(
-      next,
-      { childId, parentSessionId: run.parentSessionId, description: "", status: "cancelled" },
-      lastAt.get(childId) ?? run.startedAt,
-    );
+/** 只补缺的历史，实况和终态的归属不可由历史事件改写。 */
+export function hydrateSubagentRuns(state: SubagentRunsState, entries: readonly SubagentHistoryEntry[]): SubagentRunsState {
+  const latest = new Map<string, SubagentHistoryEntry>();
+  const history: Record<string, SubagentRun> = {};
+  const overlap = new Set<string>();
+  const control = new Map<string, SubagentHistoryEntry>();
+  for (const entry of filterHydrationEntries(state, entries)) {
+    const { event, at } = entry;
+    const key = runKey(event.parentSessionId, event.childId);
+    // 在同一运行的首个实时持久化事件之前截断，交叠部分取实况（含实时审批信息）。
+    // 运行登记独立于正文去重。即使最后一条是交叠行，也要按当前调用身份采纳宿主核验。
+    if (entry.live && event.parentInvocationId && (event.status === "started" || event.status === "running")) {
+      control.set(key, entry);
+    }
+    if (event.recordId && event.recordId === state[key]?.firstLiveRecord) overlap.add(key);
+    if (overlap.has(key)) continue;
+    const prior = history[key];
+    const run = reduceSubagentRuns(prior ? { [key]: prior } : {}, archivedSubagentEvent(event), at)[key];
+    if (!run || run === prior) continue;
+    latest.set(key, entry);
+    history[key] = run;
+  }
+  if (!latest.size) return state;
+  const next = { ...state };
+  for (const [key, { at, live, canCancel }] of latest) {
+    const saved = history[key]!;
+    const current = state[key];
+    if (current) {
+      const joined = current.parentInvocationId === saved.parentInvocationId;
+      const authority = control.get(key);
+      // 存活表只有摘要。归档可以补全详情，不能撤销较晚的续跑或实况终态。
+      if (!joined && !current.resumed) continue;
+      const ids = new Set([...(saved.invocationIds ?? []), ...(current.invocationIds ?? [])]);
+      next[key] = {
+        ...current, partial: undefined, firstLiveRecord: undefined, invocationIds: [...ids],
+        canCancel: current.endedAt === undefined && !!current.parentInvocationId &&
+          (authority?.event.parentInvocationId === current.parentInvocationId
+            ? authority.canCancel === true : current.canCancel === true),
+        phase: current.phase ?? (joined ? saved.phase : undefined),
+        displayName: saved.displayName ?? current.displayName, agentType: saved.agentType ?? current.agentType,
+        prompt: saved.prompt, startedAt: saved.startedAt,
+        description: safeSubagentSummary(current.description || saved.description, [
+          saved.prompt, current.prompt, ...[...saved.entries, ...current.entries]
+            .flatMap(entry => entry.kind === "prompt" ? [entry.text] : []),
+        ]),
+        resumed: current.resumed ?? saved.resumed,
+        entries: [...saved.entries, ...current.entries],
+        text: saved.text + current.text,
+        closedTextLength: (saved.closedTextLength ?? 0) + (current.closedTextLength ?? 0),
+      };
+    } else if (saved.endedAt === undefined && !live) {
+      next[key] = { ...saved, endedAt: at, status: "cancelled", canCancel: false };
+    } else {
+      next[key] = { ...saved, canCancel: !!live && !!canCancel && !!saved.parentInvocationId && !saved.endedAt };
+    }
+  }
+  return next;
+}
+
+/** 窗口重载时只恢复宿主核实仍存活的摘要；已收到的当前事件具有优先权。 */
+export function seedLiveRuns(state: SubagentRunsState, live: readonly LiveSubagent[]): SubagentRunsState {
+  let next = state;
+  for (const item of live) {
+    const key = runKey(item.parentSessionId, item.childId);
+    if (!item.parentSessionId || !item.childId) continue;
+    const current = next[key];
+    if (current) {
+      if (current.partial && current.parentInvocationId === item.parentInvocationId) {
+        next = { ...next, [key]: {
+          ...current, displayName: item.displayName ?? current.displayName, agentType: item.agentType ?? current.agentType,
+          startedAt: item.startedAt, phase: current.phase ?? item.phase,
+          canCancel: current.endedAt === undefined && !!item.parentInvocationId && item.canCancel === true,
+        } };
+      }
+      continue;
+    }
+    const run = reduceSubagentRuns({}, { ...item, status: "started" }, item.startedAt)[key]!;
+    next = { ...next, [key]: { ...run, status: item.status, partial: true } };
   }
   return next;
 }
@@ -260,51 +267,4 @@ export function formatRunDuration(t: (key: string) => string, startedAt: number,
   return t("time.hoursMinutes")
     .replace("{h}", String(Math.floor(total / 3_600)))
     .replace("{m}", String(Math.floor((total % 3_600) / 60)));
-}
-
-/** 渲染分段：续跑 prompt、思考段、正文段与「连续工具条目」组成的工具组按
- *  事件顺序交替——思考/正文被工具活动打断即成独立段落，工具不跨段合组。 */
-export type SubagentRunChunk =
-  | { kind: "prompt"; text: string }
-  | { kind: "thinking"; text: string }
-  | { kind: "text"; text: string }
-  | { kind: "tools"; tools: SubagentRunTool[] };
-
-export function runConversationChunks(entries: readonly SubagentRunEntry[]): SubagentRunChunk[] {
-  const chunks: SubagentRunChunk[] = [];
-  // 已知调用可跨中间的正文和思考段回填结果。续跑和历史无编号事件保留原分段。
-  const pending = new Map<string, { name: string; group: SubagentRunTool[] } | null>();
-  for (const entry of entries) {
-    if (entry.kind === "thinking" || entry.kind === "prompt") {
-      if (entry.kind === "prompt") pending.clear();
-      chunks.push({ kind: entry.kind, text: entry.text });
-      continue;
-    }
-    if (entry.kind === "text") {
-      const last = chunks[chunks.length - 1];
-      if (last?.kind === "text") last.text += entry.text;
-      else chunks.push({ kind: "text", text: entry.text });
-      continue;
-    }
-    const { invocationId, phase, name } = entry.tool;
-    const call = invocationId ? pending.get(invocationId) : undefined;
-    if (invocationId && phase === "result" && call && call.name === name) {
-      call.group.push(entry.tool);
-      pending.delete(invocationId);
-      continue;
-    }
-    const last = chunks[chunks.length - 1];
-    const group = last?.kind === "tools" ? last.tools : [];
-    if (last?.kind !== "tools") chunks.push({ kind: "tools", tools: group });
-    if (call === null && phase === "result") {
-      const { precheck: _precheck, permissionSource: _source, ...plain } = entry.tool;
-      group.push(plain);
-    } else {
-      group.push(entry.tool);
-    }
-    if (invocationId && phase === "call") {
-      pending.set(invocationId, pending.has(invocationId) ? null : { name, group });
-    }
-  }
-  return chunks;
 }

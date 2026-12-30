@@ -15,6 +15,7 @@ import { registerHookHistoryIpc } from "./hookHistoryIpc";
 import { registerHookSettingsIpc } from "./hookSettingsIpc";
 import { registerWorkbenchIpc } from "./workbenchIpc";
 import { registerSubagentSettingsIpc } from "./subagentSettingsIpc";
+import { registerSubagentRunIpc } from "./subagentRunIpc";
 import { registerPluginCatalogIpc } from "./pluginCatalogIpc";
 import { registerEditorIpc } from "./editorIpc";
 import { discoverExternalSkills, importSkill, type DiscoveredSkill } from "./skillDiscovery";
@@ -56,6 +57,7 @@ import {
   stopChatTurn,
   isSessionRunning,
   cancelSubagentRun,
+  listLiveSubagents,
   updateProviderApiKey,
   deleteChatSession,
   getBackgroundJobs,
@@ -304,9 +306,10 @@ export function registerIpcHandlers(): void {
   registerTurnReviewIpc(() => getMainWindow()?.webContents, () => getTurnRestoreHost());
   // 上下文容量指示器：按会话查当前计量快照（未水合先惰性水合；无 → null）。
   ipcMain.handle(IPC.contextUsageQuery, (_e, sessionId: string) => sessions.getContextUsage(sessionId));
-  ipcMain.handle(IPC.subagentHistory, (_e, sessionId: string) => sessions.listSubagentHistory(sessionId));
-  ipcMain.handle(IPC.subagentCancel, (_e, sessionId: string, childId: string) =>
-    cancelSubagentRun(sessionId, childId));
+  registerSubagentRunIpc(
+    () => getMainWindow()?.webContents, () => listLiveSubagents(),
+    (session, child, invocation) => cancelSubagentRun(session, child, invocation),
+  );
 
   ipcMain.handle(IPC.chatSend, (_e, sessionId: string, text: string, userMessageId?: string, attachments?: AttachmentPart[]) => {
     needWindow();

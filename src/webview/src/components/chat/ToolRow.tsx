@@ -2,9 +2,7 @@
 // + 路径 + ±diff(mono tabular-nums)。编辑/写入/读取行拆两个点击目标：文件簇
 // （图标+名称+路径+±计数）在右侧 dock 打开文件标签（修改内容或原文），末尾
 // chevron 下拉按钮走现存的内联展开预览；Task（子代理）行不做下拉展开——整行
-// 点击携带关联键/标题/结果文本在 dock 解析到该次运行的会话（runForTaskRow：
-// 键优先，无键旧记录按标题唯一匹配，无法唯一确定时落子代理归档列表）；其余
-// 行整行点击展开。
+// 只用实际调用编号定位子代理；无可靠编号时列出本会话档案。
 // 展开区交给 ToolOutput。图片或文档读取成功后默认展开，手动开合优先。
 import { usePluginClients } from "../../state/pluginClients";
 import { useState } from "react";
@@ -14,7 +12,6 @@ import {
   FileText,
   Image,
   ListTodo,
-  PanelRight,
   Pencil,
   Search,
   SquareTerminal,
@@ -22,6 +19,7 @@ import {
 import { isDocumentPreview } from "../../../../shared/ipc";
 import type { TaskRowClue } from "../../state/subagentRuns";
 import { documentIconForName } from "./DocumentPreview";
+import { TaskRunLink } from "./TaskRunLink";
 import { ToolOutput } from "./ToolOutput";
 import type { CodeAppearance } from "./MarkdownView";
 import { ToolGroupRow } from "./ToolGroupRow";
@@ -31,15 +29,6 @@ import { PermissionReceipt } from "./PermissionReceipt";
 import { PrecheckDisplay } from "./PrecheckDisplay";
 
 export { DiffBlock } from "./ToolOutput";
-
-/** Task 行的面板定位载荷：关联键（新记录）+ 标题/结果文本（旧记录回退匹配）。 */
-function taskRowClue(row: ToolRowModel): TaskRowClue {
-  return {
-    ...(row.invocationId !== undefined ? { invocationId: row.invocationId } : {}),
-    ...(row.title ? { title: row.title } : {}),
-    ...(row.resultText ? { resultText: row.resultText } : {}),
-  };
-}
 
 function rowIcon(row: ToolRowModel): typeof FileText {
   switch (row.verbKey) {
@@ -72,8 +61,7 @@ export function ToolRow({
   row: ToolRowModel;
   /** Code theme and line-number preference shared with assistant code blocks. */
   code?: CodeAppearance;
-  /** 子代理行：整行点击在右侧 dock 打开该次运行的会话；载荷携带关联键 +
-   *  行标题/结果文本，供无键旧记录在面板侧按标题唯一匹配（见 runForTaskRow）。 */
+  /** 仅向当前会话传递真实调用编号。 */
   onOpenSubagent?: (clue: TaskRowClue) => void;
   /** 文件行（编辑/写入/读取）：文件簇点击在右侧 dock 打开文件标签。 */
   onOpenFile?: (row: ToolRowModel) => void;
@@ -114,14 +102,15 @@ export function ToolRow({
   ) : null;
   return (
     <div className="group/tool-row w-full">
+      {subagentLink ? <TaskRunLink t={t} row={row} onOpen={onOpenSubagent} /> : (
       <div className="group/tool-summary inline-flex max-w-full items-center gap-2 self-start text-left">
         <button
           type="button"
-          onClick={subagentLink ? () => onOpenSubagent?.(taskRowClue(row)) : expandable ? toggle : undefined}
+          onClick={expandable ? toggle : undefined}
           {...(expandable ? { "aria-expanded": open } : {})}
-          title={subagentLink ? t("tool.task.openPanel") : openFile ? undefined : row.detail ? `${row.detail}/${row.title}` : row.title || t(row.verbKey)}
+          title={openFile ? undefined : row.detail ? `${row.detail}/${row.title}` : row.title || t(row.verbKey)}
           className={`inline-flex min-w-0 items-center gap-2 transition-colors ${
-            subagentLink || expandable ? "cursor-pointer" : "cursor-default"
+            expandable ? "cursor-pointer" : "cursor-default"
           }`}
         >
           <Icon size={16} className="size-4 shrink-0 text-(--color-muted)" aria-hidden />
@@ -141,13 +130,6 @@ export function ToolRow({
             >
               {t("tool.status.failed")}
             </span>
-          )}
-          {subagentLink && (
-            <PanelRight
-              size={16}
-              aria-hidden
-              className="size-4 shrink-0 text-(--color-faint) opacity-0 transition-opacity group-hover/tool-summary:opacity-100 motion-reduce:transition-none"
-            />
           )}
         </button>
         {openFile && (
@@ -183,6 +165,7 @@ export function ToolRow({
           </button>
         )}
       </div>
+      )}
       <PrecheckDisplay
         t={t}
         precheck={row.precheck}

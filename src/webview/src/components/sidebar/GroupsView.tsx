@@ -6,6 +6,7 @@ import { pinnedFirst } from "../../state/sidebarTree";
 import { Popover } from "../ui/Popover";
 import { SessionRow } from "../SessionRow";
 import { SidebarSection } from "./SidebarSection";
+import type { SidebarAgentGroups } from "./SidebarAgents";
 
 /** 分组动作（App 装配，经 Sidebar 透传）。 */
 export interface GroupActions {
@@ -120,6 +121,7 @@ export function GroupsView({
   unread = {},
   activeId,
   runningIds,
+  agents,
   changesByRoot,
   collapsed,
   onToggleCollapsed,
@@ -136,6 +138,7 @@ export function GroupsView({
   unread?: Readonly<Record<string, boolean>>;
   activeId: string | null;
   runningIds?: ReadonlySet<string>;
+  agents?: SidebarAgentGroups;
   changesByRoot?: Readonly<Record<string, { additions: number; deletions: number } | undefined>>;
   collapsed: ReadonlySet<string>;
   onToggleCollapsed: (id: string) => void;
@@ -176,6 +179,7 @@ export function GroupsView({
         session={session}
         active={session.id === activeId}
         running={runningIds?.has(session.id) === true}
+        agents={agents?.get(session.id)}
         pinned={pinned[session.id] === true}
         unread={unread[session.id] === true}
         changes={session.id === activeId ? changesByRoot?.[root] : undefined}
@@ -260,7 +264,7 @@ export function GroupsView({
                     </button>
                   ) : null
                 ) : (
-                  <div className="flex flex-col px-2 pt-1">{members.map((session) => renderSession(session, group.id))}</div>
+                  <ul className="flex flex-col pl-2 pt-1">{members.map((session) => renderSession(session, group.id))}</ul>
                 ))}
             </section>
           );
@@ -269,17 +273,17 @@ export function GroupsView({
 
       {ungrouped.length > 0 && (
         <section>
-          <p className="px-(--layout-row-padding-inline) py-1 text-(length:--font-size-body) font-(--font-weight-emphasis) text-(--color-text-tertiary)">
+            <p className="px-4 py-1 text-(length:--font-size-small) font-(--font-weight-medium) text-(--color-text-secondary)">
             {t("sidebar.ungrouped")}
           </p>
-          <div
+          <ul
             onDragOver={allowDrop("__ungrouped__")}
             onDragLeave={() => setDropTarget((current) => (current === "__ungrouped__" ? null : current))}
             onDrop={handleDrop("__ungrouped__")}
             className={`flex flex-col rounded-(--radius-row) px-2 ${dropTarget === "__ungrouped__" ? "bg-(--color-selected)" : ""}`}
           >
             {ungrouped.map((session) => renderSession(session))}
-          </div>
+          </ul>
         </section>
       )}
       {groups.length === 0 && ungrouped.length === 0 && (

@@ -4,6 +4,7 @@
 // completion, errors) plus the permission-ask bridge that surfaces an ask as
 // a renderer dialog (questionAutoContinue 开启时带 5 分钟自动拒绝兜底，
 // 关闭时一直等待用户回答).
+import { randomUUID } from "node:crypto";
 import type { BrowserWindow } from "electron";
 import type { RuntimeHooks } from "@innocenceharness/harness-electron";
 import {
@@ -64,10 +65,16 @@ export function createRuntimeHooks(
   const receipts = createToolPermissionReceipts();
   const children = createSubagentPrechecks();
   return {
-    onSubagentLifecycle: (event) => {
+    onSubagentLifecycle: (event, canCancel) => {
       requests?.origins.child(event);
-      appendSubagentHistoryEvent(sessions.sessionSubagentHistoryFile(event.parentSessionId), event, Date.now());
-      send(IPC.subagentLifecycle, children.live(event));
+      // 归档和实时流共享同一个边界。流式增量不落盘，不产生额外标识。
+      const recorded = event.delta === undefined && event.thinkingDelta === undefined
+        ? { ...event, recordId: randomUUID() } : event;
+      appendSubagentHistoryEvent(sessions.sessionSubagentHistoryFile(event.parentSessionId), recorded, Date.now());
+      const live = children.live(recorded);
+      send(IPC.subagentLifecycle, event.status === "started" || event.resumed
+        ? { ...live, canCancel: canCancel === true }
+        : live);
     },
     onPermission: (sessionId, messageId, event) => {
       requests?.origins.record(sessionId, messageId, event);

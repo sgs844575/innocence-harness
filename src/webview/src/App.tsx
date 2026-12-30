@@ -39,11 +39,11 @@ import { useTerminalFont } from "./state/useTerminalFont";
 import { useSidebarState } from "./state/useSidebarState";
 import { useArchivedSessionGuard } from "./state/useArchivedSessionGuard";
 import { loadUiState, patchUiState } from "./state/uiState";
-import { useSubagentRuns } from "./state/useSubagentRuns";
+import { useSubagentSurface } from "./state/useSubagentSurface";
+import { TaskRunProvider } from "./components/chat/TaskRunLink";
 import { useProjectChanges } from "./state/useProjectChanges";
-import { groupRunsByLiveness, runForTaskRow, runsForSession, type TaskRowClue } from "./state/subagentRuns";
 import { finishedThisTurn, type CapsuleInput } from "./state/capsuleRow";
-import type { CapsuleRunRow, PrimaryDockTab } from "./components/capsule/CapsuleRow";
+import type { PrimaryDockTab } from "./components/capsule/CapsuleRow";
 import { RightDock } from "./components/RightDock";
 import { clampDockWidth, DEFAULT_DOCK_WIDTH, type DockTabInstance, type DockTabKind } from "./state/dockTabs";
 import { AuxChatView } from "./components/AuxChatView";
@@ -222,9 +222,6 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
 
   // 右侧 dock：多标签（子代理 + 辅助对话实例 + 审查 + 文件预览）+ 可拖宽度 + 运行实况；
   // 新运行自动打开一次并直达子代理标签（可发现性）；时间线工具行点入定位。
-  const { state: subagentRunsState, hydrate: hydrateSubagentRuns } = useSubagentRuns();
-  const subagentStateRef = useRef(subagentRunsState);
-  subagentStateRef.current = subagentRunsState;
   const [dockOpen, setDockOpen] = useState(false);
   const [dockTabs, setDockTabs] = useState<DockTabInstance[]>([]);
   const [activeDockTabId, setActiveDockTabId] = useState<string | null>(null);
@@ -232,9 +229,6 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
   const dockTabsRef = useRef(dockTabs);
   dockTabsRef.current = dockTabs;
   const nextTerminalSeqRef = useRef(0);
-  const [selectedChildId, setSelectedChildId] = useState<string | null>(null);
-  /** 子代理列表归档视图开关（true = 已完成的子代理；胶囊「查看全部」直达）。 */
-  const [subagentsArchive, setSubagentsArchive] = useState(false);
   const [dockWidth, setDockWidth] = useState(() => {
     const saved = Number(localStorage.getItem("rightDockWidth"));
     return Number.isFinite(saved) && saved > 0 ? clampDockWidth(saved) : DEFAULT_DOCK_WIDTH;
@@ -260,39 +254,11 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
   });
   const dockWidthRef = useRef(dockWidth);
   dockWidthRef.current = dockWidth;
-  const activeRuns = useMemo(
-    () => runsForSession(subagentRunsState, sessions.activeId),
-    [subagentRunsState, sessions.activeId],
-  );
-  /** 已见过的运行 id：自动顶开 dock 只针对真正的新运行（回放档案不算）。 */
-  const seenRunsRef = useRef<ReadonlySet<string>>(new Set());
-  // 重启/切会话后按会话回放落盘档案（实况优先），面板历史由此可再查看。
-  useEffect(() => {
-    if (!hasBridge() || sessions.activeId === null) return;
-    let cancelled = false;
-    api
-      .listSubagentHistory(sessions.activeId)
-      .then((entries) => {
-        if (cancelled) return;
-        // 先标记已见再回放：档案条目不是"新运行"，不应自动顶开 dock。
-        seenRunsRef.current = new Set([
-          ...seenRunsRef.current,
-          ...entries.map((entry) => entry.event.childId),
-        ]);
-        hydrateSubagentRuns(entries);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [sessions.activeId, hydrateSubagentRuns]);
-
   /** 打开/激活某类 dock 标签：subagents/review 单例；aux 建标签即建 aux 会话。 */
   const newDockTab = useCallback(
     (kind: DockTabKind) => {
       setDockOpen(true);
       if (kind === "subagents" || kind === "review" || kind === "todo") {
-        if (kind === "subagents") setSubagentsArchive(false);
         setDockTabs((tabs) =>
           tabs.some((tab) => tab.id === kind)
             ? tabs
@@ -377,45 +343,14 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     setDockTabs((tabs) => tabs.map((tab) => (tab.id === id ? { ...tab, ...patch } : tab)));
   }, []);
 
-  useEffect(() => {
-    const fresh = activeRuns.filter((run) => !seenRunsRef.current.has(run.childId));
-    if (fresh.length === 0) return;
-    seenRunsRef.current = new Set([...seenRunsRef.current, ...fresh.map((run) => run.childId)]);
-    if (requests.keepFocus) return;
-    if (!dockOpen) setDockOpen(true);
-    newDockTab("subagents");
-  }, [activeRuns, dockOpen, newDockTab, requests.keepFocus]);
-  // 切会话清掉定位选择与归档视图。
-  useEffect(() => {
-    setSelectedChildId(null);
-    setSubagentsArchive(false);
-  }, [sessions.activeId]);
-
-  const openSubagentRun = useCallback((clue: TaskRowClue) => {
-    newDockTab("subagents");
-    // 关联键优先；无键（重启前的旧记录）或键失配时按标题在本会话内唯一匹配，
-    // 重名用结果文本消歧（runForTaskRow）。无法唯一确定时落归档列表——用户能
-    // 看到全部运行标题自行定位，绝不猜错记录。
-    const match = runForTaskRow(subagentStateRef.current, sessions.activeId, clue);
-    setSelectedChildId(match?.childId ?? null);
-    setSubagentsArchive(match === undefined);
-  }, [newDockTab, sessions.activeId]);
-
-  /** 胶囊智能体段点运行行标题：dock 直达该子代理的会话记录（不是列表）。 */
-  const openSubagentChild = useCallback(
-    (childId: string) => {
-      newDockTab("subagents");
-      setSelectedChildId(childId);
-    },
-    [newDockTab],
-  );
-
-  /** 胶囊「查看全部 N ›」行：dock 打开本会话子代理归档视图（终态列表，倒序）。 */
-  const openCapsuleSubagents = useCallback(() => {
-    newDockTab("subagents");
-    setSelectedChildId(null);
-    setSubagentsArchive(true);
-  }, [newDockTab]);
+  const agents = useSubagentSurface({
+    t, activeId: sessions.activeId, parents: sessions.sessions, archived: sidebar.archived,
+    loading: chat.historyLoading, unavailable: !!chat.historyRecovery, tabs: dockTabs,
+    current: activeDockTabId, visible: dockOpen,
+    autoOpen: view === "chat" && !requests.keepFocus && !activeDockTabId?.startsWith("aux:"),
+    show: () => newDockTab("subagents"), close: () => setDockOpen(false), activate: activateDockTab,
+  });
+  const { activeRuns, runGroups, runsDetail, overview } = agents;
 
   const { openTurn, openWorkspace: openWorkspaceReview, target: reviewTarget } = useTurnReview(
     sessions.activeId, dockOpen, newDockTab, activeDockTabId === "review",
@@ -426,9 +361,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     (tab: PrimaryDockTab, opts?: { archive?: boolean; runId?: string }) => {
       if (tab === "review") return openWorkspaceReview();
       if (tab === "subagents") {
-        if (opts?.runId) openSubagentChild(opts.runId);
-        else if (opts?.archive) openCapsuleSubagents();
-        else newDockTab("subagents");
+        overview(opts?.runId, opts?.archive);
         return;
       }
       if (tab === "terminal") {
@@ -442,16 +375,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
       }
       newDockTab(tab);
     },
-    [activateDockTab, lastTerminalTabId, newDockTab, openCapsuleSubagents, openSubagentChild, openWorkspaceReview],
-  );
-
-  /** 胶囊存活行「停止」钮：取消该子代理运行（终态经 lifecycle 事件回流面板）。 */
-  const cancelSubagent = useCallback(
-    (childId: string) => {
-      if (!hasBridge() || sessions.activeId === null) return;
-      void api.cancelSubagent(sessions.activeId, childId).catch(() => undefined);
-    },
-    [sessions.activeId],
+    [activateDockTab, lastTerminalTabId, newDockTab, overview, openWorkspaceReview],
   );
 
   /** 顶栏终端钮：开合聊天页底部终端面板（右侧 dock 的终端标签走 dock 首页/＋ 菜单）。
@@ -656,7 +580,6 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
   const filesDetail = reviewFiles.root === sessionRoot && reviewFiles.loaded ? reviewFiles.files : undefined;
   const isGitRepo = branch !== null || changes !== undefined || (reviewFiles.root === sessionRoot && reviewFiles.loaded);
   const todos = useMemo(() => latestTodos(chat.messages), [chat.messages]);
-  const runGroups = useMemo(() => groupRunsByLiveness(activeRuns), [activeRuns]);
   const turnStartedAt = useMemo(() => {
     for (let index = chat.messages.length - 1; index >= 0; index -= 1) {
       const message = chat.messages[index]!;
@@ -664,19 +587,6 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     }
     return 0;
   }, [chat.messages]);
-  const runsDetail = useMemo<{ running: CapsuleRunRow[]; finished: CapsuleRunRow[] }>(() => {
-    const toRow = (run: (typeof activeRuns)[number]): CapsuleRunRow => ({
-      childId: run.childId,
-      title: run.description || run.agentType || t("dock.subagents"),
-      status: run.status,
-      startedAt: run.startedAt,
-      ...(run.endedAt !== undefined ? { endedAt: run.endedAt } : {}),
-    });
-    return {
-      running: runGroups.running.map(toRow),
-      finished: runGroups.completed.map(toRow),
-    };
-  }, [runGroups, t]);
   const activity = useMemo<CapsuleInput>(() => ({
     todos: {
       done: todos.filter((todo) => todo.status === "completed").length,
@@ -884,6 +794,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     <PendingCardContext.Provider value={requests.cards}>
     <QuestionDraftProvider>
     <AppShell
+      t={t}
       view={view}
       onViewChange={setView}
       onNewSession={newChat}
@@ -903,22 +814,25 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
           grouping={streamDisplayFromSettings(settings).grouping}
           onActivateTab={activateDockTab}
           onCloseTab={closeDockTab}
-          onNewTab={newDockTab}
-          runs={activeRuns}
-          selectedChildId={selectedChildId}
-          onSelect={setSelectedChildId}
+          onNewTab={kind => kind === "subagents" ? agents.openTab() : newDockTab(kind)}
+          runs={agents.dockRuns}
+          subagentSource={agents.source}
+          selectedChildId={agents.selectedId}
+          onSelect={agents.select}
           onOpenFile={openDockFile}
-          subagentsArchive={subagentsArchive}
-          onSubagentsArchive={setSubagentsArchive}
-          onCancelRun={cancelSubagent}
+          subagentsArchive={agents.archive}
+          onSubagentsArchive={agents.changeArchive}
+          onCancelRun={agents.cancelDock}
           activeTerminalId={lastTerminalTabId}
           badges={dockBadges}
           todos={todos}
           onCloseDock={() => setDockOpen(false)}
           onShowHome={() => setActiveDockTabId(null)}
           renderAuxTab={(tab) => (
+            <TaskRunProvider runs={agents.auxRuns(tab.sessionId ?? "")} sessionId={tab.sessionId ?? null}>
             <AuxChatView
               t={t}
+              onOpenSubagent={clue => agents.task(tab.sessionId ?? "", clue, tab.id)}
               sessionId={tab.sessionId ?? ""}
               composerDrafts={requests.auxDrafts}
               permissionLifecycle={permissionLifecycle}
@@ -927,6 +841,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
               onManageModels={openModelSettings}
               onError={showError}
             />
+            </TaskRunProvider>
           )}
           renderReviewTab={() => !dockOpen ? null : automation.task ? (
             <AutomationTaskReview t={t} location={automation.task} />
@@ -982,6 +897,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
       }
       dockOpen={dockOpen}
       onCloseRequestDrawer={requests.closeDrawer}
+      onCloseAgentDrawer={activeDockTabId === "subagents" ? () => setDockOpen(false) : undefined}
       onCloseReviewDrawer={activeDockTabId === "review" ? () => setDockOpen(false) : undefined}
       dockWidth={dockWidth}
       dockResizing={dockResizing}
@@ -1073,6 +989,17 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
             sessions={sessions.sessions}
             activeId={sessions.activeId}
             runningIds={runningIds}
+            subagentRows={agents.sidebar}
+            selectedSubagent={agents.selected}
+            onOpenSubagent={(parentId, childId) => {
+              dismiss();
+              setView("chat", () => {
+                if (landing) suspend(sessions.pendingProject);
+                void sidebar.markUnread(parentId, false);
+                sessions.selectSession(parentId);
+                agents.openChild(parentId, childId);
+              });
+            }}
             archived={sidebar.archived}
             pinned={sidebar.pinned}
             unread={sidebar.unread}
@@ -1246,6 +1173,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
           );
         }
         return (
+          <TaskRunProvider runs={activeRuns} sessionId={sessions.activeId}>
           <ChatView
             automationOrigin={automation.origin}
             sessionTitle={activeSession?.title}
@@ -1278,9 +1206,9 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
             turnStartedAt={turnStartedAt}
             onOpenDockTab={openPrimaryDockTab}
             onReviewTurn={openTurn}
-            onCancelRun={cancelSubagent}
+            onCancelRun={agents.cancelMain}
             onManageModels={openModelSettings}
-            onOpenSubagent={openSubagentRun}
+            onOpenSubagent={clue => agents.task(sessions.activeId ?? "", clue)}
             onOpenFile={openDockFile}
             cost={sessionCost.cost}
             onEditCost={hasBridge() && typeof window.innocencecode?.getSessionCost === "function" ? sessionCost.editCost : undefined}
@@ -1302,6 +1230,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
               />
             }
           />
+          </TaskRunProvider>
         );
       }}
       overlay={

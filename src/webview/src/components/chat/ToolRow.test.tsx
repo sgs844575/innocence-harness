@@ -233,18 +233,14 @@ describe("ToolRow", () => {
         onOpenSubagent={onOpenSubagent}
       />,
     );
-    // 主按钮即面板入口（title 提示），点击回传定位线索（关联键+标题+结果文本），不渲染下拉区。
+    // 主按钮即面板入口（title 提示），点击仅回传调用编号，不渲染下拉区。
     fireEvent.click(screen.getByTitle("tool.task.openPanel"));
-    expect(onOpenSubagent).toHaveBeenCalledWith({
-      invocationId: "inv-9",
-      title: "定位渲染",
-      resultText: "不应出现在时间线",
-    });
+    expect(onOpenSubagent).toHaveBeenCalledWith({ invocationId: "inv-9" });
     expect(container.querySelector(".acc-panel")).toBeNull();
     expect(screen.queryByText("不应出现在时间线")).toBeNull();
   });
 
-  it("缺 invocationId 的子代理行（旧记录）同样可点击：回传标题/结果文本线索，无下拉无结果块", () => {
+  it("缺 invocationId 的子代理行（旧记录）同样可点击：不以标题或结果文本推断关联，无下拉无结果块", () => {
     const onOpenSubagent = vi.fn();
     const { container } = render(
       <ToolRow
@@ -262,7 +258,7 @@ describe("ToolRow", () => {
       />,
     );
     fireEvent.click(screen.getByTitle("tool.task.openPanel"));
-    expect(onOpenSubagent).toHaveBeenCalledWith({ title: "旧记录", resultText: "历史结论" });
+    expect(onOpenSubagent).toHaveBeenCalledWith({});
     expect(screen.queryByTitle("tool.preview")).toBeNull();
     expect(container.querySelector(".acc-panel")).toBeNull();
     expect(screen.queryByText("历史结论")).toBeNull();
@@ -288,11 +284,7 @@ describe("ToolRow", () => {
     );
     // 整行即面板入口，点击回传定位线索；不渲染下拉区与只读结果。
     fireEvent.click(screen.getByTitle("tool.task.openPanel"));
-    expect(onOpenSubagent).toHaveBeenCalledWith({
-      invocationId: "inv-gone",
-      title: "孤儿调用",
-      resultText: "落盘前的结论",
-    });
+    expect(onOpenSubagent).toHaveBeenCalledWith({ invocationId: "inv-gone" });
     expect(container.querySelector(".acc-panel")).toBeNull();
     expect(screen.queryByText("落盘前的结论")).toBeNull();
   });

@@ -78,8 +78,9 @@ describe("CapsulePops", () => {
     { action: "file row", target: () => screen.getByTitle("src/new.ts"), expected: ["review"] },
     { action: "view all", target: () => screen.getByRole("button", { name: "查看全部变更" }), expected: ["review"] },
     { action: "running title", target: () => screen.getByText("运行中任务"), expected: ["subagents", { runId: "live" }] },
-    { action: "finished row", target: () => screen.getByText("已完成任务"), expected: ["subagents", { archive: true }] },
-    { action: "directory", target: () => screen.getByRole("button", { name: /查看全部运行记录/ }), expected: ["subagents", { archive: true }] },
+    { action: "finished row", target: () => screen.getByText("已完成任务"), expected: ["subagents", { runId: "done" }] },
+    { action: "directory", target: () => screen.getByRole("button", { name: /查看全部/ }), expected: ["subagents", { archive: true }] },
+    { action: "list", target: () => screen.getByRole("button", { name: "查看运行列表" }), expected: ["subagents"] },
   ])("opens the correct dock view from the $action", ({ target, expected }) => {
     const onOpenDockTab = vi.fn();
     renderPop({
@@ -101,13 +102,13 @@ describe("CapsulePops", () => {
     renderPop({
       openKind: "activity",
       runsDetail: {
-        running: [{ childId: "live", title: "运行中任务", status: "running", startedAt: NOW - 47_000 }],
+        running: [{ childId: "live", title: "运行中任务", status: "running", startedAt: NOW - 47_000, canCancel: true }],
         finished: [],
       },
       onCancelRun,
       onOpenDockTab,
     });
-    fireEvent.click(screen.getByRole("button", { name: "停止 运行中任务" }));
+    fireEvent.click(screen.getByRole("button", { name: /停止 运行中任务.*#LIVE/ }));
     expect(onCancelRun).toHaveBeenCalledWith("live");
     expect(onOpenDockTab).not.toHaveBeenCalled();
     expect(screen.queryByText("已暂停")).toBeNull();
@@ -115,7 +116,7 @@ describe("CapsulePops", () => {
     expect(screen.queryByRole("button", { name: /暂停|恢复/ })).toBeNull();
   });
 
-  it("formats running duration in all three tiers with the elapsed prefix", () => {
+  it("formats all three duration tiers with accessible elapsed labels", () => {
     renderPop({
       openKind: "activity",
       runsDetail: {
@@ -127,9 +128,9 @@ describe("CapsulePops", () => {
         finished: [],
       },
     });
-    expect(screen.getByText("已运行 47 秒")).toBeTruthy();
-    expect(screen.getByText("已运行 2 分 14 秒")).toBeTruthy();
-    expect(screen.getByText("已运行 1 小时 12 分")).toBeTruthy();
+    expect(screen.getByTitle("耗时 47 秒")).toHaveTextContent("47 秒");
+    expect(screen.getByTitle("耗时 2 分 14 秒")).toHaveTextContent("2 分 14 秒");
+    expect(screen.getByTitle("耗时 1 小时 12 分")).toHaveTextContent("1 小时 12 分");
   });
 
   it("ticks only while the activity popover is open and clears the interval on close and unmount", () => {

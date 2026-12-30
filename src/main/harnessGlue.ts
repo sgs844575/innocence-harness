@@ -1094,10 +1094,13 @@ export function stopChatTurn(sessionId: string): void {
   runtime.stop(sessionId);
 }
 
-/** 取消一个存活子代理运行（childId = lifecycle 事件 id = 运行注册表 id）；
- *  是否命中存活注册表项由 runtime 按会话各路由逐个尝试得出。 */
-export function cancelSubagentRun(sessionId: string, childId: string): boolean {
-  return runtime.cancelSubagent(sessionId, childId);
+export function listLiveSubagents() {
+  return runtime.listLiveSubagents();
+}
+
+/** 旧调用号不能作用于已经续跑的同一子代理。 */
+export function cancelSubagentRun(sessionId: string, childId: string, parentInvocationId: string): boolean {
+  return !!parentInvocationId && runtime.cancelSubagent(sessionId, childId, parentInvocationId);
 }
 
 /**

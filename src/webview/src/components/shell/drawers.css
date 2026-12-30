@@ -1,0 +1,12 @@
+.sidebar-drawer {
+  animation: sidebar-drawer-open var(--duration-fast) var(--ease-smooth-out);
+}
+
+@keyframes sidebar-drawer-open {
+  from { opacity: 0; transform: translateX(calc(-1 * var(--distance-base))); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-drawer { animation: none; }
+}

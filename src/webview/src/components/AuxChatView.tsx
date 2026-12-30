@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import type { HarnessSettings } from "../../../shared/ipc";
 import { useChatStream } from "../state/useChatStream";
 import type { PermissionRequestLifecycle } from "../state/permissionRequestLifecycle";
+import type { TaskRowClue } from "../state/subagentRuns";
 import { MessageItem } from "./MessageItem";
 import type { ComposerDrafts } from "../state/composerDrafts";
 import { useRequestSurface } from "./pendingRequests/cards/useRequestSurface";
@@ -17,6 +18,7 @@ interface Props {
   t: (key: string) => string;
   /** 该标签绑定的 aux 会话 id（创建标签时即建）。 */
   sessionId: string;
+  onOpenSubagent?: (clue: TaskRowClue) => void;
   permissionLifecycle?: PermissionRequestLifecycle;
   composerDrafts?: ComposerDrafts;
   settings: HarnessSettings | null;
@@ -25,7 +27,7 @@ interface Props {
   onError: (message: string) => void;
 }
 
-export function AuxChatView({ t, sessionId, permissionLifecycle, composerDrafts, settings, onPatchSettings, onManageModels, onError }: Props): React.JSX.Element {
+export function AuxChatView({ t, sessionId, onOpenSubagent, permissionLifecycle, composerDrafts, settings, onPatchSettings, onManageModels, onError }: Props): React.JSX.Element {
   const chat = useChatStream({
     activeId: sessionId,
     permissionLifecycle,
@@ -66,7 +68,7 @@ export function AuxChatView({ t, sessionId, permissionLifecycle, composerDrafts,
         <div className="space-y-5 px-3 py-4">
           <HistoryRecoveryNotice key={sessionId} {...history.notice}>
             {chat.messages.map((message) => (
-              <MessageItem key={message.id} t={t} message={message} code={code} stream={streamDisplay} />
+              <MessageItem key={message.id} t={t} message={message} code={code} stream={streamDisplay} onOpenSubagent={onOpenSubagent} />
             ))}
           </HistoryRecoveryNotice>
         </div>

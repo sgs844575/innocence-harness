@@ -6,8 +6,8 @@
 // 16px、prompt 气泡相邻 32px；滚动同主时间线方向感知钉底（上滚释放、<48px
 // 回钉、钉底时后续消息与异步高度增长即时跟踪到底）。
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft } from "lucide-react";
-import { formatRunDuration, pairedRunTools, runConversationChunks, type SubagentRun } from "../../state/subagentRuns";
+import { runName, type SubagentSource } from "../../state/subagentIdentity";
+import { pairedRunTools, runConversationChunks, type SubagentRun } from "../../state/subagentRuns";
 import { runToolsToTimelineRows, type ToolRowModel } from "../chat/toolRows";
 import type { ToolGroupingOptions } from "../chat/toolGrouping";
 import { MarkdownView, type CodeAppearance } from "../chat/MarkdownView";
@@ -15,14 +15,15 @@ import { ThinkingRow } from "../chat/ThinkingRow";
 import { WaitingRow } from "../chat/WaitingRow";
 import { ToolTimeline } from "../chat/ToolRow";
 import { CopyButton } from "../MessageItem";
-import { isRunning, statusIcon } from "./SubagentsView";
+import { RunDetailHeader } from "./RunDetailHeader";
+import { isRunning, subtext } from "./RunPresentation";
 
 /** prompt 用户气泡（右对齐、3px 尾角、hover 复制）：初始 prompt 与续跑
  *  prompt 共用同一形态。 */
 function PromptBubble({ t, text }: { t: (key: string) => string; text: string }): React.JSX.Element {
   return (
     <div className="rise-in group/user-row flex flex-col items-end">
-      <div className="flex max-w-xl flex-col gap-2 rounded-xl rounded-tr-[2px] border border-(--color-border) bg-(--color-surface) px-4 py-3 leading-relaxed whitespace-pre-wrap break-words text-(--color-foreground)">
+      <div className="flex max-w-full min-w-0 flex-col [overflow-wrap:anywhere] gap-2 rounded-xl rounded-tr-[2px] border border-(--color-border) bg-(--color-surface) px-4 py-3 leading-relaxed whitespace-pre-wrap break-words text-(--color-foreground)">
         {text}
       </div>
       <div className="mt-1 flex items-center gap-1 opacity-0 transition-opacity group-hover/user-row:opacity-100 focus-within:opacity-100">
@@ -45,7 +46,7 @@ function AssistantFrame({
   text: string;
   code?: CodeAppearance;
   /** 悬停动作行的时间锚（endedAt）。 */
-  stamp: Date;
+  stamp?: Date;
   /** 非 running 的末个正文帧带 hover 复制 + 时间戳。 */
   hoverActions?: boolean;
 }): React.JSX.Element {
@@ -57,9 +58,9 @@ function AssistantFrame({
       {hoverActions && (
         <div className="mt-1 flex items-center gap-1 opacity-0 transition-opacity group-hover/assistant-row:opacity-100 focus-within:opacity-100">
           <CopyButton t={t} text={text} />
-          <time className="select-none text-[12px] text-(--color-faint)" dateTime={stamp.toISOString()}>
+          {stamp && <time className="select-none text-[12px] text-(--color-faint)" dateTime={stamp.toISOString()}>
             {stamp.toTimeString().slice(0, 5)}
-          </time>
+          </time>}
         </div>
       )}
     </div>
@@ -76,6 +77,8 @@ export function RunConversation({
   t,
   run,
   onBack,
+  source,
+  onCancelRun,
   code,
   onOpenFile,
   grouping,
@@ -83,6 +86,8 @@ export function RunConversation({
   t: (key: string) => string;
   run: SubagentRun;
   onBack: () => void;
+  source?: SubagentSource;
+  onCancelRun?: (childId: string) => void;
   code?: CodeAppearance;
   /** 文件行（编辑/写入/读取）：文件簇点击在右侧 dock 打开文件标签。 */
   onOpenFile?: (row: ToolRowModel) => void;
@@ -90,7 +95,7 @@ export function RunConversation({
   grouping?: ToolGroupingOptions;
 }): React.JSX.Element {
   const running = isRunning(run);
-  const stamp = new Date(run.endedAt ?? run.startedAt);
+  const stamp = run.endedAt && Number.isFinite(new Date(run.endedAt).getTime()) ? new Date(run.endedAt) : undefined;
   const scrollRef = useRef<HTMLDivElement>(null);
   const chunks = runConversationChunks(run.entries);
   const lastIndex = chunks.length - 1;
@@ -129,7 +134,7 @@ export function RunConversation({
   useEffect(() => {
     setPinned(true);
     scrollToBottom();
-  }, [run.childId]);
+  }, [run.parentSessionId, run.childId]);
 
   // 钉底时内容更新（新条目/流式正文/终态）即时跟随到底——流式增长快，
   // 不用 smooth 动画。
@@ -148,33 +153,16 @@ export function RunConversation({
     return () => observer.disconnect();
   }, []);
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-(--color-hairline) px-2">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label={t("dock.back")}
-          title={t("dock.back")}
-          className="grid size-7 shrink-0 place-items-center rounded-md text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground)"
-        >
-          <ChevronLeft size={15} strokeWidth={1.5} />
-        </button>
-        {statusIcon(run)}
-        <span className="min-w-0 flex-1 truncate text-(--color-foreground)">
-          {run.description || run.agentType || t("dock.subagents")}
-        </span>
-        <span className="shrink-0 text-(length:--font-size-meta) text-(--color-faint)">
-          {t("capsule.subagents.elapsed")}{" "}
-          <span className="font-mono tabular-nums">{formatRunDuration(t, run.startedAt, run.endedAt ?? Date.now())}</span>
-        </span>
-      </div>
+    <section aria-label={t("subagent.detail")} className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <RunDetailHeader t={t} run={run} source={source} onBack={onBack} onCancelRun={onCancelRun} />
       <div className="min-h-0 flex-1">
         <div ref={scrollRef} onScroll={onScroll} className="scrollbar-thin h-full min-w-0 overflow-y-auto">
           {/* 段间距与主时间线同律：轮内（思考幽灵行/正文段帧/富工具时间线）统一
               16px；prompt 气泡（初始/续跑）与相邻内容之间为消息级 32px。未闭合
               尾部 = 流式 Markdown 帧（流式光标），错误 = ⚠ 前缀正文行，运行空档 =
               无转圈的轮换耐心提示（末段 live 思考幽灵行自带动态标签时不重复）。 */}
-          <div className="px-3 py-4">
+          <div className="py-5 pr-6 pl-4 text-(length:--font-size-small) [overflow-wrap:anywhere]"
+            role="region" data-testid="subagent-timeline" aria-label={t("subagent.detailsOf").replace("{name}", () => runName(run, t))}>
             {run.prompt && <PromptBubble t={t} text={run.prompt} />}
             {chunks.map((chunk, index) => {
               const prevKind = index > 0 ? chunks[index - 1]!.kind : run.prompt ? ("prompt" as const) : undefined;
@@ -233,18 +221,23 @@ export function RunConversation({
                   )}
                   {waiting && (
                     <div className={tailGap}>
-                      <WaitingRow t={t} spinner={false} />
+                      {run.phase === "queued" ? <p role="status" className={subtext}>{t("subagent.readyMsg")}</p>
+                        : <WaitingRow t={t} spinner={false} />}
                     </div>
                   )}
                   {run.error && (
-                    <div className={`leading-relaxed break-words text-(--color-foreground) ${tailGap}`}>⚠ {run.error}</div>
+                    <div role="alert" className={`leading-relaxed break-words text-[color:color-mix(in_srgb,var(--color-tool-err)_65%,var(--color-foreground))] ${tailGap}`}>{run.error}</div>
                   )}
                 </>
               );
             })()}
+            <div className={"mt-8 flex min-w-0 items-start gap-2 border-t border-(--color-hairline) pt-3 text-(length:--font-size-meta) " + subtext}>
+              <span className="shrink-0">{t("subagent.runId")}</span>
+              <code className="min-w-0 font-mono [overflow-wrap:anywhere] select-all">{run.childId}</code>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </section>
   );
 }

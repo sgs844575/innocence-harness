@@ -71,8 +71,8 @@ export function SidebarListHeader({
   const separator = "mx-1 my-1 h-px bg-(--color-hairline)";
 
   return (
-    <div className="flex h-(--layout-sidebar-row-height) shrink-0 items-center gap-(--layout-list-gap) px-2 pb-2">
-      <span className="min-w-0 flex-1 truncate px-(--layout-row-padding-inline) text-(length:--font-size-body) font-(--font-weight-medium) text-(--color-text-secondary)">
+    <div className="flex h-(--layout-sidebar-row-height) shrink-0 items-center gap-(--layout-list-gap) px-4 pb-2">
+      <span className="min-w-0 flex-1 truncate px-2 text-(length:--font-size-small) font-(--font-weight-medium) text-(--color-text-secondary)">
         {t("sidebar.list.title")}
       </span>
       <button

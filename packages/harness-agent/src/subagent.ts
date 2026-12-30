@@ -36,7 +36,10 @@ export interface SubagentLifecycleEvent {
   /** Correlation key of the spawning Task invocation (binds a run to the
    *  parent timeline's toolCall part); present when the loop bound a scope. */
   parentInvocationId?: string;
-  /** Agent preset id and task prompt, present on the started event only. */
+  /** 真实取槽状态。尚在准备但未排队时不推测执行状态。 */
+  phase?: "queued" | "running";
+  /** 首次派生及续跑时提供启动时选中的预设信息。 */
+  displayName?: string;
   agentType?: string;
   prompt?: string;
   /** Present only on the running event that reopens a completed run for a
@@ -84,6 +87,8 @@ export interface SubagentOptions {
   tools: string[] | "readOnly" | "all";
   /** Agent preset id spawning this child (shown in lifecycle projections). */
   agentType?: string;
+  /** 启动时实际选中的预设标题。 */
+  displayName?: string;
   prompt: string;
   description?: string;
   signal?: AbortSignal;
@@ -190,6 +195,14 @@ export interface SubagentResumeInput {
 export interface SubagentRunInfo {
   runId: string;
   agentType?: string;
+  displayName?: string;
+  parentSessionId?: string;
+  parentInvocationId?: string;
+  routeId?: string;
+  taskId?: string;
+  phase?: "queued" | "running";
+  /** 当前控制器仍可中止。宿主另须核实会话、路由和调用三者的归属。 */
+  canCancel?: boolean;
   description: string;
   status: SubagentStatus;
   startedAt: number;

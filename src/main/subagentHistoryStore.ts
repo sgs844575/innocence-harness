@@ -6,14 +6,13 @@
 // 跳过不阻断启动。本模块不依赖 Electron（Node 可测）。
 import fs from "node:fs";
 import path from "node:path";
-import type { SubagentLifecycleEvent } from "../shared/ipc";
+import { isContentRef } from "@innocenceharness/harness-session";
+import type { SubagentHistoryEntry, SubagentLifecycleEvent } from "../shared/ipc";
+import { safeSubagentSummary } from "@innocenceharness/harness-agent";
 import { archivedSubagentEvent } from "../shared/subagentIpc";
+import { validToolId } from "../shared/toolIdentity";
 
-/** 一条落盘记录：事件 + 事件时刻（reducer 回放需要真实时间轴）。 */
-export interface SubagentHistoryEntry {
-  at: number;
-  event: SubagentLifecycleEvent;
-}
+export type { SubagentHistoryEntry } from "../shared/ipc";
 
 /** 与主转录同目录的 sidecar：<dirname(mainFile)>/<id>.subagents.jsonl。 */
 export function subagentHistoryFile(mainFile: string | null, id: string): string | null {
@@ -35,37 +34,75 @@ export function appendSubagentHistoryEvent(file: string | null, event: SubagentL
       fs.mkdirSync(dir, { recursive: true });
       ensuredDirs.add(dir);
     }
+    const info = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (info && (!info.isFile() || info.nlink !== 1)) return;
     fs.appendFileSync(file, `${JSON.stringify({ at, event: archivedSubagentEvent(event) })}\n`, "utf8");
   } catch {
     // 档案写失败不阻断事件转发与聊天轮次。
   }
 }
 
-/** 读回全部记录（按落盘顺序 = 事件发生顺序）；坏行跳过，缺文件返回空。 */
-export function readSubagentHistory(file: string | null): SubagentHistoryEntry[] {
+const textFields = ["prompt", "final", "error", "thinkingSegment", "textSegment", "delta", "thinkingDelta"] as const;
+
+function validTool(tool: NonNullable<SubagentLifecycleEvent["tool"]>) {
+  return !!tool && typeof tool === "object" && !Array.isArray(tool) && validToolId(tool.name) &&
+    (tool.phase === "call" || tool.phase === "result") &&
+    (tool.invocationId === undefined || validToolId(tool.invocationId)) &&
+    (tool.title === undefined || typeof tool.title === "string") &&
+    (tool.result === undefined || typeof tool.result === "string") &&
+    (tool.isError === undefined || typeof tool.isError === "boolean") &&
+    (tool.args === undefined || (!!tool.args && typeof tool.args === "object" && !Array.isArray(tool.args))) &&
+    (tool.previewRef === undefined || isContentRef(tool.previewRef));
+}
+
+/** 只采纳当前父会话的合法档案事件。旧记录缺身份时不能通过补名或回退推断控制。 */
+function historyEntry(raw: unknown, parent?: string): SubagentHistoryEntry | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const { at, event } = raw as SubagentHistoryEntry;
+  if (!Number.isSafeInteger(at) || at < 0 || !event || !validToolId(event.childId) || !validToolId(event.parentSessionId) ||
+      (parent !== undefined && event.parentSessionId !== parent) ||
+      !["started", "running", "completed", "failed", "cancelled"].includes(event.status)) return;
+  if (event.parentInvocationId !== undefined && !validToolId(event.parentInvocationId)) return;
+  if (event.tool !== undefined && !validTool(event.tool)) return;
+  const archived: SubagentLifecycleEvent = {
+    childId: event.childId, parentSessionId: event.parentSessionId, status: event.status,
+    description: safeSubagentSummary(event.description, [event.prompt]),
+    ...(validToolId(event.recordId) && { recordId: event.recordId }),
+    ...(event.parentInvocationId && { parentInvocationId: event.parentInvocationId }),
+    ...(typeof event.agentType === "string" && event.agentType.trim() && { agentType: event.agentType }),
+    ...(typeof event.displayName === "string" && event.displayName.trim() && { displayName: event.displayName }),
+    ...((event.phase === "queued" || event.phase === "running") && { phase: event.phase }),
+    ...(event.resumed === true && event.status === "running" && { resumed: true }),
+    ...(event.tool && { tool: event.tool }),
+  };
+  for (const field of textFields) {
+    const value = event[field];
+    if (value === undefined) continue;
+    if (typeof value !== "string") return;
+    archived[field] = value;
+  }
+  return { at, event: archivedSubagentEvent(archived) };
+}
+
+/** 缺文件返回空，读取失败单独告知宿主，不能把不可读的档案误当成空记录。 */
+export function readSubagentHistory(file: string | null, parent?: string): SubagentHistoryEntry[] {
   if (!file) return [];
   let text: string;
   try {
+    const info = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!info) return [];
+    if (!info.isFile() || info.nlink !== 1) throw new Error("Invalid subagent history");
     text = fs.readFileSync(file, "utf8");
   } catch {
-    return [];
+    throw new Error("Subagent history unavailable");
   }
   const entries: SubagentHistoryEntry[] = [];
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
-      const parsed = JSON.parse(trimmed) as { at?: unknown; event?: unknown };
-      if (
-        typeof parsed.at === "number" &&
-        parsed.event !== null &&
-        typeof parsed.event === "object" &&
-        typeof (parsed.event as SubagentLifecycleEvent).childId === "string" &&
-        typeof (parsed.event as SubagentLifecycleEvent).parentSessionId === "string" &&
-        typeof (parsed.event as SubagentLifecycleEvent).status === "string"
-      ) {
-        entries.push({ at: parsed.at, event: archivedSubagentEvent(parsed.event as SubagentLifecycleEvent) });
-      }
+      const entry = historyEntry(JSON.parse(trimmed), parent);
+      if (entry) entries.push(entry);
     } catch {
       // 坏行（截断/手改）：跳过，后续行仍可回放。
     }

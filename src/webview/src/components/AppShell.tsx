@@ -1,10 +1,12 @@
 // 应用外壳：顶栏 + 侧栏列（264px，可折叠消失）+ 主区（chat/settings/automation）。
 // 视图切换与 Ctrl+K / Ctrl+N / Ctrl+O 快捷键归这里；内容节点由 App 注入。
 // 侧栏开合随 uiState 持久化——重启后保持上次关闭时的折叠状态。
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ElementKeyEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { loadUiState, patchUiState } from "../state/uiState";
 import { isDockDrawer } from "../state/shellLayout";
 import { useActivationPointer, useHeldActivation } from "./ui/useActivationGuard";
+import { agentActivation, canDismissDrawer, loopDrawerFocus, useDrawerFocus } from "./shell/drawerFocus";
+import { SidebarDrawerHeader } from "./shell/SidebarDrawerHeader";
 
 export type ShellView = "chat" | "settings" | "automation" | "workbench";
 
@@ -18,6 +20,7 @@ export interface AppShellNav {
 }
 
 interface Props {
+  t?: (key: string) => string;
   titleBar: (nav: AppShellNav) => React.ReactNode;
   sidebar: React.ReactNode | ((dismiss: () => void) => React.ReactNode);
   main: (nav: AppShellNav) => React.ReactNode;
@@ -38,6 +41,8 @@ interface Props {
   onCloseReviewDrawer?: () => void;
   /** 从待处理清单打开的辅助抽屉同样限制背景交互。 */
   onCloseRequestDrawer?: () => void;
+  /** 子代理页在窄窗使用互斥抽屉；详情和归档先处理取消键。 */
+  onCloseAgentDrawer?: () => void;
   /** dock 宽度（拖拽可调）；缺省 340。 */
   dockWidth?: number;
   /** 拖拽调宽期间 = 关闭宽度过渡（跟随指针，不留动画残影）。 */
@@ -48,33 +53,17 @@ interface Props {
   toast?: string | null;
 }
 
-function loopReviewFocus(event: ElementKeyEvent<HTMLDivElement>) {
-  const root = event.currentTarget;
-  // 挂在抽屉外部的弹层也会冒泡键盘事件，保留其自身的焦点循环。
-  if (event.key !== "Tab" || event.defaultPrevented || event.nativeEvent.isComposing ||
-      event.ctrlKey || event.metaKey || event.altKey || !root.contains(event.target as Node)) return;
-  const controls = Array.from(root.querySelectorAll<HTMLElement>(
-    "button, input, select, textarea, a[href], summary, [tabindex]",
-  )).filter((node) => node.tabIndex >= 0 && !node.matches(":disabled") &&
-    !node.closest("[hidden], [inert], [aria-hidden=true], .hidden, .invisible") &&
-    node.checkVisibility?.({ visibilityProperty: true }) !== false);
-  const first = controls[0];
-  const last = controls.at(-1);
-  if (event.target !== (event.shiftKey ? first : last) && controls.includes(event.target as HTMLElement)) return;
-  event.preventDefault();
-  (event.shiftKey ? last : first)?.focus();
-}
-
 export function AppShell({
-  titleBar, sidebar, main, onNewSession, onOpenSearch, onOpenWorkspace, view: controlledView,
-  onViewChange, dock, dockOpen, onCloseReviewDrawer, onCloseRequestDrawer, dockWidth = 340, dockResizing = false, overlay, toast,
+  t = key => key, titleBar, sidebar, main, onNewSession, onOpenSearch, onOpenWorkspace, view: controlledView,
+  onViewChange, dock, dockOpen, onCloseReviewDrawer, onCloseRequestDrawer, onCloseAgentDrawer,
+  dockWidth = 340, dockResizing = false, overlay, toast,
 }: Props): React.JSX.Element {
   const [uncontrolledView, setUncontrolledView] = useState<ShellView>("chat");
   const view = controlledView ?? uncontrolledView;
   const guardClick = useActivationPointer();
   const guardKey = useHeldActivation();
   const guardActivation = (target: EventTarget) =>
-    view === "automation" || (target instanceof Element && !!target.closest("[data-budget-dialog], [data-budget-action], [data-hook-clear], [data-hook-clear-action], [data-pending-requests], [data-pending-overlay], [data-pending-entry], [data-request-id], [data-testid=pending-request-back], [data-testid=pending-connection-back], [data-connection-retry], [data-connection-request], [data-instruction-dialog], [data-instruction-action]"));
+    view === "automation" || (target instanceof Element && !!target.closest(agentActivation + ", [data-budget-dialog], [data-budget-action], [data-hook-clear], [data-hook-clear-action], [data-pending-requests], [data-pending-overlay], [data-pending-entry], [data-request-id], [data-testid=pending-request-back], [data-testid=pending-connection-back], [data-connection-retry], [data-connection-request], [data-instruction-dialog], [data-instruction-action]"));
   const changeView = useCallback(
     (next: ShellView) => {
       onViewChange?.(next);
@@ -84,15 +73,9 @@ export function AppShell({
   );
   // 窄窗口默认收起，点击原有开关临时展开，不改变宽窗口偏好。
   const [pinnedOpen, setPinnedOpen] = useState(() => loadUiState().sidebarOpen);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [leftRequested, setDrawerOpen] = useState(false);
   const [narrow, setNarrow] = useState(() => window.innerWidth <= 760);
-  const sidebarOpen = narrow ? drawerOpen : pinnedOpen;
-  const trigger = useRef<HTMLElement | null>(null);
-  const dismiss = useCallback(() => {
-    if (!drawerOpen) return;
-    setDrawerOpen(false);
-    trigger.current?.focus();
-  }, [drawerOpen]);
+  const dismiss = useCallback(() => setDrawerOpen(false), []);
   useEffect(() => {
     patchUiState({ sidebarOpen: pinnedOpen });
   }, [pinnedOpen]);
@@ -101,8 +84,16 @@ export function AppShell({
   const [dockDrawer, setDockDrawer] = useState(() => isDockDrawer(window.innerWidth));
   const closeDrawer = onCloseRequestDrawer ?? onCloseReviewDrawer;
   const reviewDrawer = dockDrawer && dockOpen === true && dock !== undefined && !!closeDrawer;
-  const drawer = useRef<HTMLDivElement>(null);
+  const agentOpen = !closeDrawer && dockOpen === true && dock !== undefined && !!onCloseAgentDrawer;
+  const agentDrawer = dockDrawer && agentOpen;
+  const modalDock = reviewDrawer || agentDrawer;
+  const drawerOpen = leftRequested && narrow && !modalDock;
+  const sidebarOpen = narrow ? drawerOpen : pinnedOpen;
+  const { title, left, right: drawer, rememberOrigin } = useDrawerFocus(drawerOpen, agentOpen, modalDock, dockOpen);
   const returnTo = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (modalDock) dismiss();
+  }, [modalDock, dismiss]);
   useLayoutEffect(() => {
     const root = drawer.current;
     if (!reviewDrawer || !root) {
@@ -112,52 +103,48 @@ export function AppShell({
           !document.activeElement?.closest("[data-request-id][data-located=true]")) previous.focus({ preventScroll: true });
       return;
     }
-    setDrawerOpen(false);
     const active = document.activeElement;
     // 聊天入口已定位的轮次或文件优先。顶栏直接打开时才需要后备焦点。
     if (root.contains(active) || active?.closest('[role="dialog"], [role="menu"]')) return;
     if (active instanceof HTMLElement) returnTo.current = active;
     root.querySelector<HTMLElement>('[role="tab"][aria-selected="true"], button:not(:disabled)')?.focus({ preventScroll: true });
-  }, [reviewDrawer, dockOpen]);
+  }, [reviewDrawer, dockOpen, drawer]);
   useEffect(() => {
     const onResize = (): void => {
+      const panel = left.current;
+      if (window.innerWidth <= 760 && panel && !panel.hasAttribute("data-shell-drawer") &&
+          panel.contains(document.activeElement)) {
+        title.current?.querySelector("button")?.focus({ preventScroll: true });
+      }
       setDockDrawer(isDockDrawer(window.innerWidth));
       setNarrow(window.innerWidth <= 760);
       if (window.innerWidth > 760) setDrawerOpen(false);
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, []);
+  }, [left, title]);
 
   const backToChat = useCallback(() => changeView("chat"), [changeView]);
   const openSettings = useCallback(() => changeView("settings"), [changeView]);
   const openAutomation = useCallback(() => changeView("automation"), [changeView]);
   const toggleSidebar = useCallback(() => {
-    if (reviewDrawer) closeDrawer?.();
+    if (modalDock) (closeDrawer ?? onCloseAgentDrawer)?.();
     if (narrow) {
-      if (!drawerOpen) trigger.current = document.activeElement as HTMLElement | null;
       setDrawerOpen((value) => !value);
     } else {
       setPinnedOpen((value) => !value);
     }
-  }, [drawerOpen, narrow, reviewDrawer, closeDrawer]);
+  }, [narrow, modalDock, closeDrawer, onCloseAgentDrawer]);
 
   const nav: AppShellNav = { view, sidebarOpen, toggleSidebar, openSettings, openAutomation, backToChat };
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && reviewDrawer && onCloseRequestDrawer && !event.defaultPrevented &&
-          !event.isComposing && !event.repeat && event.keyCode !== 229 &&
-          !Array.from(document.querySelectorAll<HTMLElement>('[data-pending-requests], [role="dialog"], [role="menu"]'))
-            .some(node => !node.closest('[hidden], [inert], [aria-hidden=true], [data-state="closed"], .hidden') &&
-              node.checkVisibility?.({ visibilityProperty: true }) !== false)) {
+      const escape = drawerOpen ? dismiss : reviewDrawer ? onCloseRequestDrawer :
+        agentOpen && (agentDrawer || (event.target instanceof Node && drawer.current?.contains(event.target))) ? onCloseAgentDrawer : undefined;
+      if (escape && canDismissDrawer(event)) {
         event.preventDefault();
-        onCloseRequestDrawer();
-        return;
-      }
-      if (event.key === "Escape" && drawerOpen && !event.defaultPrevented) {
-        event.preventDefault();
-        dismiss();
+        escape();
         return;
       }
       if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey)) return;
@@ -181,29 +168,48 @@ export function AppShell({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [backToChat, controlledView, dismiss, drawerOpen, onNewSession, onOpenSearch, onOpenWorkspace, reviewDrawer, onCloseRequestDrawer]);
+  }, [backToChat, controlledView, dismiss, drawerOpen, onNewSession, onOpenSearch, onOpenWorkspace,
+    reviewDrawer, onCloseRequestDrawer, agentOpen, agentDrawer, onCloseAgentDrawer, drawer]);
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-(--color-sidebar) text-(--color-foreground)"
-      onClickCapture={(event) => { if (guardActivation(event.target)) guardClick(event); }}
+      onClickCapture={(event) => {
+        if (event.detail > 1 && event.target instanceof Element && event.target.closest("button")?.closest(agentActivation)) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        rememberOrigin(event.target);
+        if (guardActivation(event.target)) guardClick(event);
+      }}
       onKeyDownCapture={(event) => { if (guardActivation(event.target)) guardKey(event); }}>
-      {titleBar(nav)}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div ref={title} className="contents" inert={drawerOpen || agentDrawer}>{titleBar(nav)}</div>
+      <div className={drawerOpen ? "flex min-h-0 flex-1" : "relative flex min-h-0 flex-1 overflow-hidden"}>
         {/* 侧栏与页面同为灰色（无描边）；主区带发丝描边、左侧上下两个圆角浮起。
             内层固定 264px：宽度动画只裁剪、不重排（重排会在动画中挤压文字变形）。 */}
-        {drawerOpen && <div aria-hidden className="absolute inset-0 z-40" onClick={dismiss} />}
+        {drawerOpen && <div data-testid="sidebar-drawer-shade" aria-hidden
+          className="app-no-drag absolute inset-0 z-40 bg-(--color-markdown-table-backdrop)"
+          onClickCapture={guardClick} onClick={dismiss} />}
         <div
-          inert={!sidebarOpen || reviewDrawer}
-          className={`shrink-0 overflow-hidden transition-[width] duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none ${
+          ref={left}
+          inert={!sidebarOpen || modalDock}
+          {...(drawerOpen && {
+            "data-testid": "sidebar-drawer", "data-shell-drawer": "sidebar",
+            role: "dialog", "aria-label": t("subagent.navOpen"), "aria-modal": true, onKeyDown: loopDrawerFocus,
+          })}
+          className={`shrink-0 overflow-hidden ${
+            narrow ? "" : "transition-[width] duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none"
+          } ${
             drawerOpen
-              ? "absolute inset-y-0 left-0 z-50 w-(--layout-sidebar-width) bg-(--color-sidebar) shadow-(--shadow-pop)"
+              ? "sidebar-drawer app-no-drag absolute inset-y-0 left-0 z-50 flex w-(--layout-sidebar-width) flex-col bg-(--color-sidebar) shadow-(--shadow-pop)"
               : sidebarOpen ? "w-(--layout-sidebar-width) [@media(max-width:760px)]:w-0" : "w-0"
           }`}
         >
-          <div className="h-full w-(--layout-sidebar-width)">{typeof sidebar === "function" ? sidebar(dismiss) : sidebar}</div>
+          {drawerOpen && <SidebarDrawerHeader t={t} dismiss={dismiss} />}
+          <div className="h-full min-h-0 w-(--layout-sidebar-width)">{typeof sidebar === "function" ? sidebar(dismiss) : sidebar}</div>
         </div>
         <main
-          inert={drawerOpen || reviewDrawer}
+          inert={drawerOpen || modalDock}
           className={`relative flex min-w-0 flex-1 flex-col overflow-hidden bg-(--color-background) transition-[border-radius] duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none ${
             sidebarOpen
               ? "rounded-bl-(--radius-shell) border-x-[length:var(--layout-frame-border-width)] border-b-[length:var(--layout-frame-border-width)] border-(--color-border) shadow-(--shadow-frame) [@media(max-width:760px)]:rounded-none [@media(max-width:760px)]:border-0 [@media(max-width:760px)]:shadow-none"
@@ -216,24 +222,33 @@ export function AppShell({
           data-testid="review-drawer-shade" data-pending-overlay={onCloseRequestDrawer ? "" : undefined} aria-hidden="true" onClick={closeDrawer}
           className="absolute inset-0 z-40 bg-[color-mix(in_srgb,var(--color-shadow)_20%,transparent)]"
         />}
+        {agentDrawer && <div data-testid="agent-drawer-shade" aria-hidden
+          className="app-no-drag fixed inset-0 z-40 bg-(--color-markdown-table-backdrop)"
+          onClickCapture={guardClick} onClick={onCloseAgentDrawer}
+        />}
         {/* 右侧 dock：宽视口与侧栏同模式只裁剪内层；窄视口覆盖主区并从右缘滑出。 */}
         {dock !== undefined && (dockDrawer ? (
           <div
             data-testid="dock-drawer"
             ref={drawer}
-            onKeyDown={reviewDrawer ? loopReviewFocus : undefined}
+            onKeyDown={modalDock ? loopDrawerFocus : undefined}
+            {...(agentDrawer && {
+              "data-shell-drawer": "agents", role: "dialog", "aria-modal": true, "aria-label": t("subagent.agents"),
+            })}
             data-state={dockOpen ? "open" : "closed"}
-            aria-hidden={!dockOpen}
-            inert={!dockOpen}
+            aria-hidden={!dockOpen || drawerOpen}
+            inert={!dockOpen || drawerOpen}
+            hidden={drawerOpen}
             style={{ width: dockWidth }}
             className={`drawer-in absolute inset-y-0 right-0 z-40 max-w-full overflow-hidden shadow-(--shadow-pop) transition-transform duration-(--duration-fast) ease-(--ease-smooth-out) motion-reduce:transition-none ${
               dockOpen ? "translate-x-0" : "pointer-events-none translate-x-full"
             }`}
           >
-            <div className={reviewDrawer ? "h-full max-w-full" : "h-full"} style={{ width: dockWidth }}>{dock}</div>
+            <div className={modalDock ? "h-full max-w-full" : "h-full"} style={{ width: dockWidth }}>{dock}</div>
           </div>
         ) : (
           <div
+            ref={drawer}
             aria-hidden={!dockOpen}
             inert={!dockOpen}
             style={{ width: dockOpen ? dockWidth : 0 }}

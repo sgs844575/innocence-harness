@@ -41,21 +41,15 @@ export function buildCapsules(i: CapsuleInput): CapsuleSpec[] {
       ariaLabel: "activity.filesChanged",
     });
   }
-  if (i.runs.running > 0) {
+  // 有存活项时显示当前数量。只剩归档时统计全部记录，不将往轮记录称为本轮完成。
+  if (i.runs.running > 0 || i.runs.finished > 0) {
     capsules.push({
       kind: "activity",
       hideableLabel: false,
-      primary: "capsule.activity.running",
-      secondary: String(i.runs.running),
-      ariaLabel: "capsule.activity.running",
-    });
-  } else if (i.runs.finishedThisTurn && i.runs.finished > 0) {
-    capsules.push({
-      kind: "activity",
-      hideableLabel: false,
-      primary: "activity.finished",
-      secondary: String(i.runs.finished),
-      ariaLabel: "activity.finished",
+      primary: "subagent.agents",
+      secondary: String(i.runs.running || i.runs.finished),
+      ariaLabel: i.runs.running > 0 ? "subagent.activeCount"
+        : i.runs.finished === 1 ? "subagent.agentStatusOne" : "subagent.agentStatus",
     });
   }
   return capsules;

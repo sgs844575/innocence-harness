@@ -1,11 +1,12 @@
-import { useEffect, useId, useMemo, useRef } from "react";
-import { Check, FileDiff, ListChecks } from "lucide-react";
+import { useId, useLayoutEffect, useMemo, useRef } from "react";
+import { Bot, Check, ChevronDown, ChevronUp, FileDiff, ListChecks } from "lucide-react";
 import type { ReviewFileEntry } from "../../../../shared/ipc";
-import { buildCapsules, finishedThisTurn, type CapsuleInput, type CapsuleKind, type CapsuleSpec } from "../../state/capsuleRow";
+import { buildCapsules, type CapsuleInput, type CapsuleKind, type CapsuleSpec } from "../../state/capsuleRow";
 import { OverflowFade } from "../OverflowFade";
 import { ChangeCounts } from "../ChangeCounts";
 import type { TodoItem } from "../chat/toolRows";
-import { CapsulePops, RunFace, type CapsuleRunsDetail } from "./CapsulePops";
+import { CapsulePops, type CapsuleRunsDetail } from "./CapsulePops";
+import { ink } from "../dock/RunPresentation";
 import { useCapsuleCollapse } from "./useCapsuleCollapse";
 import { useCapsulePop } from "./useCapsulePop";
 
@@ -42,12 +43,12 @@ function ariaText(t: (key: string) => string, spec: CapsuleSpec, input: CapsuleI
       .replace("{d}", String(changes.deletions));
     return `${primaryText(t, spec, input)} ${lines}`;
   }
-  return `${t(spec.ariaLabel)} ${spec.secondary}`;
+  return t(spec.primary) + " " + t(spec.ariaLabel).replace("{count}", spec.secondary);
 }
 
 function CapsuleIcon({ spec, input }: { spec: CapsuleSpec; input: CapsuleInput }): React.JSX.Element {
   if (spec.kind === "activity") {
-    return <RunFace finished={spec.primary === "activity.finished"} />;
+    return <Bot size={16} strokeWidth={1.5} aria-hidden className={ink} />;
   }
   if (spec.kind === "git") {
     return <FileDiff size={16} strokeWidth={1.5} aria-hidden />;
@@ -68,26 +69,22 @@ export function CapsuleRow({
   runsDetail,
   filesDetail,
   todosDetail,
-  turnStartedAt,
   onOpenDockTab,
   onCancelRun,
 }: CapsuleRowProps): React.JSX.Element | null {
   const idBase = useId();
   const pop = useCapsulePop();
-  const changesButton = useRef<HTMLButtonElement | null>(null);
-  const capsules = useMemo(() => {
-    const finished = finishedThisTurn(runsDetail.finished, turnStartedAt);
-    return buildCapsules({
-      ...input,
-      runs: { ...input.runs, finishedThisTurn: input.runs.finishedThisTurn || finished },
-    });
-  }, [input, runsDetail.finished, turnStartedAt]);
+  const owner = useRef(runsDetail.sessionId);
+  const capsules = useMemo(() => buildCapsules(input), [input]);
   const kinds = useMemo(() => capsules.map((capsule) => capsule.kind), [capsules]);
   const collapse = useCapsuleCollapse(kinds);
 
-  useEffect(() => {
-    if (pop.openKind !== null && !capsules.some((capsule) => capsule.kind === pop.openKind)) pop.close();
-  }, [capsules, pop.close, pop.openKind]);
+  useLayoutEffect(() => {
+    const switched = owner.current !== runsDetail.sessionId;
+    owner.current = runsDetail.sessionId;
+    if ((switched && pop.openKind === "activity") ||
+      (pop.openKind !== null && !capsules.some(capsule => capsule.kind === pop.openKind))) pop.close();
+  }, [capsules, pop.close, pop.openKind, runsDetail.sessionId]);
 
   if (capsules.length === 0) return null;
   const popId = (kind: CapsuleKind): string => `capsule-pop-${idBase}-${kind}`;
@@ -106,6 +103,7 @@ export function CapsuleRow({
         {capsules.map((spec) => {
           const hideLabel = spec.hideableLabel && collapse.hide[spec.kind];
           const open = pop.openKind === spec.kind;
+          const Chevron = open ? ChevronDown : ChevronUp;
           const secondary = spec.kind === "git" ? (
             <ChangeCounts t={t} additions={input.changes!.additions} deletions={input.changes!.deletions} />
           ) : (
@@ -117,9 +115,10 @@ export function CapsuleRow({
               ref={(element) => {
                 collapse.setCapsuleRef(spec.kind, element);
                 pop.setTriggerRef(spec.kind, element);
-                if (spec.kind === "git") changesButton.current = element;
               }}
               type="button"
+              data-testid={spec.kind === "activity" ? "capsule-activity" : undefined}
+              aria-haspopup="dialog"
               data-capsule={spec.kind}
               data-hide-label={hideLabel}
               data-state={open ? "open" : "closed"}
@@ -140,8 +139,10 @@ export function CapsuleRow({
                   <span data-capsule-label className="flex min-w-0 flex-1 overflow-hidden">
                     <OverflowFade text={primaryText(t, spec, input)} fadeColor="var(--color-raised)" />
                   </span>
-                  <span data-capsule-secondary className="shrink-0 text-(length:--font-size-meta) leading-(--layout-capsule-secondary-line-height) text-(--color-text-secondary) tabular-nums">
-                    {secondary}
+                  <span data-capsule-secondary className="inline-flex shrink-0 items-center gap-1 text-(length:--font-size-meta) leading-(--layout-capsule-secondary-line-height) text-(--color-text-secondary) tabular-nums">
+                    <span className="h-3 border-l border-(--color-border)" aria-hidden />
+                    {t(spec.ariaLabel).replace("{count}", spec.secondary)}
+                    <Chevron size={14} strokeWidth={1.5} aria-hidden />
                   </span>
                 </span>
               ) : (
@@ -169,12 +170,11 @@ export function CapsuleRow({
         openKind={pop.openKind}
         position={pop.position}
         onOpenDockTab={(...args) => {
-          if (args[0] === "review") {
-            pop.close();
-            changesButton.current?.focus({ preventScroll: true });
-          }
+          if (args[0] === "review") pop.closeToTrigger("git");
+          if (args[0] === "subagents") pop.closeToTrigger("activity");
           onOpenDockTab(...args);
         }}
+        onDismissActivity={() => pop.closeToTrigger("activity")}
         onCancelRun={onCancelRun}
         setPopRef={pop.setPopRef}
         popId={popId}

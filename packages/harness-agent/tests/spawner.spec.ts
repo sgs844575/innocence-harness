@@ -1,6 +1,7 @@
 import {
   bindSubagentSpawner,
   createSpawnerPlugin,
+  safeSubagentSummary,
   INHERIT_HISTORY_LIMIT,
   type SpawnerChildMaterials,
   type SpawnerChildSession,
@@ -144,6 +145,111 @@ async function runOne(
 }
 
 describe("spawner lifecycle port", () => {
+  it("摘要只保留独立说明，规整换行与空白后排除带前后缀的完整指令", () => {
+    const prompts = [null, undefined, "", "  ", "First\r\nprivate instruction", "续跑\t正文"];
+    expect(safeSubagentSummary("  Independent\n\ttext  ", prompts)).toBe("Independent text");
+    expect(safeSubagentSummary("Review: First private\tinstruction (now)", prompts)).toBe("");
+    expect(safeSubagentSummary("说明：续跑正文。", prompts)).toBe("");
+    expect(safeSubagentSummary("First unrelated task", prompts)).toBe("First unrelated task");
+    expect(safeSubagentSummary({ text: "First" }, prompts)).toBe("");
+  });
+
+  it("续跑时从清单和事件排除原指令、本次指令和此前续跑指令，登记不保留原文", async () => {
+    const events: SubagentLifecycleEvent[] = [];
+    const { factory, gates } = makeFactory();
+    const ctx = await withSpawner({ sessionFactory: factory, lifecycle: { emit: event => events.push(event) } });
+    await runOne(ctx, gates, { ...baseInput, prompt: "First secret", description: "Before First\n secret after" });
+    const runId = events[0]!.childId;
+    expect(events[0]?.description).toBe("");
+    for (const [prompt, description, expected] of [
+      ["Second secret", "Before First secret after", ""],
+      ["Third secret", "Third\nsecret!", ""],
+      ["Fourth secret", "Original Second secret", ""],
+      ["Next request", "  Short\nsummary  ", "Short summary"],
+    ] as const) {
+      const pending = ctx.spawner.resume({ runId, prompt, description });
+      expect(events.at(-1)).toMatchObject({ resumed: true, description: expected, prompt });
+      expect(ctx.spawner.runs()[0]?.description).toBe(expected);
+      expect(JSON.stringify(ctx.spawner.runs())).not.toContain("secret");
+      await pending;
+    }
+    await ctx.fiber.dispose();
+  });
+
+  it("排队与执行按真实槽位区分，初始名称与执行调用随运行登记", async () => {
+    const lifecycle: SubagentLifecycleEvent[] = [];
+    const { factory, gates } = makeFactory();
+    const ctx = await withSpawner({ concurrency: 1, sessionFactory: factory, lifecycle: { emit: event => lifecycle.push(event) } });
+    const first = ctx.spawner.start(baseInput);
+    const parentScope = createExecutionScope("Task", "inv", { sessionId: "one", routeId: "branch", taskId: "job" });
+    const second = ctx.spawner.start({ ...baseInput, parentScope, agentType: "reader", displayName: "Reader" });
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+    const events = () => lifecycle.filter(event => event.childId === second.runId);
+    expect(events()[0]).toMatchObject({ status: "started", displayName: "Reader", phase: "queued" });
+    const active = () => ctx.spawner.runs().find(run => run.runId === second.runId);
+    expect(active()).toMatchObject({
+      displayName: "Reader", phase: "queued", parentSessionId: "one", parentInvocationId: "inv", routeId: "branch", taskId: "job",
+    });
+    gates[0]!();
+    await first.done;
+    await vi.waitFor(() => expect(events()[1]).toMatchObject({ status: "running", phase: "running" }));
+    expect(gates).toHaveLength(2);
+    expect(active()?.phase).toBe("running");
+    gates[1]!();
+    await second.done;
+    expect(active()?.phase).toBeUndefined();
+    expect(events().every(event => event.parentInvocationId === "inv")).toBe(true);
+    await ctx.fiber.dispose();
+  });
+
+  it("续跑只接受原父会话及路由，保留原名并切换到此次调用身份", async () => {
+    const events: SubagentLifecycleEvent[] = [];
+    const { factory, gates } = makeFactory();
+    const ctx = await withSpawner({ sessionFactory: factory, lifecycle: { emit: event => events.push(event) } });
+    const identity = { sessionId: "one", routeId: "main", taskId: "task" };
+    await runOne(ctx, gates, {
+      ...baseInput, parentScope: createExecutionScope("Task", "original", identity), displayName: "Original", agentType: "reader",
+    });
+    const runId = events[0]!.childId;
+    const follow = (fields: typeof identity) => ctx.spawner.resume({
+      runId, parentScope: createExecutionScope("Task", "next", fields), prompt: "Continue.",
+    });
+    for (const change of [{ sessionId: "other" }, { routeId: "branch" }, { taskId: "other" }]) {
+      await expect(follow({ ...identity, ...change })).rejects.toThrow();
+    }
+    expect(events.some(event => event.resumed)).toBe(false);
+    await follow(identity);
+    expect(events.filter(event => event.resumed)).toMatchObject([{
+      childId: runId, displayName: "Original", agentType: "reader", parentSessionId: "one", parentInvocationId: "next",
+    }]);
+    expect(ctx.spawner.runs()[0]).toMatchObject({ displayName: "Original", parentInvocationId: "next" });
+    await ctx.fiber.dispose();
+  });
+
+  it("续跑等待槽位期间可按新调用取消，原调用不能借用其控制器", async () => {
+    const events: SubagentLifecycleEvent[] = [];
+    const { factory, gates } = makeFactory();
+    const ctx = await withSpawner({ concurrency: 1, sessionFactory: factory, lifecycle: { emit: event => events.push(event) } });
+    const scope = (id: string) => createExecutionScope("Task", id, { sessionId: "one", routeId: "main" });
+    await runOne(ctx, gates, { ...baseInput, parentScope: scope("first"), displayName: "Reader" });
+    const runId = events[0]!.childId;
+    const blocker = ctx.spawner.start(baseInput);
+    const waiting = ctx.spawner.resume({ runId, prompt: "Continue.", parentScope: scope("next") });
+    expect(events.at(-1)).toMatchObject({
+      childId: runId, resumed: true, parentInvocationId: "next", displayName: "Reader", phase: "queued",
+    });
+    expect(() => ctx.spawner.cancel(runId, "first")).toThrow();
+    expect(ctx.spawner.runs().find(run => run.runId === runId)?.canCancel).toBe(true);
+    ctx.spawner.cancel(runId, "next");
+    await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+    const tail = events.filter(event => event.parentInvocationId === "next");
+    expect(tail.map(event => event.status)).toEqual(["running", "cancelled"]);
+    expect(tail.some(event => event.phase === "running")).toBe(false);
+    gates[0]!();
+    await blocker.done;
+    await ctx.fiber.dispose();
+  });
+
   it("publishes child identity, real text deltas, and terminal status", async () => {
     const lifecycle: import("@innocenceharness/harness-agent").SubagentLifecycleEvent[] = [];
     const { factory, gates } = makeFactory({ childEvents: [{ type: "text", text: "真实增量" }] });

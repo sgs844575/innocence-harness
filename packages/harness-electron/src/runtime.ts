@@ -9,6 +9,7 @@ import type { Route } from "@innocenceharness/task-core";
 import type { PermissionOrigin, PolicyRule } from "@innocenceharness/harness-permissions";
 import { accumulateContextUsage } from "./context-usage";
 import { RuntimeSendQueue } from "./runtime-send-queue";
+import { RuntimeSubagents } from "./runtime-subagents";
 import { AgentSession } from "./session";
 import { createTurnWrites } from "./runtime-turn-writes";
 import { runAtTurnBoundary } from "./runtime-turn-boundary";
@@ -41,6 +42,7 @@ const nextId = (prefix: string) => `${prefix}_${Date.now().toString(36)}_${(seq+
 export class HarnessRuntime {
   private readonly options: RuntimeOptions;
   private readonly cache: RouteSessionCache;
+  private readonly subagents: RuntimeSubagents;
   private readonly buildContexts = new Map<string, RouteBuildContext>();
   private readonly attribution = new PermissionAttribution();
   /** 只追踪已启动落盘的回合，构建中的会话仍由缓存的有界释放机制管理。 */
@@ -57,6 +59,7 @@ export class HarnessRuntime {
       build: (key) => buildSession({
         options: this.options,
         cache: this.cache,
+        subagents: this.subagents,
         buildContexts: this.buildContexts,
         attribution: this.attribution,
         nextId,
@@ -66,6 +69,7 @@ export class HarnessRuntime {
       settleDispose: (key, session) => this.settleDispose(key, session),
       log: (level, msg, data) => this.options.hooks.log(level, msg, data),
     });
+    this.subagents = new RuntimeSubagents(this.cache, this.buildContexts, key => this.isClosing(key));
   }
 
   private isClosing(key: string): boolean {
@@ -363,14 +367,13 @@ export class HarnessRuntime {
     else this.cache.abort(routeCacheKey(sessionId, routeId || DEFAULT_ROUTE_ID));
   }
 
-  /**
-   * Cancels one spawned subagent of a chat session by its lifecycle childId.
-   * The child belongs to exactly one route session (each route mounts its own
-   * spawner registry keyed by that id), so try every cached route until one
-   * reports a live entry. False = no live registry entry anywhere (already
-   * terminal, foreign id, or no session built).
-   */
-  cancelSubagent(sessionId: string, childId: string): boolean {
+  listLiveSubagents() {
+    return this.subagents.list();
+  }
+
+  /** 界面控制必须传入当前调用。仅旧式包内调用仍可按运行编号取消。 */
+  cancelSubagent(sessionId: string, childId: string, parentInvocationId?: string): boolean {
+    if (parentInvocationId !== undefined) return this.subagents.cancel(sessionId, childId, parentInvocationId);
     for (const session of this.cache.sessionsOf(sessionId)) {
       if (session.cancelSubagent(childId)) return true;
     }

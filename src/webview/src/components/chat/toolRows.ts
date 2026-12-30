@@ -1,3 +1,4 @@
+import { safeSubagentSummary } from "@innocenceharness/harness-agent";
 // 工具行模型（纯函数，可单测）：toolCall/toolResult 配对成紧凑行——
 // 动词（编辑/写入/读取/终端…）+ 标题（文件名/命令）+ 路径 + ±diff 计数。
 import { normalizePermissionPrecheck } from "../../../../shared/permissionRulesIpc";
@@ -119,7 +120,7 @@ function summarize(call: ToolCallPart): Omit<ToolRowModel, "running" | "isError"
     title = current?.content ?? "";
     detail = todos.length > 0 ? `${done}/${todos.length}` : undefined;
   } else if (verbKey === "tool.verb.task") {
-    title = typeof args.description === "string" ? args.description : typeof args.prompt === "string" ? String(args.prompt).slice(0, 60) : "";
+    title = safeSubagentSummary(args.description, [args.prompt]).slice(0, 240);
   } else if (verbKey === "tool.verb.ask") {
     // 询问行标题 = 首个问题；多题时以 +N 提示还有几题。
     const questions = Array.isArray(args.questions) ? args.questions : [];

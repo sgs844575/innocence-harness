@@ -12,10 +12,11 @@ import { GroupsView, type GroupActions } from "./sidebar/GroupsView";
 import { SidebarListHeader, type SidebarLayout, type SidebarSort } from "./sidebar/SidebarListHeader";
 import { SidebarArchivedList, SidebarEmpty } from "./sidebar/SidebarSection";
 import { SidebarNav } from "./sidebar/SidebarNav";
+import { useSidebarAgents, type SidebarAgentProps } from "./sidebar/SidebarAgents";
 
 export type SidebarView = "groups" | "projects";
 
-interface Props {
+interface Props extends SidebarAgentProps {
   t: (key: string) => string;
   pendingEntry?: ReactNode;
   sessions: Session[];
@@ -51,6 +52,9 @@ export function Sidebar({
   sessions,
   activeId,
   runningIds,
+  subagentRows,
+  selectedSubagent,
+  onOpenSubagent,
   archived,
   pinned = {},
   unread = {},
@@ -77,6 +81,7 @@ export function Sidebar({
   const [archivedOpen, setArchivedOpen] = useState(() => loadUiState().sidebarArchivedOpen);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [filesRoot, setFilesRoot] = useState<string | null>(null);
+  const agents = useSidebarAgents({ subagentRows, selectedSubagent, onOpenSubagent });
 
   useEffect(() => {
     patchUiState({
@@ -136,7 +141,7 @@ export function Sidebar({
     >
       <SidebarNav t={t} onNew={onNew} pendingEntry={pendingEntry} onAutomation={onAutomation} onWorkbench={onWorkbench} />
 
-      <div className="flex min-h-0 flex-1 flex-col border-t border-(--color-hairline) pt-3">
+      <div className="flex min-h-0 flex-1 flex-col border-t border-(--color-hairline) pt-2">
         <SidebarListHeader
           t={t}
           view={view}
@@ -182,6 +187,7 @@ export function Sidebar({
                   unread={unread}
                   activeId={activeId}
                   runningIds={runningIds}
+                  agents={agents}
                   changesByRoot={changesByRoot}
                   collapsed={collapsed}
                   onToggleCollapsed={toggleCollapsed}
@@ -200,6 +206,7 @@ export function Sidebar({
                         session={session}
                         active={session.id === activeId}
                         running={runningIds?.has(session.id) === true}
+                        agents={agents.get(session.id)}
                         pinned={pinned[session.id] === true}
                         unread={unread[session.id] === true}
                         changes={session.id === activeId ? changesByRoot?.[root] : undefined}
@@ -223,6 +230,7 @@ export function Sidebar({
                   sort={sort}
                   activeId={activeId}
                   runningIds={runningIds}
+                  agents={agents}
                   pinned={pinned}
                   unread={unread}
                   changesByRoot={changesByRoot}

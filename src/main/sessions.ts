@@ -265,7 +265,7 @@ export function deleteSession(id: string): void {
 
 /** 子代理运行档案（sidecar 回放用；渲染层按激活会话拉取建档）。 */
 export function listSubagentHistory(sessionId: string): SubagentHistoryEntry[] {
-  return readSubagentHistory(subagentHistoryFile(fileMap.get(sessionId) ?? null, sessionId));
+  return readSubagentHistory(subagentHistoryFile(fileMap.get(sessionId) ?? null, sessionId), sessionId);
 }
 
 /** 子代理档案落盘路径（lifecycle 事件转发热路径用）；未知会话 → null。 */

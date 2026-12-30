@@ -9,6 +9,7 @@ import {
   initialSubagentRunsState,
   pairedRunTools,
   reduceSubagentRuns,
+  runKey,
   runByInvocation,
   runConversationChunks,
   runForTaskRow,
@@ -30,7 +31,7 @@ const started: SubagentLifecycleEvent = {
 describe("reduceSubagentRuns", () => {
   it("started 建档：预设/prompt/关联键入档，文本与对话时间线为空", () => {
     const state = reduceSubagentRuns(initialSubagentRunsState, started, 1000);
-    expect(state["c1"]).toMatchObject({
+    expect(state[runKey("s1", "c1")]).toMatchObject({
       childId: "c1",
       parentSessionId: "s1",
       parentInvocationId: "inv-1",
@@ -60,8 +61,8 @@ describe("reduceSubagentRuns", () => {
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "running", delta: "正在" }, 1200);
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "running", delta: "读取", tool: { name: "Read", phase: "call" } }, 1300);
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "running", tool: { name: "Read", phase: "result", isError: false } }, 1400);
-    expect(state["c1"]).toMatchObject({ status: "running", text: "正在读取" });
-    expect(state["c1"]!.entries).toEqual([
+    expect(state[runKey("s1", "c1")]).toMatchObject({ status: "running", text: "正在读取" });
+    expect(state[runKey("s1", "c1")]!.entries).toEqual([
       { kind: "tool", tool: { name: "Read", phase: "call", at: 1300 } },
       { kind: "tool", tool: { name: "Read", phase: "result", isError: false, at: 1400 } },
     ]);
@@ -72,7 +73,7 @@ describe("reduceSubagentRuns", () => {
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "running", tool: { name: "Grep", phase: "call", title: "pairedRunTools" } }, 1300);
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "running", tool: { name: "Grep", phase: "result", isError: true, result: "无匹配" } }, 1400);
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "running", tool: { name: "Edit", phase: "call", title: "a.ts", args: { file_path: "src/a.ts", old_string: "a", new_string: "b" } } }, 1500);
-    expect(state["c1"]!.entries).toEqual([
+    expect(state[runKey("s1", "c1")]!.entries).toEqual([
       { kind: "tool", tool: { name: "Grep", phase: "call", title: "pairedRunTools", at: 1300 } },
       { kind: "tool", tool: { name: "Grep", phase: "result", isError: true, result: "无匹配", at: 1400 } },
       { kind: "tool", tool: { name: "Edit", phase: "call", title: "a.ts", args: { file_path: "src/a.ts", old_string: "a", new_string: "b" }, at: 1500 } },
@@ -89,9 +90,9 @@ describe("reduceSubagentRuns", () => {
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "running", delta: "下一段" }, 1400);
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "running", textSegment: "下一段" }, 1500);
     // 全部闭合：text.slice(closedTextLength) 即未闭合尾部，应为空。
-    expect(state["c1"]).toMatchObject({ text: "先说两句下一段", closedTextLength: 7 });
-    expect(state["c1"]!.text.slice(state["c1"]!.closedTextLength!)).toBe("");
-    expect(state["c1"]!.entries).toEqual([
+    expect(state[runKey("s1", "c1")]).toMatchObject({ text: "先说两句下一段", closedTextLength: 7 });
+    expect(state[runKey("s1", "c1")]!.text.slice(state[runKey("s1", "c1")]!.closedTextLength!)).toBe("");
+    expect(state[runKey("s1", "c1")]!.entries).toEqual([
       { kind: "text", text: "先说两句" },
       { kind: "tool", tool: { name: "Read", phase: "call", at: 1300 } },
       { kind: "text", text: "下一段" },
@@ -106,8 +107,8 @@ describe("reduceSubagentRuns", () => {
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "running", tool: { name: "Read", phase: "result", isError: false } }, 1400);
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "running", thinkingDelta: "再看" }, 1500);
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "running", delta: "正文" }, 1600);
-    expect(state["c1"]).toMatchObject({ text: "正文" });
-    expect(state["c1"]!.entries.map((entry) =>
+    expect(state[runKey("s1", "c1")]).toMatchObject({ text: "正文" });
+    expect(state[runKey("s1", "c1")]!.entries.map((entry) =>
       entry.kind === "tool" ? `tool:${entry.tool.name}/${entry.tool.phase}` : `${entry.kind}:${entry.text}`,
     )).toEqual([
       "thinking:先看入口",
@@ -124,7 +125,7 @@ describe("reduceSubagentRuns", () => {
     live = reduceSubagentRuns(live, { childId: "c1", parentSessionId: "s1", description: "", status: "running", thinkingDelta: "入口" }, 1150);
     live = reduceSubagentRuns(live, { childId: "c1", parentSessionId: "s1", description: "", status: "running", thinkingSegment: "先看入口" }, 1200);
     live = reduceSubagentRuns(live, { childId: "c1", parentSessionId: "s1", description: "", status: "running", tool: { name: "Read", phase: "call" } }, 1300);
-    expect(live["c1"]!.entries).toEqual([
+    expect(live[runKey("s1", "c1")]!.entries).toEqual([
       { kind: "thinking", text: "先看入口" },
       { kind: "tool", tool: { name: "Read", phase: "call", at: 1300 } },
     ]);
@@ -133,7 +134,7 @@ describe("reduceSubagentRuns", () => {
     replayed = reduceSubagentRuns(replayed, { childId: "c1", parentSessionId: "s1", description: "", status: "running", thinkingSegment: "先看入口" }, 1200);
     replayed = reduceSubagentRuns(replayed, { childId: "c1", parentSessionId: "s1", description: "", status: "running", tool: { name: "Read", phase: "call" } }, 1300);
     replayed = reduceSubagentRuns(replayed, { childId: "c1", parentSessionId: "s1", description: "", status: "running", thinkingSegment: "再看一眼" }, 1400);
-    expect(replayed["c1"]!.entries).toEqual([
+    expect(replayed[runKey("s1", "c1")]!.entries).toEqual([
       { kind: "thinking", text: "先看入口" },
       { kind: "tool", tool: { name: "Read", phase: "call", at: 1300 } },
       { kind: "thinking", text: "再看一眼" },
@@ -143,7 +144,7 @@ describe("reduceSubagentRuns", () => {
   it("终态记 endedAt 与 final/error，之后的事件不再改动", () => {
     let state: SubagentRunsState = reduceSubagentRuns(initialSubagentRunsState, started, 1000);
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "completed", final: "报告" }, 5000);
-    expect(state["c1"]).toMatchObject({ status: "completed", final: "报告", endedAt: 5000 });
+    expect(state[runKey("s1", "c1")]).toMatchObject({ status: "completed", final: "报告", endedAt: 5000 });
     const after = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "running", delta: "迟到" }, 6000);
     expect(after).toBe(state);
   });
@@ -164,10 +165,10 @@ describe("reduceSubagentRuns", () => {
       { childId: "c1", parentSessionId: "s1", description: "", status: "running", resumed: true, prompt: "继续查", parentInvocationId: "inv-2" },
       1300,
     );
-    expect(reopened["c1"]).toMatchObject({ status: "running", parentInvocationId: "inv-2", text: "" });
-    expect(reopened["c1"]!.endedAt).toBeUndefined();
-    expect(reopened["c1"]!.final).toBeUndefined();
-    expect(reopened["c1"]!.entries).toEqual([
+    expect(reopened[runKey("s1", "c1")]).toMatchObject({ status: "running", parentInvocationId: "inv-2", text: "" });
+    expect(reopened[runKey("s1", "c1")]!.endedAt).toBeUndefined();
+    expect(reopened[runKey("s1", "c1")]!.final).toBeUndefined();
+    expect(reopened[runKey("s1", "c1")]!.entries).toEqual([
       { kind: "thinking", text: "先看" },
       { kind: "prompt", text: "继续查" },
     ]);
@@ -182,8 +183,8 @@ describe("reduceSubagentRuns", () => {
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "running", resumed: true, prompt: "继续" }, 1300);
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "running", thinkingDelta: "再想" }, 1400);
     state = reduceSubagentRuns(state, { childId: "c1", parentSessionId: "s1", description: "", status: "completed", final: "第二段结论" }, 1500);
-    expect(state["c1"]).toMatchObject({ status: "completed", final: "第二段结论", endedAt: 1500 });
-    expect(state["c1"]!.entries).toEqual([
+    expect(state[runKey("s1", "c1")]).toMatchObject({ status: "completed", final: "第二段结论", endedAt: 1500 });
+    expect(state[runKey("s1", "c1")]!.entries).toEqual([
       { kind: "prompt", text: "继续" },
       { kind: "thinking", text: "再想" },
     ]);
@@ -236,23 +237,23 @@ describe("runForTaskRow", () => {
     expect(runForTaskRow(state, "s1", { invocationId: "inv-1" })?.childId).toBe("c1");
   });
 
-  it("键失配时回退标题唯一匹配；无键旧记录同样命中", () => {
-    expect(runForTaskRow(state, "s1", { invocationId: "inv-x", title: "唯一旧记录" })?.childId).toBe("c4");
-    expect(runForTaskRow(state, "s1", { title: "唯一旧记录" })?.childId).toBe("c4");
+  it("即使标题唯一，缺键与键失配也不推断关联", () => {
+    expect(runForTaskRow(state, "s1", { invocationId: "inv-x", title: "唯一旧记录" })).toBeUndefined();
+    expect(runForTaskRow(state, "s1", { title: "唯一旧记录" })).toBeUndefined();
   });
 
-  it("标题匹配限定会话（同标题的他会话运行不干扰）", () => {
-    expect(runForTaskRow(state, "s2", { title: "唯一旧记录" })?.childId).toBe("c5");
+  it("跨会话同标题也不得用来确定关联", () => {
+    expect(runForTaskRow(state, "s2", { title: "唯一旧记录" })).toBeUndefined();
   });
 
-  it("重名且无结果文本可辨时不猜（返回 undefined 由调用方落归档列表）", () => {
+  it("结果文本完全匹配也不作为已核实调用", () => {
     expect(runForTaskRow(state, "s1", { title: "重名" })).toBeUndefined();
     expect(runForTaskRow(state, "s1", { title: "重名", resultText: "不存在的结论" })).toBeUndefined();
   });
 
-  it("重名时用结果文本（= run.final）消歧", () => {
-    expect(runForTaskRow(state, "s1", { title: "重名", resultText: "结论A" })?.childId).toBe("c2");
-    expect(runForTaskRow(state, "s1", { title: "重名", resultText: "结论B" })?.childId).toBe("c3");
+  it("结果文本完全匹配也不作为已核实调用", () => {
+    expect(runForTaskRow(state, "s1", { title: "重名", resultText: "结论A" })).toBeUndefined();
+    expect(runForTaskRow(state, "s1", { title: "重名", resultText: "结论B" })).toBeUndefined();
   });
 
   it("空标题/空会话/无线索一律不中", () => {
@@ -328,7 +329,7 @@ describe("hydrateSubagentRuns", () => {
       { at: 2, event: { ...started, status: "running", tool: { name: "Read", phase: "call", invocationId: "lookup" } } },
       { at: 3, event: result },
     ]);
-    expect(state.c1!.entries[1]).toEqual({
+    expect(state[runKey("s1", "c1")]!.entries[1]).toEqual({
       kind: "tool", tool: { name: "Read", phase: "result", invocationId: "lookup", result: "ok", at: 3 },
     });
     expect(result.tool?.precheck?.reason).toBe("仅实况");
@@ -349,8 +350,8 @@ describe("hydrateSubagentRuns", () => {
       { at: 1000, event: started },
       { at: 5000, event: { childId: "c1", parentSessionId: "s1", description: "", status: "completed", final: "报告" } },
     ]);
-    expect(state["c1"]).toMatchObject({ status: "completed", final: "报告", endedAt: 5000 });
-    expect(state["live"]).toBe(live["live"]);
+    expect(state[runKey("s1", "c1")]).toMatchObject({ status: "completed", final: "报告", endedAt: 5000 });
+    expect(state[runKey("s1", "live")]).toBe(live[runKey("s1", "live")]);
   });
 
   it("以非终态收尾的流（进程退出时中断）对账为 cancelled，锚定最后事件时刻", () => {
@@ -358,7 +359,7 @@ describe("hydrateSubagentRuns", () => {
       { at: 1000, event: started },
       { at: 1300, event: { childId: "c1", parentSessionId: "s1", description: "", status: "running", tool: { name: "Read", phase: "call" } } },
     ]);
-    expect(state["c1"]).toMatchObject({ status: "cancelled", endedAt: 1300 });
+    expect(state[runKey("s1", "c1")]).toMatchObject({ status: "cancelled", endedAt: 1300 });
   });
 });
 

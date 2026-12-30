@@ -3,9 +3,10 @@ import type { SubagentLifecycleEvent } from "./ipc";
 
 /** 档案只保存工具轨迹。读回时也不采信旧文件中的实时预审字段。 */
 export function archivedSubagentEvent(event: SubagentLifecycleEvent): SubagentLifecycleEvent {
-  if (!event.tool || typeof event.tool !== "object") return event;
+  const { canCancel: _control, ...archived } = event;
+  if (!event.tool || typeof event.tool !== "object") return archived;
   const { precheck: _precheck, permissionSource: _source, ...tool } = event.tool;
-  return { ...event, tool };
+  return { ...archived, tool };
 }
 
 export type { CatalogPreset, SavedPreset };

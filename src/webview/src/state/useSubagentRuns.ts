@@ -1,50 +1,52 @@
-// 子代理运行订阅：常驻监听 subagent:lifecycle（主进程全局广播），折叠进
-// reducer；面板读取时按会话过滤。桥缺失（测试/纯浏览器）时不订阅。
-// hydrate 支持重启后按会话回放落盘档案（at 走记录内的真实时间轴）。
-import { useCallback, useEffect, useReducer } from "react";
-import type { SubagentLifecycleEvent } from "../../../shared/ipc";
+import { useCallback, useEffect, useReducer, useRef } from "react";
+import type { LiveSubagent, SubagentHistoryEntry, SubagentLifecycleEvent } from "../../../shared/ipc";
 import { api, hasBridge } from "../lib/ipc";
-import {
-  hydrateSubagentRuns,
-  initialSubagentRunsState,
-  reduceSubagentRuns,
-  type SubagentRunsState,
-} from "./subagentRuns";
+import { hydrateSubagentRuns, initialSubagentRunsState, reduceSubagentRuns, runKey, seedLiveRuns,
+  type SubagentRunsState } from "./subagentRuns";
 
-/** 实况事件（+可选落盘时间轴，缺省取当前时刻）或一批回放记录。 */
 type RunsAction =
-  | (SubagentLifecycleEvent & { at?: number })
-  | { hydrate: readonly { at: number; event: SubagentLifecycleEvent }[] };
+  | { event: SubagentLifecycleEvent; at: number }
+  | { hydrate: readonly SubagentHistoryEntry[] }
+  | { live: readonly LiveSubagent[] };
 
-export interface SubagentRunsController {
-  state: SubagentRunsState;
-  /** 回放落盘档案（内存已有档案的 childId 跳过，实况优先）。 */
-  hydrate(entries: readonly { at: number; event: SubagentLifecycleEvent }[]): void;
+function update(state: SubagentRunsState, action: RunsAction): SubagentRunsState {
+  if ("hydrate" in action) return hydrateSubagentRuns(state, action.hydrate);
+  if ("live" in action) return seedLiveRuns(state, action.live);
+  const { event, at } = action;
+  const key = runKey(event.parentSessionId, event.childId);
+  if (!state[key] && event.parentInvocationId && !event.resumed && event.status !== "started") {
+    // 重载首帧可能是尚未读取到的运行的增量甚至终态。先保留本次实况，
+    // 不授予控制权；活动登记和归档无论以何种顺序返回，都只能补充已有信息。
+    state = seedLiveRuns(state, [{
+      parentSessionId: event.parentSessionId, childId: event.childId, parentInvocationId: event.parentInvocationId,
+      description: event.description, displayName: event.displayName, agentType: event.agentType,
+      status: "running", startedAt: 0, canCancel: false,
+    }]);
+  }
+  return reduceSubagentRuns(state, event, at);
 }
 
-export function useSubagentRuns(
-  onStarted?: (event: SubagentLifecycleEvent) => void,
-): SubagentRunsController {
-  // 复合 action 在 reducer 内部完成回放折叠（hydrateSubagentRuns：过滤 +
-  // 归约 + 中断对账，以 reducer 的 current 为准——hydrate 闭包里的 state 是
-  // 渲染快照，批处理下会过期）。
-  const [state, dispatch] = useReducer(
-    (current: SubagentRunsState, action: RunsAction): SubagentRunsState =>
-      "hydrate" in action ? hydrateSubagentRuns(current, action.hydrate) : reduceSubagentRuns(current, action, action.at ?? Date.now()),
-    initialSubagentRunsState,
-  );
-  const hydrate = useCallback((entries: readonly { at: number; event: SubagentLifecycleEvent }[]) => {
-    if (entries.length > 0) dispatch({ hydrate: entries });
+export function useSubagentRuns(onStarted?: (event: SubagentLifecycleEvent) => void) {
+  const [state, dispatch] = useReducer(update, initialSubagentRunsState);
+  const callback = useRef(onStarted);
+  callback.current = onStarted;
+  const hydrate = useCallback((entries: readonly SubagentHistoryEntry[]) => {
+    if (entries.length) dispatch({ hydrate: entries });
   }, []);
-
   useEffect(() => {
-    if (!hasBridge()) return;
-    const unsubscribe = api.onSubagentLifecycle((event) => {
-      dispatch(event);
-      if (event.status === "started") onStarted?.(event);
+    if (!hasBridge() || typeof api.onSubagentLifecycle !== "function") return;
+    let active = true;
+    const unsubscribe = api.onSubagentLifecycle(event => {
+      if (!active) return;
+      dispatch({ event, at: Date.now() });
+      if (event.status === "started") callback.current?.(event);
     });
-    return unsubscribe;
+    if (typeof api.listLiveSubagents === "function") {
+      void api.listLiveSubagents().then(live => {
+        if (active && live.length) dispatch({ live });
+      }).catch(() => {});
+    }
+    return () => { active = false; unsubscribe(); };
   }, []);
-
   return { state, hydrate };
 }

@@ -4,6 +4,7 @@ import { relativeTime } from "../lib/time";
 import { rowSlot } from "../state/sidebarGroups";
 import { ChangeCounts } from "./ChangeCounts";
 import { OverflowFade } from "./OverflowFade";
+import { useSessionAgents, type SidebarAgentGroup } from "./sidebar/SidebarAgents";
 
 /** 侧栏共用会话行：四态状态槽、右缘渐隐标题、时间/增删数与悬停动作原位让位。 */
 export function SessionRow({
@@ -11,6 +12,7 @@ export function SessionRow({
   session,
   active,
   running,
+  agents,
   pinned = false,
   unread = false,
   changes,
@@ -25,6 +27,7 @@ export function SessionRow({
   session: Session;
   active: boolean;
   running: boolean;
+  agents?: SidebarAgentGroup;
   /** 置顶会话：状态槽显示图钉；运行态优先。 */
   pinned?: boolean;
   unread?: boolean;
@@ -40,11 +43,12 @@ export function SessionRow({
   /** 分组视图行可拖拽（拖到分组/未分组放置区移动归属）。 */
   draggable?: boolean;
 }): React.JSX.Element {
-  const slot = rowSlot({ running, pinned, unread });
+  const slot = rowSlot({ running: running || !!agents, pinned, unread });
+  const { parent, toggle, list } = useSessionAgents(t, session, agents);
   const actionButton =
     "grid size-(--layout-sidebar-icon-btn) place-items-center rounded-(--radius-control-sm) text-(--color-text-secondary) transition-colors duration-(--duration-quick) hover:bg-(--color-row-hover) hover:text-(--color-foreground) motion-reduce:transition-none";
 
-  return (
+  const row = (
     <li
       data-slot-state={slot}
       className={`group flex h-(--layout-sidebar-row-height) min-w-0 items-center rounded-(--radius-row) transition-colors duration-(--duration-quick) ease-(--ease-smooth-out) motion-reduce:transition-none ${
@@ -65,13 +69,15 @@ export function SessionRow({
       }
     >
       <button
+        ref={parent}
+        data-sidebar-session-id={session.id}
         type="button"
         onClick={() => onSelect(session.id)}
         aria-current={active ? "page" : undefined}
         aria-description={session.forkedFrom ? t("chat.fork.childTime") : undefined}
-        className={`flex h-full min-w-0 flex-1 items-center gap-2 py-1 pr-(--layout-row-padding-end) pl-(--layout-row-padding-inline) text-left ${
+        className={`flex h-full min-w-0 flex-1 items-center gap-2 py-1 pr-(--layout-row-padding-end) pl-2 text-left ${
           active
-            ? "font-(--font-weight-medium) text-(--color-foreground-strong)"
+            ? "font-(--font-weight-emphasis) text-(--color-foreground-strong)"
             : "text-(--color-foreground)"
         }`}
       >
@@ -108,7 +114,7 @@ export function SessionRow({
         >
           {changes ? (
             <ChangeCounts t={t} additions={changes.additions} deletions={changes.deletions} />
-          ) : (
+          ) : !agents && (
             <time
               className="text-(length:--font-size-meta) leading-(--layout-capsule-secondary-line-height) tabular-nums text-(--color-text-secondary)"
               dateTime={new Date(session.updatedAt).toISOString()}
@@ -154,6 +160,8 @@ export function SessionRow({
           )}
         </span>
       </span>
+      {toggle}
     </li>
   );
+  return <>{row}{list}</>;
 }

@@ -27,7 +27,7 @@ export function SidebarNav({
   ];
 
   return (
-    <nav className="flex shrink-0 flex-col gap-(--layout-list-gap) px-2 py-3">
+    <nav className="flex shrink-0 flex-col gap-(--layout-list-gap) p-2">
       {items.map(({ icon: Icon, key, action, kbd }) => (
         <Fragment key={key}>
           <button
@@ -41,7 +41,7 @@ export function SidebarNav({
             {kbd && (
               <kbd
                 aria-hidden
-                className="ml-auto font-sans text-(length:--font-size-kbd) font-(--font-weight-regular) tracking-(--tracking-kbd) text-(--color-text-tertiary)"
+                className="ml-auto font-sans text-(length:--font-size-kbd) font-(--font-weight-regular) tracking-(--tracking-kbd) text-(--color-text-secondary)"
               >
                 {kbd}
               </kbd>

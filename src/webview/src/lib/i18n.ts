@@ -28,6 +28,7 @@ import { extensionConnectionsEnUS, extensionConnectionsZhCN } from "./extensionC
 import { workspaceInstructionsEnUS, workspaceInstructionsZhCN } from "./workspaceInstructionsI18n";
 import { pendingRecoveryEnUS, pendingRecoveryZhCN } from "./pendingRecoveryI18n";
 import { forkEn, forkZh } from "./forkI18n";
+import { subagentEnUS, subagentZhCN } from "./subagentI18n";
 import { documentEnUS, documentZhCN } from "./documentI18n";
 
 export const zhCN: Dict = {
@@ -53,6 +54,7 @@ export const zhCN: Dict = {
   ...modelCostZh,
   ...forkZh,
   ...documentZhCN,
+  ...subagentZhCN,
   ...skillsZh,
   ...commandsZh,
   ...hooksZh,
@@ -746,6 +748,7 @@ export const enUS: Dict = {
   ...modelCostEn,
   ...forkEn,
   ...documentEnUS,
+  ...subagentEnUS,
   ...skillsEn,
   ...commandsEn,
   ...hooksEn,

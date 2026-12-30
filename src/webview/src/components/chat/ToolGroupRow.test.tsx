@@ -96,7 +96,7 @@ describe("ToolTimeline 分组", () => {
     expect(screen.getByText("探索")).toBeTruthy();
     expect(screen.getByText("2")).toBeTruthy();
     fireEvent.click(screen.getByTitle("tool.task.openPanel"));
-    expect(onOpenSubagent).toHaveBeenCalledWith({ invocationId: "inv-1", title: "定位渲染" });
+    expect(onOpenSubagent).toHaveBeenCalledWith({ invocationId: "inv-1" });
   });
 
   it("terminal 组只收非只读命令；只读命令行独立平铺", () => {

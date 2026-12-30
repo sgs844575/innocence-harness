@@ -53,9 +53,6 @@ vi.mock("./state/useSidebarState", () => ({
   }),
 }));
 
-vi.mock("./state/useSubagentRuns", () => ({
-  useSubagentRuns: () => ({ state: { running: [], finished: [] }, hydrate: vi.fn() }),
-}));
 
 vi.mock("./state/useProjectChanges", () => ({
   useProjectChanges: () => ({}),
