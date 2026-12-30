@@ -17,6 +17,9 @@ import { automationNavigationEnUS, automationNavigationZhCN } from "./automation
 import { automationEditorEnUS, automationEditorZhCN } from "./automationEditorI18n";
 import { automationEnUS, automationZhCN } from "./automationI18n";
 import { automationHistoryEnUS, automationHistoryZhCN } from "./automationHistoryI18n";
+import { budgetChatEnUS, budgetChatZhCN } from "./budgetChatI18n";
+import { budgetJobsEnUS, budgetJobsZhCN } from "./budgetJobsI18n";
+import { budgetDialogEnUS, budgetDialogZhCN } from "./budgetDialogI18n";
 import { pendingRecoveryEnUS, pendingRecoveryZhCN } from "./pendingRecoveryI18n";
 import { forkEn, forkZh } from "./forkI18n";
 import { documentEnUS, documentZhCN } from "./documentI18n";
@@ -31,6 +34,9 @@ export const zhCN: Dict = {
   ...automationEditorZhCN,
   ...automationZhCN,
   ...automationHistoryZhCN,
+  ...budgetChatZhCN,
+  ...budgetJobsZhCN,
+  ...budgetDialogZhCN,
   ...pendingRecoveryZhCN,
   ...modelCostZh,
   ...forkZh,
@@ -699,6 +705,9 @@ export const enUS: Dict = {
   ...automationEditorEnUS,
   ...automationEnUS,
   ...automationHistoryEnUS,
+  ...budgetChatEnUS,
+  ...budgetJobsEnUS,
+  ...budgetDialogEnUS,
   ...pendingRecoveryEnUS,
   ...modelCostEn,
   ...forkEn,

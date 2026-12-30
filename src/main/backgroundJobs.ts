@@ -7,10 +7,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { BudgetPolicy } from "../shared/budgetIpc";
-import {
-  createBackgroundJobService,
-  type BackgroundJobOutcome,
-} from "@innocenceharness/harness-background";
+import { createBackgroundJobService } from "@innocenceharness/harness-background";
+import zhCN from "./locales/zh-CN.json";
+import enUS from "./locales/en-US.json";
 import {
   appendObservedReplyDelta,
   beginObservedReply,
@@ -18,18 +17,13 @@ import {
   ownReplyText,
 } from "./automationReplyObserver";
 
-/** 作业状态 → 通知标题（用户文案在宿主侧格式化，包保持结构化）。 */
-const NOTIFICATION_TITLES: Record<BackgroundJobOutcome["status"], string> = {
-  done: "后台任务完成",
-  blocked: "后台任务需要输入",
-  failed: "后台任务失败",
-};
-
 function firstLine(text: string): string {
   return text.split("\n")[0]?.trim() ?? "";
 }
 
 export interface BackgroundJobsOptions {
+  locale?(): string;
+  defaultWorkspace?(): string | undefined;
   runtime: {
     send(request: {
       sessionId: string;
@@ -40,7 +34,7 @@ export interface BackgroundJobsOptions {
       messageId: string;
     }): Promise<void>;
   };
-  createSession(title: string, workspaceRoot?: string, budget?: BudgetPolicy): { id: string };
+  createSession(title: string, workspaceRoot?: string, budget?: BudgetPolicy): { id: string; workspaceRoot?: string };
   /** 会话落账面（与正常聊天路径同形）：用户回合与助手占位进存储，
    *  令运行时钩子的 updateMessage 有落点、用户打开会话即可见进度。 */
   appendUserMessage(sessionId: string, text: string): void;
@@ -57,6 +51,7 @@ export interface BackgroundJobStartResult {
   jobId: string;
   sessionId: string;
   status: "working";
+  temporaryRoot?: string;
 }
 
 export interface BackgroundJobsFacade {
@@ -64,6 +59,7 @@ export interface BackgroundJobsFacade {
 }
 
 export function createBackgroundJobs(options: BackgroundJobsOptions): BackgroundJobsFacade {
+  const language = () => (options.locale?.() ?? "zh-CN").toLowerCase().startsWith("zh") ? zhCN : enUS;
   const service = createBackgroundJobService({
     runJob: async ({ sessionId, messageId, envelope }) => {
       // 信封按用户回合落账：与 persistTurn 回放口径一致（重启后所见即当时
@@ -92,7 +88,7 @@ export function createBackgroundJobs(options: BackgroundJobsOptions): Background
       }
     },
     notify: async ({ jobTitle, outcome }) => {
-      const title = NOTIFICATION_TITLES[outcome.status];
+      const title = language()[`background.${outcome.status}`];
       await options.notify({
         title,
         text: `[${jobTitle}] ${outcome.headline.trim() || title}`,
@@ -105,11 +101,13 @@ export function createBackgroundJobs(options: BackgroundJobsOptions): Background
     async start(prompt, startOptions) {
       const trimmed = prompt.trim();
       if (!trimmed) throw new Error("background job prompt is required");
-      const title = firstLine(trimmed).slice(0, 40) || "后台任务";
-      const workspaceRoot = startOptions?.workspaceRoot?.trim() || undefined;
+      const title = firstLine(trimmed).slice(0, 40);
+      const sessionTitle = language()["background.title"].replace("{title}", () => title);
+      // 省略沿用全局配置，显式空串表示用户确认采用独立暂存。执行中不再跟随全局设置变化。
+      const workspaceRoot = (startOptions?.workspaceRoot ?? options.defaultWorkspace?.())?.trim() || undefined;
       const session = startOptions?.budget === undefined
-        ? options.createSession(`后台：${title}`, workspaceRoot)
-        : options.createSession(`后台：${title}`, workspaceRoot, startOptions.budget);
+        ? options.createSession(sessionTitle, workspaceRoot)
+        : options.createSession(sessionTitle, workspaceRoot, startOptions.budget);
       const jobId =
         options.id?.() ?? `bg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       const scratchDir = path.join(options.scratchRoot(), jobId);
@@ -120,7 +118,8 @@ export function createBackgroundJobs(options: BackgroundJobsOptions): Background
         .catch((error: unknown) => {
           options.log?.("error", "background job crashed", { jobId, error: String(error) });
         });
-      return { jobId, sessionId: session.id, status: "working" };
+      return { jobId, sessionId: session.id, status: "working",
+        ...(!workspaceRoot && session.workspaceRoot && { temporaryRoot: session.workspaceRoot }) };
     },
   };
 }

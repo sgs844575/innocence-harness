@@ -44,6 +44,7 @@ interface Props {
   /** 仅主会话传入；窄窗在输入卡状态行显示费用摘要。 */
   cost?: SessionCostEstimate;
   onShowCostSummary?: () => void;
+  budgetStatus?: React.ReactNode;
   visionSupported?: boolean;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
   sendUnavailable?: { id?: string; title: string };
@@ -66,7 +67,7 @@ const CARD = [
 
 export function Composer({
   t, mode, streaming, settings, onPatchSettings, onSend, onStop, workspaceRoot = "",
-  header, draft, sessionId, composerDrafts, onManageModels, contextUsage, cost, onShowCostSummary, visionSupported, inputRef, sendUnavailable,
+  header, draft, sessionId, composerDrafts, onManageModels, contextUsage, cost, onShowCostSummary, budgetStatus, visionSupported, inputRef, sendUnavailable,
 }: Props): React.JSX.Element {
   const localRef = useRef<HTMLTextAreaElement>(null);
   const ref = inputRef ?? localRef;
@@ -268,6 +269,7 @@ export function Composer({
         <div data-testid="composer-status-row" className="mt-2 flex min-w-0 items-center gap-2 text-(length:--font-size-meta) leading-(--line-height-meta) text-(--color-faint)">
           <span className="min-w-0 flex-1 truncate font-mono" title={workspaceRoot || undefined}>{workspaceRoot || t("composer.keyboardHint")}</span>
           {cost && <SessionCostStatus t={t} cost={cost} onShowSummary={onShowCostSummary} />}
+          {budgetStatus}
           {contextUsage !== undefined && (
             <span className="flex shrink-0 items-center gap-1">
               <ContextMeter t={t} snapshot={contextUsage} />

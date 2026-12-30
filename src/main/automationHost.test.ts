@@ -114,7 +114,8 @@ it("预算已达限时唤醒与试运行均不增加次数和失败历史，排�
   checkRun.mockImplementation(() => { throw new Error("limit"); });
   await vi.advanceTimersByTimeAsync(180_000);
   expect(await host.runAutomationOnce(once)).toEqual({ status: "failed" });
-  expect(checkRun).toHaveBeenCalledWith(job.id, job.createdAt, id);
+  expect(checkRun).toHaveBeenCalledWith(job.id, job.createdAt, id, "schedule");
+  expect(checkRun).toHaveBeenLastCalledWith(job.id, job.createdAt, id, "manual");
   expect(host.automationHistory(job.id)).toEqual([]);
   expect(send).not.toHaveBeenCalled();
   checkRun.mockImplementationOnce(() => {});
@@ -238,4 +239,31 @@ it("试运行及绑定前核对用户看过的工作区，目标不一致时不�
   expect(host.listAutomations()[0]?.targetSessionId).toBeUndefined();
   expect(await host.runAutomationOnce({ ...once, expectedTarget: destination })).toEqual({ status: "completed" });
   expect(await host.saveAutomation({ ...edit, expectedTarget: destination })).toMatchObject({ ok: true });
+});
+
+it("预算写入前按当前定义、会话身份和可用状态复核来源", async () => {
+  const result = await host.saveAutomation(request);
+  if (!result.ok) throw new Error(result.reason);
+  const { id: job, createdAt, updatedAt } = result.definition;
+  const expected = { id: job, createdAt, updatedAt, targetSessionId: id };
+  const session = { id, createdAt: getSession(id)!.createdAt };
+  const target = { kind: "session" as const, id };
+  expect(host.matchesBudget({ ...expected, session }, target)).toBe(true);
+  expect(host.matchesBudget(expected, target)).toBe(false);
+  expect(host.matchesBudget({ ...expected, session: { id, createdAt: session.createdAt + 1 } }, target)).toBe(false);
+  expect(host.matchesBudget({ ...expected, session }, { kind: "background" })).toBe(false);
+  expect(host.matchesBudget(expected, { kind: "automation", id: job })).toBe(true);
+  const other = createSession({ workspaceRoot: root }).id;
+  const rebound = await host.saveAutomation({ ...request, id: job, expectedUpdatedAt: updatedAt,
+    target: { kind: "session", sessionId: other } });
+  expect(rebound.ok).toBe(true);
+  expect(host.matchesBudget({ ...expected, session }, target)).toBe(false);
+  if (!rebound.ok) throw new Error(rebound.reason);
+  const current = { ...expected, updatedAt: rebound.definition.updatedAt, targetSessionId: other };
+  expect(host.matchesBudget({ ...current, session }, target)).toBe(false);
+  const bound = { ...current, session: { id: other, createdAt: getSession(other)!.createdAt } };
+  expect(host.matchesBudget(bound, { kind: "session", id: other })).toBe(true);
+  archiveSession(other, true);
+  expect(host.matchesBudget(bound, { kind: "session", id: other })).toBe(false);
+  expect(send).not.toHaveBeenCalled();
 });

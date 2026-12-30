@@ -24,7 +24,7 @@ import { hydrateSessionMessages } from "./sessionHydration";
 import { readTranscriptSummary } from "./sessionMetaRecovery";
 import { reconcileTranscript, restoreSessionRecords } from "./sessionStartup";
 import { deleteSessionFiles, recoverSessionDeletions } from "./sessionDeletion";
-import { removeSessionScratchDir } from "./sessionScratch";
+import { allocateSessionScratchDir, removeSessionScratchDir } from "./sessionScratch";
 import { TurnReviewArchive } from "./turnReviewArchive";
 import { createPendingInputStore, type PendingInputStore } from "./pendingInputStore";
 import { bindPromptTurn, sessionTurnId } from "./sessionTurnIdentity";
@@ -194,7 +194,7 @@ export function listSessionsForAutoArchive(): Session[] {
   return listSessions().filter(({ id }) => !pendingScan.has(id) && !deleting.has(id));
 }
 
-export function createSession(options?: { title?: string; workspaceRoot?: string; aux?: boolean }): Session {
+export function createSession(options?: { title?: string; workspaceRoot?: string; aux?: boolean; bindScratch?: boolean }): Session {
   const id = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   const now = Date.now();
   const record: SessionRecord = {
@@ -203,7 +203,7 @@ export function createSession(options?: { title?: string; workspaceRoot?: string
     createdAt: now,
     updatedAt: now,
     messageCount: 0,
-    workspaceRoot: options?.workspaceRoot ?? "",
+    workspaceRoot: options?.workspaceRoot || (options?.bindScratch ? allocateSessionScratchDir(id) : ""),
     ...(options?.aux === true ? { aux: true } : {}),
     messages: [],
     messagesLoaded: true, // Fresh session: nothing on disk to restore.
@@ -235,7 +235,9 @@ export async function deleteAfterDispose(id: string, release: () => Promise<void
 }
 
 export function deleteSession(id: string): void {
-  if (!sessions.has(id)) return;
+  const removed = sessions.get(id);
+  if (!removed) return;
+  const verified = metaOnDisk.get(id);
   if (storeDir) {
     deleteSessionFiles(storeDir, id, fileMap.get(id), () => {
       const entries = order.filter((key) => key !== id).map((key) => sessionIndexEntryOf(sessions.get(key)!));
@@ -251,7 +253,12 @@ export function deleteSession(id: string): void {
   syncSidebar();
   // 无项目会话的暂存目录随会话一并清理（尽力而为，失败不阻断删除；异步
   // 不阻塞主进程，见 sessionScratch.ts）。
-  void removeSessionScratchDir(id);
+  // 索引尚未核实时，任何其他会话都可能仍引用该目录。避免为清理临时目录而读取所有转录。
+  if (verified && !pendingScan.size && metaOnDisk.size === sessions.size) {
+    void removeSessionScratchDir(id, undefined, {
+      workspaceRoot: verified.workspaceRoot || removed.workspaceRoot, others: () => metaOnDisk.values(),
+    });
+  }
 }
 
 /** 子代理运行档案（sidecar 回放用；渲染层按激活会话拉取建档）。 */

@@ -930,11 +930,11 @@ export interface InnocenceCodeApi extends AppUpdateApi, BudgetApi, ModelConnecti
     options?: { upToMessageId?: string; worktree?: boolean },
   ): Promise<Session | null>;
   /** S1 后台作业：新建后台会话并机器身份触发一次自含运行；即回工作态。
-   *  workspaceRoot 绑定作业会话的项目根（缺省回落全局设置根）。 */
+   *  workspaceRoot 绑定项目根。缺省取启动时的全局工作区，空串使用会话暂存目录。 */
   startBackgroundJob(
     prompt: string,
     options?: { workspaceRoot?: string; budget?: BudgetPolicy },
-  ): Promise<{ jobId: string; sessionId: string; status: "working" }>;
+  ): Promise<{ jobId: string; sessionId: string; status: "working"; temporaryRoot?: string }>;
   /** Fired after every session-store mutation (create/delete/append/retitle). */
   onSessionsChanged(cb: (list: Session[]) => void): () => void;
   listMessages(sessionId: string): Promise<ChatMessage[]>;

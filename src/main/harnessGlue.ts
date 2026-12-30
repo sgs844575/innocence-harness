@@ -56,7 +56,7 @@ import { createSendToTeammate } from "./teammatePort";
 import { accountTokensRoot, createMcpAuthorizationPort } from "./accountAuth";
 import { sessionHasFinishedTurn, summarizeSessionUsage } from "./sessionUsage";
 import * as sessions from "./sessions";
-import { ensureSessionScratchDir, sessionScratchDir } from "./sessionScratch";
+import { ensureSessionScratchDir, projectRootForRules, sessionScratchDir } from "./sessionScratch";
 import { createTurnReviewCapture } from "./turnReviewCapture";
 import { saveTurnReview, turnReviewSummary } from "./turnReviewQuery";
 import { filterTurnReview } from "./turnReviewBoundary";
@@ -183,7 +183,7 @@ const settingsRecovery = createSettingsRecovery({
 });
 const pendingAsks: PendingPermissionRegistry = new Map();
 // 只接受会话实际绑定的项目，不能把全局工作区或临时目录当作授权目标。
-const permissionRoot = (sessionId: string) => sessions.getSession(sessionId)?.workspaceRoot || undefined;
+const permissionRoot = (sessionId: string) => projectRootForRules(sessions.getSession(sessionId)?.workspaceRoot);
 export const permissionActions = createPermissionActions(pendingAsks, permissionRoot, (root, snapshot) => {
   // 文件已提交，订阅者发布失败也不能使旧票据继续有效。
   pendingApprovalHost.invalidate();
@@ -224,6 +224,7 @@ export const budgetHost: BudgetHost = createBudgetHost({
   storage: () => createBudgetStore(appDataRoot()),
   sessionCreatedAt: (id) => sessions.durableSessionCreatedAt(id),
   automationCreatedAt: (id) => automationHost.createdAt(id),
+  matchesAutomation: (check, target) => automationHost.matchesBudget(check, target),
   settings: committedSettings,
   closing: () => hostShutdownGate.isShuttingDown(),
   changed(event) {
@@ -301,10 +302,12 @@ const backgroundIsolatedSessions = new Set<string>();
 /** 生产装配的后台作业面（IPC background:start 消费）。 */
 export function getBackgroundJobs(): BackgroundJobsFacade {
   backgroundJobsFacade ??= createBackgroundJobs({
+    locale: () => committedSettings().locale || app.getLocale(),
+    defaultWorkspace: () => committedSettings().workspaceRoot,
     runtime: { send: (request) => runtime.send(budgetHost.bind(request, "background")) },
     createSession: (title, workspaceRoot, budget) => {
       if (!budgetHost.available()) throw new Error("Background work unavailable");
-      const session = sessions.createSession({ title, workspaceRoot });
+      const session = sessions.createSession({ title, workspaceRoot, bindScratch: !workspaceRoot });
       if (budget !== undefined) {
         const result = budgetHost.update({ target: { kind: "session", id: session.id }, expectedRevision: 0, policy: budget });
         if (!result.ok) {

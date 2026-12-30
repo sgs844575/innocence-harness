@@ -17,7 +17,7 @@ interface Fixture {
   scratchRoot: string;
 }
 
-function fixture(overrides: { reply?: string; errored?: boolean; sendError?: Error } = {}): Fixture {
+function fixture(overrides: { reply?: string; errored?: boolean; sendError?: Error; fallback?: string; assigned?: string; locale?: string } = {}): Fixture {
   const sent: Fixture["sent"] = [];
   const userMessages: Fixture["userMessages"] = [];
   const placeholders: Fixture["placeholders"] = [];
@@ -36,9 +36,11 @@ function fixture(overrides: { reply?: string; errored?: boolean; sendError?: Err
   };
   const facade = createBackgroundJobs({
     runtime,
+    defaultWorkspace: () => overrides.fallback,
+    locale: () => overrides.locale ?? "zh-CN",
     createSession: (title, workspaceRoot) => {
       createdSessions.push({ title, workspaceRoot });
-      return { id: "sess_bg" };
+      return { id: "sess_bg", workspaceRoot: workspaceRoot ?? overrides.assigned };
     },
     appendUserMessage: (sessionId, text) => userMessages.push({ sessionId, text }),
     appendAssistantPlaceholder: (sessionId, messageId) => placeholders.push({ sessionId, messageId }),
@@ -81,6 +83,16 @@ describe("background jobs glue (S1)", () => {
     expect(createdSessions[0]).toMatchObject({ workspaceRoot: "D:/proj-x" });
   });
 
+  it("未提供工作区时取启动时设置，明确选择独立暂存时不使用全局目录", async () => {
+    const defaults = fixture({ fallback: "D:/default" });
+    await defaults.facade.start("Inspect the project.");
+    expect(defaults.createdSessions[0]?.workspaceRoot).toBe("D:/default");
+    const separate = fixture({ fallback: "D:/other", assigned: "D:/scratch/sess_bg" });
+    const result = await separate.facade.start("Make notes.", { workspaceRoot: "" });
+    expect(result).toMatchObject({ temporaryRoot: "D:/scratch/sess_bg", sessionId: "sess_bg" });
+    expect(separate.createdSessions[0]?.workspaceRoot).toBeUndefined();
+  });
+
   it("settles through the observer into a state-driven notification", async () => {
     const { facade, notifications } = fixture({ reply: "收尾说明\nresult: 三处修复已验证" });
     await facade.start("任务");
@@ -114,4 +126,12 @@ describe("background jobs glue (S1)", () => {
     await expect(facade.start("   ")).rejects.toThrow("prompt");
     expect(sent).toHaveLength(0);
   });
+});
+
+it("英文会话标题和通知采用同一界面语言，原说明不受替换符号影响", async () => {
+  const f = fixture({ locale: "en-US", reply: "result: Finished" });
+  await f.facade.start("Review $&.");
+  expect(f.createdSessions[0]?.title).toBe("Background · Review $&.");
+  await vi.waitFor(() => expect(f.notifications[0]?.title).toBe("Background job complete"));
+  expect(f.sent[0]?.text).toContain("Review $&.");
 });

@@ -29,7 +29,7 @@ export function reserveRun(
   const now = options.now ?? Date.now;
   checkAvailable(definition);
   const target = resolveTarget(options, sessionId, definition.target);
-  options.checkRun?.(id, createdAt, sessionId);
+  options.checkRun?.(id, createdAt, sessionId, trigger);
   const current = definitionFor(options, id, updatedAt);
   if (current.createdAt !== createdAt || !sameExecution(definition, current)) throw new Error("stale automation definition");
   checkAvailable(current);
@@ -67,7 +67,7 @@ export function reserveRun(
     if (attempted || closed || signal.aborted) throw new Error("stale automation run");
     attempted = true;
     resolveTarget(options, sessionId, target);
-    options.checkRun?.(id, createdAt, sessionId);
+    options.checkRun?.(id, createdAt, sessionId, trigger);
     const latest = definitionFor(options, id, updatedAt);
     if (!sameExecution(latest, definition) || (latest.targetSessionId && !isDeepStrictEqual(latest.target, target))) {
       throw new Error("stale automation definition");

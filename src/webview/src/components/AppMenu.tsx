@@ -4,7 +4,7 @@
 // 监视器对话框由本组件自管，经 portal 挂到 body 以逃出顶栏层叠上下文。
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Server, Wallet } from "lucide-react";
 import { api, hasBridge } from "../lib/ipc";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuSeparator } from "./ui/DropdownMenu";
 import { AboutDialog } from "./AboutDialog";
@@ -19,6 +19,8 @@ interface Props {
   workspaceRoot: string;
   onNewTask: () => void;
   onOpenWorkspace: () => void;
+  onBackgroundJob?: () => void;
+  onBackgroundBudget?: () => void;
   onCheckUpdates?: () => void;
   /** 问题反馈外链；缺省（无桥）时该入口禁用。 */
   onFeedback?: () => void;
@@ -42,12 +44,15 @@ export function AppMenu({
   workspaceRoot,
   onNewTask,
   onOpenWorkspace,
+  onBackgroundJob,
+  onBackgroundBudget,
   onCheckUpdates,
   onFeedback,
   onError,
 }: Props): React.JSX.Element {
   const [dialog, setDialog] = useState<"about" | "procmon" | null>(null);
-  const openUpdates = useRef(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const afterClose = useRef<"updates" | "job" | "budget" | null>(null);
   const soon = t("titlebar.menu.comingSoon");
   const mod = platform === "darwin" ? "⌘" : "Ctrl+";
 
@@ -70,16 +75,23 @@ export function AppMenu({
     <>
       <DropdownMenu
         onCloseAutoFocus={(event) => {
-          if (!openUpdates.current) return;
-          openUpdates.current = false;
+          const action = afterClose.current;
+          if (!action) return;
+          afterClose.current = null;
           event.preventDefault();
-          onCheckUpdates?.();
+          if (action === "updates") onCheckUpdates?.();
+          else {
+            trigger.current?.focus({ preventScroll: true });
+            if (action === "job") onBackgroundJob?.();
+            else onBackgroundBudget?.();
+          }
         }}
         align="end"
         sideOffset={4}
-        contentClassName="min-w-52"
+        contentClassName="min-w-52 scrollbar-thin max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto"
         trigger={
           <button
+            ref={trigger}
             type="button"
             aria-label={t("titlebar.appMenu.open")}
             title={t("titlebar.appMenu.open")}
@@ -103,11 +115,20 @@ export function AppMenu({
           {itemContent(t("titlebar.menu.openExplorer"))}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
+        {onBackgroundJob && <DropdownMenuItem onSelect={() => { afterClose.current = "job"; }}>
+          <span className="flex items-center gap-2"><Server size={15} strokeWidth={1.5} aria-hidden />
+            {t("budget.jobs.job")}</span>
+        </DropdownMenuItem>}
+        {onBackgroundBudget && <DropdownMenuItem onSelect={() => { afterClose.current = "budget"; }}>
+          <span className="flex items-center gap-2"><Wallet size={15} strokeWidth={1.5} aria-hidden />
+            {t("budget.jobs.shared")}</span>
+        </DropdownMenuItem>}
+        {(onBackgroundJob || onBackgroundBudget) && <DropdownMenuSeparator />}
         <DropdownMenuItem onSelect={() => setDialog("about")}>
           {itemContent(t("titlebar.appMenu.about"))}
         </DropdownMenuItem>
         <DropdownMenuItem disabled={!onCheckUpdates} description={!onCheckUpdates ? soon : undefined}
-          onSelect={() => { openUpdates.current = true; }}>
+          onSelect={() => { afterClose.current = "updates"; }}>
           {itemContent(t("titlebar.appMenu.checkUpdates"))}
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => setDialog("procmon")}>

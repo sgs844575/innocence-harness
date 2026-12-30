@@ -1,0 +1,62 @@
+.chat-budget-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding-inline: var(--space-2);
+  min-height: var(--layout-control-height);
+  border-radius: var(--radius-control-sm);
+  color: var(--color-foreground);
+  white-space: nowrap;
+}
+.chat-budget-action svg, .chat-budget-notice > svg { flex: none; }
+.chat-budget-action:hover { background: var(--color-hover); }
+.chat-budget-action:active { background: var(--color-selected); }
+.chat-budget-action:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-accent);
+  outline-offset: var(--focus-ring-offset);
+}
+.chat-budget-status {
+  flex: 0 1 auto;
+  min-width: max-content;
+  max-width: 40%;
+  min-height: var(--space-6);
+  padding-inline: var(--space-1);
+  color: var(--color-muted);
+  font-size: inherit;
+}
+.chat-budget-status:has(span) { min-width: var(--space-12); }
+.chat-budget-status[data-state], .chat-budget-notice > svg {
+  color: color-mix(in srgb, var(--color-tool-warn) 64%, var(--color-foreground));
+}
+.chat-budget-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+  padding: var(--space-3);
+  background: var(--color-panel);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pop);
+  font-size: var(--font-size-small);
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+.chat-budget-notice > div { flex: 1 1 108px; }
+.chat-budget-notice strong {
+  display: block;
+  max-height: calc(var(--space-6) * 2);
+  overflow: auto;
+  color: var(--color-foreground);
+  font-weight: var(--font-weight-medium);
+}
+.chat-budget-notice[data-event="blocked"] > svg {
+  color: color-mix(in srgb, var(--color-tool-err) 65%, var(--color-foreground));
+}
+@media (max-width: 600px) {
+  .chat-budget-notice { gap: var(--space-1); }
+  .chat-budget-notice .chat-budget-action { min-width: var(--space-6); padding-inline: var(--space-1); }
+  .chat-budget-status { max-width: 38%; }
+}

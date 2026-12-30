@@ -1,0 +1,216 @@
+.budget-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--color-markdown-table-backdrop);
+}
+.budget-dialog {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  translate: -50% -50%;
+  z-index: 61;
+  --inset: var(--space-5);
+  --line: var(--border-width-hairline) solid var(--color-border);
+  --sub: color-mix(in srgb, var(--color-foreground) 74%, var(--color-background));
+  --warning: color-mix(in srgb, var(--color-tool-warn) 64%, var(--color-foreground));
+  --alert: color-mix(in srgb, var(--color-tool-err) 65%, var(--color-foreground));
+  display: flex;
+  flex-direction: column;
+  width: min(456px, calc(100vw - var(--space-8)));
+  max-height: calc(100dvh - var(--space-8));
+  min-height: 0;
+  overflow: hidden;
+  outline: none;
+  border: var(--line);
+  border-radius: var(--radius-pop);
+  box-shadow: var(--shadow-pop);
+  background: var(--color-popup);
+  color: var(--color-foreground);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+  overflow-wrap: anywhere;
+  animation: modal-open var(--duration-fast) var(--ease-smooth-out);
+}
+.budget-dialog.wide { width: min(528px, calc(100vw - var(--space-8))); }
+.budget-dialog svg { flex: none; stroke-width: var(--icon-stroke); }
+.budget-dialog strong { font-weight: var(--font-weight-emphasis); }
+.budget-dialog .grow { flex: 1 1 auto; min-width: 0; }
+.budget-dialog :is(.dialog-head, .dialog-foot, .balance-head, .figure, .subject, .cover, .not-started,
+  .confirm-name, .convention, .ack, .explain summary, .notice, .error, .load) {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-2);
+}
+.budget-dialog :is(.dialog-head, .dialog-foot) { flex: none; padding: var(--space-3) var(--inset); }
+.budget-dialog .dialog-head { padding-top: var(--space-4); color: var(--sub); }
+.budget-dialog .dialog-head h2 {
+  min-width: 0;
+  margin-right: auto;
+  line-height: var(--line-height-heading);
+  font-size: var(--font-size-heading);
+  font-weight: var(--font-weight-emphasis);
+  color: var(--color-foreground-strong);
+}
+.budget-dialog .dialog-foot { flex-wrap: wrap; justify-content: flex-end; border-top: var(--line); }
+.budget-dialog :is(.panel-scroll, .modal-error) { overflow: auto; overscroll-behavior: contain; min-height: 0; }
+.budget-dialog .panel-scroll { padding: 0 var(--inset) var(--space-4); }
+.budget-dialog .modal-error { flex: none; max-height: 18dvh; padding: 0 var(--inset) var(--space-3); }
+.budget-dialog fieldset { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.budget-dialog fieldset > * { min-width: 0; flex: none; }
+.budget-dialog fieldset:disabled details { pointer-events: none; }
+.budget-dialog :is(button, summary, .panel-scroll):focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-accent);
+  outline-offset: var(--focus-ring-offset);
+}
+.budget-dialog .panel-scroll:focus-visible { outline-offset: calc(-1 * var(--focus-ring-width)); }
+.budget-dialog :is(.icon, .primary, .secondary, .critical, .flat) {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--layout-capsule-gap);
+  min-height: var(--space-8);
+  font-size: var(--font-size-small);
+  font-weight: var(--font-weight-medium);
+  color: var(--sub);
+  border-radius: var(--radius-control-sm);
+  padding: var(--space-1) var(--space-3);
+  transition: color var(--duration-quick), background-color var(--duration-quick), border-color var(--duration-quick);
+}
+.budget-dialog .icon { padding: 0; width: var(--layout-control-height); min-height: var(--layout-control-height); }
+.budget-dialog .flat { min-height: var(--layout-control-height); padding-inline: var(--space-2); }
+.budget-dialog :is(.secondary, .critical) { border: var(--line); background: var(--color-surface); color: var(--color-foreground); }
+.budget-dialog :is(.secondary, .flat, .icon):enabled:hover, .budget-dialog summary:hover {
+  background: var(--color-hover);
+  color: var(--color-foreground-strong);
+}
+.budget-dialog .secondary:enabled:hover { border-color: var(--color-border-hover); }
+.budget-dialog .critical:enabled:hover { background: color-mix(in srgb, var(--alert) 10%, transparent); }
+.budget-dialog .primary {
+  background: var(--color-brand);
+  color: var(--color-inverse);
+  font-weight: var(--font-weight-emphasis);
+}
+.budget-dialog .primary:enabled:hover { background: var(--color-brand-hover); }
+.budget-dialog button:disabled { opacity: .5; cursor: default; }
+
+.budget-dialog :is(.hint, .subject, .cover) { color: var(--sub); font-size: var(--font-size-meta); }
+.budget-dialog .subject { flex-wrap: wrap; justify-content: space-between; }
+.budget-dialog .subject:empty { display: none; }
+.budget-dialog .subject .clip {
+  max-width: 62%;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--color-foreground);
+  font-size: var(--font-size-small);
+}
+.budget-dialog :is(.balance, .not-started) {
+  display: flex;
+  padding: var(--space-3) var(--space-4);
+  gap: var(--space-2);
+  border-radius: var(--radius-control);
+  border: var(--line);
+  background: var(--color-surface);
+}
+.budget-dialog .not-started { gap: var(--space-3); }
+.budget-dialog .not-started .hint { margin-top: var(--space-1); }
+.budget-dialog .balance { flex-direction: column; }
+.budget-dialog :is(.balance-head, .figure, .cover) { flex-wrap: wrap; color: var(--sub); font-variant-numeric: tabular-nums; }
+.budget-dialog .balance-head { justify-content: space-between; }
+.budget-dialog .flag, .budget-dialog .cover span { display: inline-flex; align-items: center; gap: var(--space-1); }
+.budget-dialog .flag { font-size: var(--font-size-meta); font-weight: var(--font-weight-medium); }
+.budget-dialog .figure { align-items: baseline; line-height: var(--line-height-heading); }
+.budget-dialog .amount { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.budget-dialog .figure .amount { font-size: var(--font-size-body); }
+.budget-dialog .figure .amount:first-child {
+  font-size: var(--space-5);
+  color: var(--color-foreground-strong);
+  font-weight: var(--font-weight-emphasis);
+}
+.budget-dialog .cover { gap: var(--space-1) var(--space-3); }
+.budget-dialog .track {
+  position: relative;
+  height: var(--layout-capsule-gap);
+  margin-block: var(--space-1);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-foreground) 14%, var(--color-panel));
+}
+.budget-dialog .track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--color-accent);
+  transform-origin: left center;
+  transition: transform var(--duration-quick) var(--ease-smooth-out);
+}
+.budget-dialog .track.cap span { background: var(--color-tool-warn); }
+.budget-dialog .track i {
+  position: absolute;
+  top: 50%;
+  width: var(--focus-ring-width);
+  height: var(--layout-row-padding-inline);
+  border-radius: var(--radius-pill);
+  background: var(--color-foreground-strong);
+  transform: translate(-50%, -50%);
+}
+.budget-dialog :is(.convention, .ack) { justify-content: space-between; }
+.budget-dialog :is(.convention > div, .related, .explain > div) { display: flex; flex-direction: column; gap: var(--space-2); }
+.budget-dialog .convention > div { gap: var(--space-1); }
+.budget-dialog .explain { border-top: var(--line); padding-top: var(--space-2); color: var(--sub); }
+.budget-dialog .explain summary {
+  min-height: var(--space-7);
+  padding-inline: var(--space-1);
+  border-radius: var(--radius-control-sm);
+  list-style: none;
+}
+.budget-dialog .explain summary svg:last-child { margin-left: auto; }
+.budget-dialog .explain[open] summary svg:last-child { transform: rotate(180deg); }
+.budget-dialog .explain > div { padding: var(--space-2) var(--space-1); font-size: var(--font-size-meta); }
+.budget-dialog .confirm-name { align-items: flex-start; font-weight: var(--font-weight-emphasis); }
+.budget-dialog .compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.budget-dialog .compare dl { margin-top: var(--space-2); }
+.budget-dialog .load { justify-content: center; min-height: var(--space-20); color: var(--sub); }
+.budget-dialog :is(.warning, .notice.warning > svg) { color: var(--warning); }
+.budget-dialog :is(.critical, .error, .danger, .notice.danger > svg) { color: var(--alert); }
+.budget-dialog .notice.done > svg { color: color-mix(in srgb, var(--color-tool-ok) 65%, var(--color-foreground)); }
+.budget-dialog .notice {
+  align-items: flex-start;
+  background: var(--color-surface);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-row);
+  color: var(--color-foreground);
+}
+.budget-dialog .notice > div { flex: 1; }
+.budget-dialog .notice button { align-self: center; }
+.budget-dialog :is(.notice, .error, .confirm-name) > svg { margin-top: var(--focus-ring-offset); }
+.budget-dialog .error { font-size: var(--font-size-meta); align-items: flex-start; }
+.budget-dialog .spinner { animation: budget-spin calc(2 * var(--duration-slow)) linear infinite; }
+@keyframes budget-spin { to { transform: rotate(1turn); } }
+@media (max-width: 600px) {
+  .budget-dialog { --inset: var(--space-4); }
+  .budget-dialog .dialog-head { padding-top: var(--space-3); }
+  .budget-dialog :is(.dialog-foot, .notice, .ack) button { padding-inline: var(--space-2); }
+  .budget-dialog .notice { flex-wrap: wrap; }
+  .budget-dialog .notice > div { flex: 1 1 125px; }
+  .budget-dialog .subject { row-gap: var(--space-1); }
+  .budget-dialog .subject .clip { max-width: 100%; }
+  .budget-dialog .balance { padding-inline: var(--space-3); }
+}
+@media (max-width: 490px) {
+  .budget-dialog .dialog-foot .flat { padding-inline: var(--space-1); }
+  .budget-dialog .compare { grid-template-columns: minmax(0, 1fr); }
+  .budget-dialog .compare dl { margin-top: var(--space-1); }
+}
+@media (max-width: 420px) {
+  .budget-dialog { --inset: var(--space-3); }
+  .budget-dialog :is(.dialog-head, .dialog-foot) { gap: var(--space-1); }
+  .budget-dialog .dialog-foot .flat svg { display: none; }
+  .budget-dialog .cover { column-gap: var(--space-2); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .budget-dialog, .budget-dialog .spinner { animation: none; }
+  .budget-dialog :is(button, .track span) { transition: none; }
+}

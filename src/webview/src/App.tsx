@@ -26,7 +26,7 @@ import { SearchDialog } from "./components/SearchDialog";
 import { useSessionDeletion, useSessions, projectName } from "./state/useSessions";
 import { useChatStream } from "./state/useChatStream";
 import { usePermissionRequestLifecycle } from "./state/permissionRequestLifecycle";
-import { useSettings } from "./state/useSettings";
+import { useSettings, type SettingsController } from "./state/useSettings";
 import { useAppSessionCost } from "./state/useAppSessionCost";
 import { createComposerDrafts } from "./state/composerDrafts";
 import { useSessionFork } from "./state/useSessionFork";
@@ -59,6 +59,9 @@ import { BranchPicker } from "./components/BranchPicker";
 import { GitGraphDialog } from "./components/GitGraphDialog";
 import { useAppUpdates } from "./state/useAppUpdates";
 import { AppMenu } from "./components/AppMenu";
+import { BudgetProvider } from "./components/budget/state/BudgetProvider";
+import { ActiveRateContext, activeRates } from "./components/budget/chat/activeRates";
+import { useBudgetMenu } from "./components/budget/useBudgetMenu";
 import { CallTraceDialog } from "./components/CallTraceDialog";
 import { OnboardingDialog, type OnboardingChoice } from "./components/onboarding/OnboardingDialog";
 import type { TitleBarMenuItem } from "./components/TitleBar";
@@ -111,9 +114,23 @@ function mergeReviewFiles(
 }
 
 export function App(): React.JSX.Element {
+  const controller = useSettings();
+  const available = hasBridge() && typeof window.innocencecode?.getBudget === "function"
+    && typeof window.innocencecode?.updateBudget === "function" && typeof window.innocencecode?.onBudgetChanged === "function";
+  const rates = activeRates(controller.settings);
+  return (
+    <BudgetProvider client={available ? api : undefined} pricesReady={rates === "free" || rates === "priced"}>
+      <ActiveRateContext.Provider value={rates}>
+        <Application budgetEnabled={available} controller={controller} />
+      </ActiveRateContext.Provider>
+    </BudgetProvider>
+  );
+}
+
+function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; controller: SettingsController }): React.JSX.Element {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [resolvedTheme, setResolvedTheme] = useState<"dark" | "light">("dark");
-  const { settings, readState, retryRead, patch, saveApiKey } = useSettings();
+  const { settings, readState, retryRead, patch, saveApiKey } = controller;
   const providerEditor = useProviderEditor(settings?.profiles);
   const sessions = useSessions();
   const sidebar = useSidebarState();
@@ -782,6 +799,11 @@ export function App(): React.JSX.Element {
     reviewActive: dockOpen && activeDockTabId === "review", turnSequence: reviewTarget?.sequence ?? 0,
   });
 
+  const budgetMenu = useBudgetMenu({
+    enabled: budgetEnabled, t, onSelect: selectSession, onManageModels: openModelSettings,
+    workspaceRoot: (landing ? sessions.pendingProject.trim() : titleProjectRoot) || settings?.workspaceRoot?.trim() || "",
+  });
+
   const fork = useSessionFork({
     activeId: sessions.activeId,
     isChatView: view === "chat",
@@ -981,6 +1003,7 @@ export function App(): React.JSX.Element {
             : (sessions.pendingProject.trim() ? { workspaceRoot: sessions.pendingProject.trim() } : undefined)} />}
           appMenu={
             <AppMenu
+              {...budgetMenu?.actions}
               t={t}
               platform={appInfo?.platform}
               version={appInfo?.version}
@@ -1142,7 +1165,7 @@ export function App(): React.JSX.Element {
         if (nav.view === "automation") {
           return (
             <AutomationView t={t} onBack={nav.backToChat} guardRef={guardRef}
-              initialHistoryId={automation.initialHistoryId} onNavigate={automation.navigate} />
+              initialHistoryId={automation.initialHistoryId} onNavigate={automation.navigate} onManageModels={openModelSettings} />
           );
         }
         if (nav.view === "workbench") {
@@ -1185,6 +1208,7 @@ export function App(): React.JSX.Element {
         return (
           <ChatView
             automationOrigin={automation.origin}
+            sessionTitle={activeSession?.title}
             onRecoveryApplied={() => setGitTick((tick) => tick + 1)}
             t={t}
             messages={chat.messages}
@@ -1242,6 +1266,7 @@ export function App(): React.JSX.Element {
       overlay={
         <>
           <ForkNotice t={t} notice={fork.notice} />
+          {budgetMenu?.dialog}
           <SearchDialog
             t={t}
             open={searchOpen}

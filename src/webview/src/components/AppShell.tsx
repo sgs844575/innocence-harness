@@ -71,6 +71,8 @@ export function AppShell({
   const view = controlledView ?? uncontrolledView;
   const guardClick = useActivationPointer();
   const guardKey = useHeldActivation();
+  const guardActivation = (target: EventTarget) =>
+    view === "automation" || (target instanceof Element && !!target.closest("[data-budget-dialog], [data-budget-action]"));
   const changeView = useCallback(
     (next: ShellView) => {
       onViewChange?.(next);
@@ -147,6 +149,10 @@ export function AppShell({
       }
       if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
+      if (["k", "n", "o"].includes(key) && document.querySelector("[data-budget-dialog]")) {
+        event.preventDefault();
+        return;
+      }
       if (key === "k") {
         event.preventDefault();
         onOpenSearch();
@@ -166,8 +172,8 @@ export function AppShell({
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-(--color-sidebar) text-(--color-foreground)"
-      onClickCapture={view === "automation" ? guardClick : undefined}
-      onKeyDownCapture={view === "automation" ? guardKey : undefined}>
+      onClickCapture={(event) => { if (guardActivation(event.target)) guardClick(event); }}
+      onKeyDownCapture={(event) => { if (guardActivation(event.target)) guardKey(event); }}>
       {titleBar(nav)}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* 侧栏与页面同为灰色（无描边）；主区带发丝描边、左侧上下两个圆角浮起。

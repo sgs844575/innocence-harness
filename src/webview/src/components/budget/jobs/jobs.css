@@ -1,0 +1,145 @@
+.bj-dialog {
+  --bj-inset: var(--space-5);
+  --bj-sub: color-mix(in srgb, var(--color-foreground) 74%, var(--color-background));
+  --bj-warning: color-mix(in srgb, var(--color-tool-warn) 64%, var(--color-foreground));
+  --bj-error: color-mix(in srgb, var(--color-tool-err) 65%, var(--color-foreground));
+  position: fixed;
+  inset: 50% auto auto 50%;
+  translate: -50% -50%;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  width: min(456px, calc(100vw - var(--space-8)));
+  max-height: calc(100dvh - var(--space-8));
+  min-height: 0;
+  overflow: hidden;
+  border: var(--border-width-hairline) solid var(--color-border);
+  border-radius: var(--radius-pop);
+  box-shadow: var(--shadow-pop);
+  background: var(--color-popup);
+  color: var(--color-foreground);
+  animation: bj-open var(--duration-quick) var(--ease-smooth-out);
+}
+.bj-dialog[data-page="edit"] { width: min(528px, calc(100vw - var(--space-8))); }
+.bj-dialog svg { flex: none; stroke-width: var(--icon-stroke); }
+.bj-dialog > header, .bj-dialog > footer, .bj-button, .bj-risk, .bj-location {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+}
+.bj-dialog > header, .bj-dialog > footer {
+  flex: none;
+  padding: var(--space-3) var(--bj-inset);
+}
+.bj-dialog > header { padding-top: var(--space-4); color: var(--bj-sub); }
+.bj-dialog > header h2 {
+  color: var(--color-foreground);
+  margin-right: auto;
+  font-size: var(--font-size-heading);
+  line-height: var(--line-height-heading);
+  font-weight: var(--font-weight-emphasis);
+}
+.bj-dialog > footer {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  border-top: var(--border-width-hairline) solid var(--color-border);
+}
+.bj-button {
+  display: inline-flex;
+  min-height: var(--space-8);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-control-sm);
+  font-size: var(--font-size-small);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  justify-content: center;
+  transition: background-color var(--duration-quick), border-color var(--duration-quick), color var(--duration-quick);
+}
+.bj-close { width: var(--layout-control-height); min-height: var(--layout-control-height); padding: 0; }
+.bj-primary { color: var(--color-inverse); background: var(--color-brand); font-weight: var(--font-weight-emphasis); }
+.bj-critical, .bj-secondary { border: var(--border-width-hairline) solid var(--color-border); background: var(--color-surface); }
+.bj-critical, .bj-error { color: var(--bj-error); }
+.bj-button:enabled:hover { border-color: var(--color-border-hover); background: var(--color-hover); }
+.bj-button:enabled:active { background: var(--color-selected); }
+.bj-primary:enabled:hover { background: var(--color-brand-hover); }
+.bj-button:disabled { opacity: var(--state-disabled-opacity); cursor: default; }
+.bj-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  padding: 0 var(--bj-inset) var(--space-4);
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-body);
+}
+.bj-body:focus-visible, .bj-preview:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-accent);
+  outline-offset: calc(-1 * var(--focus-ring-width));
+}
+.bj-body > fieldset, .bj-group {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.bj-body > fieldset > *, .bj-group > * { min-width: 0; flex: none; }
+.bj-group { gap: var(--space-2); }
+.bj-policy { border-top: var(--border-width-hairline) solid var(--color-border); padding-top: var(--space-3); }
+.bj-group > label, .bj-body strong { font-weight: var(--font-weight-emphasis); }
+.bj-body small { color: var(--bj-sub); font-size: var(--font-size-meta); }
+.bj-body .bj-warning, .bj-risk > svg { color: var(--bj-warning); }
+.bj-risk, .bj-preview { padding: var(--space-3); border-radius: var(--radius-row); background: var(--color-surface); }
+.bj-risk { align-items: flex-start; }
+.bj-risk > svg { margin-top: var(--space-1); }
+.bj-preview { white-space: pre-wrap; max-height: min(25dvh, 160px); overflow: auto; }
+.bj-location { color: var(--bj-sub); flex-wrap: wrap; }
+.bj-location code { color: var(--color-foreground); font-family: var(--font-mono); white-space: pre-wrap; }
+.bj-group > textarea {
+  display: block;
+  width: 100%;
+  min-height: 74px;
+  padding: var(--layout-capsule-gap) var(--layout-row-padding-inline);
+  line-height: var(--line-height-small);
+  border: var(--border-width-hairline) solid var(--color-border);
+  border-radius: var(--radius-control-sm);
+  resize: vertical;
+  overflow: auto;
+  background: var(--color-panel);
+}
+.bj-group > textarea:hover { border-color: var(--color-border-hover); }
+.bj-group > textarea:focus { outline: 0; border-color: var(--color-accent); box-shadow: var(--shadow-focus); }
+.bj-group > textarea[aria-invalid="true"] { border-color: var(--bj-error); }
+.bj-alert {
+  flex: none;
+  padding: 0 var(--bj-inset) var(--space-3);
+  overflow: auto;
+  max-height: 18dvh;
+  font-size: var(--font-size-small);
+}
+.bj-spin { animation: bj-spin calc(2 * var(--duration-slow)) linear infinite; }
+.bj-budget-hint { color: var(--auto-sub); margin-top: 0; }
+.bj-budget-gate { align-items: flex-start; }
+.bj-budget-gate > svg { margin-top: var(--space-1); }
+.bj-budget-gate > button { margin-left: auto; }
+.automation-confirm[data-budget-dialog] { width: min(528px, calc(100vw - var(--space-8))); }
+.automation-confirm-body .bj-group { font-size: var(--font-size-small); }
+@container automation-list (max-width: 440px) {
+  .auto-foot[data-with-budget] { flex-wrap: wrap; }
+  .auto-foot[data-with-budget] .auto-latest { max-width: 100%; }
+}
+@keyframes bj-spin { to { transform: rotate(1turn); } }
+@keyframes bj-open { from { transform: scale(var(--scale-medium)); opacity: 0; } }
+@media (max-width: 600px) {
+  .bj-dialog { --bj-inset: var(--space-4); }
+  .bj-dialog > header { padding-top: var(--space-3); }
+  .bj-dialog > footer .bj-button { padding-inline: var(--space-2); }
+}
+@media (max-width: 420px) {
+  .bj-dialog { --bj-inset: var(--space-3); }
+  .bj-dialog > header, .bj-dialog > footer, .bj-location { gap: var(--space-1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bj-dialog, .bj-spin { animation: none; }
+  .bj-button { transition: none; }
+}

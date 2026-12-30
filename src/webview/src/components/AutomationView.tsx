@@ -8,6 +8,9 @@ import { AutomationHistory } from "./automation/history/AutomationHistory";
 import { activeRun, trialIssue } from "./automation/automationListModel";
 import type { AutomationViewProps } from "./automation/contracts";
 import { useAutomationList } from "./automation/useAutomationList";
+import { automationCheck, type AutomationBudgetSubject } from "./budget/jobs/automationBudget";
+import { BudgetDialog } from "./budget/dialog/BudgetDialog";
+import { useAutomationBudgetActions } from "./budget/jobs/AutomationBudgetActions";
 import "./automation/automationList.css";
 
 type Page = { view: "list" } | { view: "history"; id: string } |
@@ -15,19 +18,21 @@ type Page = { view: "list" } | { view: "history"; id: string } |
 
 const clear: ListFilter = { filter: "all", query: "" };
 
-export function AutomationView({ t, onBack, guardRef, initialHistoryId, onNavigate }: AutomationViewProps) {
+export function AutomationView({ t, onBack, guardRef, initialHistoryId, onNavigate, onManageModels }: AutomationViewProps) {
   const catalog = useAutomationList();
   const controls = useAutomationRun(true, t("sidebar.noProject"), catalog.settled);
   const [page, visit] = useState<Page>(() =>
     initialHistoryId ? { view: "history", id: initialHistoryId } : { view: "list" });
   const [search, filter] = useState<ListFilter>(clear);
   const [dialog, show] = useState<AutomationConfirmation>();
+  const [budget, showBudget] = useState<AutomationBudgetSubject>();
   const [notice, flash] = useState<{ key: string }>();
   const root = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const offset = useRef(0);
   const focus = useRef<{ name: string; id?: string } | null>(null);
   const history = page.view === "history" ? catalog.rows.find((row) => row.id === page.id) : undefined;
+  const historyBudget = useAutomationBudgetActions(t, history, controls.sessions.targets, showBudget);
 
   useEffect(() => {
     if (!notice) return;
@@ -58,7 +63,7 @@ export function AutomationView({ t, onBack, guardRef, initialHistoryId, onNaviga
   }, [page, history, catalog.phase]);
 
   function open(action: RowAction, item: AutomationDefinition, source: HTMLElement) {
-    if (dialog) return;
+    if (dialog || budget) return;
     if (page.view === "list") offset.current = scroll.current?.scrollTop ?? 0;
     flash(undefined);
     if (action === "edit") {
@@ -133,12 +138,12 @@ export function AutomationView({ t, onBack, guardRef, initialHistoryId, onNaviga
             }}>
               {t("automation.retry")}
             </button>
-          </div> : <TrialFeedback t={t} item={history} run={run} sessions={controls.sessions} />}
+          </div> : historyBudget?.notice ?? <TrialFeedback t={t} item={history} run={run} sessions={controls.sessions} />}
         </div>
       </>;
     }
     return <AutomationList t={t} onBack={onBack} catalog={catalog} controls={controls} scroll={scroll}
-      search={search} changeSearch={filter} action={open} create={(generate) => {
+      search={search} changeSearch={filter} action={open} showBudget={showBudget} create={(generate) => {
         offset.current = scroll.current?.scrollTop ?? 0;
         flash(undefined);
         visit({ view: "edit", fromHistory: false, generate });
@@ -157,7 +162,16 @@ export function AutomationView({ t, onBack, guardRef, initialHistoryId, onNaviga
           event.target instanceof Element && event.target.closest("button,summary")) event.preventDefault();
     }}>
     {content()}
-    {dialog && <AutomationViewRun dialog={dialog} t={t} catalog={catalog} controls={controls}
+    {budget && <BudgetDialog t={t} subject={budget} onClose={() => showBudget(undefined)}
+      automation={automationCheck(budget, catalog, controls.sessions)}
+      onMissingOpener={() => {
+        if (!root.current || document.querySelector('[aria-modal="true"]')) return;
+        const next = control("budget", budget.expected.id) ?? control("new") ??
+          root.current.querySelector<HTMLButtonElement>(".automation-history-back:enabled");
+        next?.focus({ preventScroll: true });
+      }}
+      onManageModels={onManageModels && (() => { showBudget(undefined); onManageModels(); })} />}
+    {dialog && <AutomationViewRun dialog={dialog} t={t} catalog={catalog} controls={controls} onManageModels={onManageModels}
       close={(key) => { show(undefined); if (key) flash({ key }); }} restore={() => restore(dialog)} />}
     {notice && <div key={notice.key} className="auto-feedback" role="status">{t("automation.list." + notice.key)}</div>}
   </div>;

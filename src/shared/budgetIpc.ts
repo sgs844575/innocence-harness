@@ -9,7 +9,17 @@ export interface BudgetPolicy {
   stopAt: number | null;
 }
 
+/** 从自动化进入的预算写入额外核对来源。各字段只作比较，不决定实际记账对象。 */
+export interface BudgetAutomationCheck {
+  id: string;
+  createdAt: number;
+  updatedAt: number;
+  targetSessionId?: string;
+  session?: { id: string; createdAt: number };
+}
+
 export interface BudgetUpdateRequest {
+  expectedAutomation?: BudgetAutomationCheck;
   target: BudgetTarget;
   expectedRevision: number;
   policy: BudgetPolicy;
@@ -30,12 +40,16 @@ export interface BudgetSummary {
   blocked?: "limit" | "unknown";
 }
 
-export type BudgetFailure = "limit" | "unknown" | "price" | "storage" | "stale" | "invalid" | "busy" | "disabled" | "missing";
+export type BudgetFailure = "limit" | "unknown" | "price" | "storage" | "stale" | "invalid" | "busy" | "disabled" | "missing" | "association";
 export type BudgetResult = { ok: true; budget: BudgetSummary } | { ok: false; reason: BudgetFailure };
 export interface BudgetChange {
   target: BudgetTarget;
   event: "changed" | "warning" | "limit" | "unknown" | "blocked";
   reason?: BudgetFailure;
+  /** 仅在能从实际运行范围证明时附带，不根据标题、目标或最近活动推断。 */
+  source?:
+    | { kind: "automation"; id: string; sessionId: string; started: boolean }
+    | { kind: "background"; sessionId: string };
 }
 
 export const budgetChannels = {

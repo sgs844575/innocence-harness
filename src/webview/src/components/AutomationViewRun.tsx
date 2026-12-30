@@ -11,6 +11,9 @@ import { loopPace } from "./automation/editor/EditorFields";
 import { labels } from "./automation/editor/editorText";
 import { useAutomationDestination } from "./automation/useAutomationDestination";
 import type { AutomationListState } from "./automation/useAutomationList";
+import { automationCheck, type AutomationBudgetSubject } from "./budget/jobs/automationBudget";
+import { BudgetDialog } from "./budget/dialog/BudgetDialog";
+import { useTrialBudgets } from "./budget/jobs/AutomationBudgetActions";
 import { Select } from "./ui/Select";
 import "./automation/automationConfirm.css";
 
@@ -29,9 +32,10 @@ interface Props {
   controls: AutomationControls;
   close: (notice?: string) => void;
   restore: () => void;
+  onManageModels?: () => void;
 }
 
-export function AutomationViewRun({ dialog, t, catalog, controls, close, restore }: Props) {
+export function AutomationViewRun({ dialog, t, catalog, controls, close, restore, onManageModels }: Props) {
   const { action, item, bound } = dialog;
   const { sessions, runs } = controls;
   const current = catalog.rows.find((row) => row.id === item.id);
@@ -45,6 +49,10 @@ export function AutomationViewRun({ dialog, t, catalog, controls, close, restore
   const content = useRef<HTMLDivElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLDivElement>(null);
+  const [budget, showBudget] = useState<AutomationBudgetSubject>();
+  const origin = useRef<{ scope: string; scroll: number; expanded: boolean } | null>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const details = useRef<HTMLDetailsElement>(null);
   const chosen = select ? selected : bound;
   const target = chosen && sessions.targets.find((row) =>
     row.value === chosen.value && row.generation === chosen.generation);
@@ -61,8 +69,14 @@ export function AutomationViewRun({ dialog, t, catalog, controls, close, restore
       (lost || gone ? select ? "automation.list.checkTarget" : "automation.list.targetReason" : undefined)
       : undefined;
   const { phase, destination, retry } = useAutomationDestination(trial && !issue ? target : undefined);
+  const budgets = useTrialBudgets(t, trial && !stale ? item : undefined,
+    !issue && phase === "ready" ? target : undefined, (subject) => {
+      origin.current = { scope: subject.target.kind, scroll: body.current?.scrollTop ?? 0, expanded: !!details.current?.open };
+      showBudget(subject);
+    });
   const waiting = catalog.refreshing.has(item.id);
-  const disabled = busy || waiting || catalog.phase !== "ready" || !!issue || (trial && (!target || phase !== "ready"));
+  const disabled = busy || waiting || catalog.phase !== "ready" || !!issue ||
+    (trial && (!target || phase !== "ready" || budgets?.ready === false));
   const label = (key: string) => t("automation.list." + key);
   const Icon = trial ? Play : deleting ? Trash2 : CircleStop;
   const inFlight = activeRun(current ?? item, runs.get(item.id));
@@ -84,11 +98,28 @@ export function AutomationViewRun({ dialog, t, catalog, controls, close, restore
     else if (failed || issue) cancel.current?.focus({ preventScroll: true });
   }, [busy, failed, issue]);
 
+  function focusBudget() {
+    const back = origin.current;
+    if (!back || !body.current) return;
+    if (details.current) details.current.open = back.expanded;
+    body.current.scrollTop = back.scroll;
+    const control = body.current.querySelector<HTMLButtonElement>('[data-budget-scope="' + back.scope + '"]');
+    (control ?? cancel.current)?.focus({ preventScroll: true });
+    if (control || phase !== "checking" || issue) origin.current = null;
+  }
+
+  useLayoutEffect(() => {
+    if (!budget && origin.current && phase !== "checking" && document.activeElement === cancel.current) focusBudget();
+  }, [budget, phase]);
+
   async function confirm() {
     if (disabled || submitted.current || !catalog.allowed(item)) return;
     submitted.current = true;
     if (trial) {
-      if (target && controls.start(item, target, destination)) close("ran");
+      if (target && controls.start(item, target, destination)) {
+        budgets?.submitted();
+        close("ran");
+      }
       else {
         submitted.current = false;
         setLost(true);
@@ -105,17 +136,24 @@ export function AutomationViewRun({ dialog, t, catalog, controls, close, restore
     } else close(result === "superseded" ? undefined : deleting ? "deleted" : "turnedOff");
   }
 
+  if (budget) return <BudgetDialog t={t} subject={budget} automation={automationCheck(budget, catalog, sessions)} onClose={() => {
+    showBudget(undefined);
+    retry();
+  }} onManageModels={onManageModels && (() => { close(); onManageModels(); })} />;
+
   return <Dialog.Root open onOpenChange={(open) => { if (!open && !submitted.current) close(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="fixed inset-0 z-50 bg-(--color-markdown-table-backdrop)"
         onMouseDown={(event) => event.preventDefault()} />
       <Dialog.Content ref={content} aria-modal="true" aria-busy={busy}
+        data-budget-dialog={trial ? "" : undefined}
         className={"automation-confirm" + (trial ? " automation-confirm-wide" : "")}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
+          if (origin.current) return focusBudget();
           (picker.current?.querySelector<HTMLButtonElement>("button:enabled") ?? cancel.current)?.focus();
         }}
-        onCloseAutoFocus={(event) => { event.preventDefault(); restore(); }}
+        onCloseAutoFocus={(event) => { event.preventDefault(); if (!origin.current) restore(); }}
         onInteractOutside={(event) => event.preventDefault()}
         onEscapeKeyDown={(event) => {
           if (busy || event.isComposing || event.keyCode === 229) event.preventDefault();
@@ -128,7 +166,7 @@ export function AutomationViewRun({ dialog, t, catalog, controls, close, restore
             <X size={16} aria-hidden />
           </Dialog.Close>
         </header>
-        <div className="automation-confirm-body scrollbar-thin" tabIndex={busy ? -1 : 0}>
+        <div ref={body} className="automation-confirm-body scrollbar-thin" tabIndex={busy ? -1 : 0}>
           {trial ? <>
             <div className="automation-trial-name"><strong>{item.name}</strong><small>{label("onlySaved")}</small></div>
             {select && <div ref={picker} className="automation-trial-select">
@@ -172,11 +210,12 @@ export function AutomationViewRun({ dialog, t, catalog, controls, close, restore
                 retry();
               }}>{t("automation.retry")}</button>
             </div>}
+            {budgets?.links}
             <Dialog.Description className="automation-trial-warning">
               <TriangleAlert size={16} aria-hidden />{label("trialWarning")}
             </Dialog.Description>
-            <small>{label("trialCount")}</small>
-            <details>
+            <small>{budgets ? t("budget.jobs.runGate") : label("trialCount")}</small>
+            <details ref={details}>
               <summary><ListChecks size={16} aria-hidden />{label("preview")}<ChevronDown size={15} aria-hidden /></summary>
               <AutomationDetails t={t} candidate={item.candidate} fields={fields} />
             </details>

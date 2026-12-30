@@ -64,6 +64,24 @@ describe("AppMenu", () => {
     expect(onCheckUpdates.mock.results[0]?.value).toBeNull();
   });
 
+  it("未提供后台能力时不显示对应入口", () => {
+    renderMenu();
+    expect(screen.queryByText("budget.jobs.job")).toBeNull();
+    expect(screen.queryByText("budget.jobs.shared")).toBeNull();
+  });
+
+  it.each(["job", "shared"])("退出菜单再打开后台入口 %s，不触发另一入口", async (key) => {
+    const job = vi.fn(() => screen.queryByRole("menu"));
+    const shared = vi.fn(() => screen.queryByRole("menu"));
+    renderMenu({ onBackgroundJob: job, onBackgroundBudget: shared });
+    fireEvent.click(screen.getByRole("menuitem", { name: "budget.jobs." + key }));
+    const action = key === "job" ? job : shared;
+    await waitFor(() => expect(action).toHaveBeenCalledOnce());
+    expect(action.mock.results[0]?.value).toBeNull();
+    expect(key === "job" ? shared : job).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "titlebar.appMenu.open" })).toHaveFocus();
+  });
+
   it("新建任务/打开工作区触发对应回调", () => {
     const props = renderMenu();
     fireEvent.click(screen.getByText("sidebar.nav.newChat"));

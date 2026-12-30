@@ -1,7 +1,8 @@
 import path from "node:path";
-import { createAutomationService, type AutomationCandidate, type AutomationService } from "@innocenceharness/harness-automation";
+import { createAutomationService, type AutomationCandidate, type AutomationService, type AutomationServiceOptions } from "@innocenceharness/harness-automation";
 import { createAutomationCandidateService, createStructuredOutputPort } from "@innocenceharness/harness-ai-runtime";
 import type { ProviderModel } from "@innocenceharness/harness-providers";
+import type { BudgetAutomationCheck, BudgetTarget } from "../shared/budgetIpc";
 import type { AutomationTriggerRequest } from "../shared/automationIpc";
 import type { ChatAutomationStartedEvent } from "../shared/ipc";
 import type { TurnReviewQuery } from "../shared/turnReviewIpc";
@@ -27,7 +28,7 @@ interface Ports {
   route(taskId: string, routeId: string): { sessionId: string; workspaceRoot: string; taskId: string; routeId: string } | undefined;
   publish(event?: ChatAutomationStartedEvent): void;
   changed(id: string): void;
-  checkRun?(automationId: string, createdAt: number, sessionId: string): void;
+  checkRun?: AutomationServiceOptions["checkRun"];
   review(query: TurnReviewQuery): Promise<AutomationReviewSummary | undefined>;
   isIdle(ms: number): boolean;
   onActivity(callback: () => void): () => void;
@@ -123,6 +124,20 @@ export function createAutomationHost(ports: Ports) {
     },
     manual, migrate: control.migrate,
     createdAt: (id: string) => getService().list().find((item) => item.id === id)?.createdAt,
+    // 窗口更新通知可能晚于写入请求。紧邻写入同步复核旧窗口关联，以当前定义为准。
+    matchesBudget(check: BudgetAutomationCheck, target: BudgetTarget): boolean {
+      try {
+        if (!check || typeof check.id !== "string" || target.kind === "background") return false;
+        const item = getService().list().find(({ id }) => id === check.id);
+        if (!item || item.createdAt !== check.createdAt || item.updatedAt !== check.updatedAt ||
+            item.targetSessionId !== check.targetSessionId) return false;
+        if (target.kind === "automation") return item.id === target.id && check.session === undefined;
+        if (!check.session || check.session.id !== target.id ||
+            (item.targetSessionId && item.targetSessionId !== target.id)) return false;
+        if (item.target && !targets.matches(item.target)) return false;
+        return targets.preview(target.id).createdAt === check.session.createdAt;
+      } catch { return false; }
+    },
     runAutomationOnce: manual.run,
     getAutomationTarget: targets.preview,
     saveAutomation: control.save,

@@ -26,6 +26,7 @@ function build() {
     storage: () => source, changed, settings: () => settings, closing: () => closing,
     sessionCreatedAt: (id) => id === "s1" ? epoch : id === "s2" ? 20 : undefined,
     automationCreatedAt: (id) => id === "one" ? 30 : undefined,
+    matchesAutomation: (check) => check.updatedAt === 32,
   });
 }
 function view(target: BudgetTarget = user) {
@@ -72,9 +73,11 @@ it("未配置时不写入，模型单价快照固定于实际请求，任务和�
   expect(view()).toMatchObject({ amount: "0.002", priced: 1 });
   expect(view(auto)).toMatchObject({ amount: "0.002", warned: true, blocked: "limit" });
   expect(() => host.checkRun("one", 30, "s1")).toThrow();
+  expect(() => host.checkRun("one", 30, "s1")).toThrow();
   await expect(request.runInScope!(async () => charge(host.gate(settings)))).rejects.toThrow();
   expect(changed.mock.calls.filter(([event]) => event.event === "blocked")).toEqual([
-    [{ target: auto, event: "blocked", reason: "limit" }],
+    [{ target: auto, event: "blocked", reason: "limit", source: { ...auto, sessionId: "s1", started: false } }],
+    [{ target: auto, event: "blocked", reason: "limit", source: { ...auto, sessionId: "s1", started: true } }],
   ]);
   await host.bind(prompt()).runInScope!(async () => charge(host.gate(settings)));
   expect(view()).toMatchObject({ amount: "0.006", priced: 2 });
@@ -140,9 +143,54 @@ it("重叠的账户各自通知其实际拒绝原因", async () => {
   changed.mockClear();
   await expect(gate.begin()).rejects.toThrow();
   expect(changed.mock.calls).toEqual([
-    [{ target: user, event: "blocked", reason: "limit" }],
-    [{ target: auto, event: "blocked", reason: "unknown" }],
+    [{ target: user, event: "blocked", reason: "limit", source: { ...auto, sessionId: "s1", started: true } }],
+    [{ target: auto, event: "blocked", reason: "unknown", source: { ...auto, sessionId: "s1", started: true } }],
   ]);
+});
+
+it("同一共用限额下的不同后台作业各收到真实归属，人工会话没有后台标签", async () => {
+  configure(work, 0);
+  changed.mockClear();
+  for (const id of ["s1", "s2"]) {
+    const request = host.bind(prompt(id), "background");
+    await expect(request.runInScope!(async () => charge(host.gate(settings)))).rejects.toThrow();
+  }
+  expect(changed.mock.calls).toEqual(["s1", "s2"].map((sessionId) => [
+    { target: work, event: "blocked", reason: "limit", source: { kind: "background", sessionId } },
+  ]));
+  configure(user, 0);
+  changed.mockClear();
+  await expect(host.bind(prompt()).runInScope!(async () => charge(host.gate(settings)))).rejects.toThrow();
+  expect(changed.mock.calls).toEqual([[{ target: user, event: "blocked", reason: "limit" }]]);
+});
+
+it("临时会话替换、预检与队友在实际执行期间受阻均沿用各自来源", async () => {
+  configure(auto, 0);
+  changed.mockClear();
+  for (const sessionId of ["s1", "s2"]) {
+    expect(() => host.checkRun("one", 30, sessionId)).toThrow();
+    expect(() => host.checkRun("one", 30, sessionId)).toThrow();
+  }
+  const child = await host.bind(prompt("s2"), { automationId: "one" })
+    .runInScope!(async () => host.bind({ ...prompt("s2"), routeId: "child" }, "teammate"));
+  await expect(child.runInScope!(async () => charge(host.gate(settings)))).rejects.toThrow();
+  expect(changed.mock.calls.map(([event]) => event.source)).toEqual([
+    { ...auto, sessionId: "s1", started: false },
+    { ...auto, sessionId: "s2", started: false },
+    { ...auto, sessionId: "s2", started: true },
+  ]);
+});
+
+it("同一自动化的周期预检去重，每次用户明确试运行仍收到本次拦截", () => {
+  configure(auto, 0);
+  changed.mockClear();
+  for (const trigger of ["schedule", "schedule", "idle", "manual", "manual"] as const) {
+    expect(() => host.checkRun("one", 30, "s1", trigger)).toThrow();
+  }
+  expect(changed).toHaveBeenCalledTimes(3);
+  for (const [notice] of changed.mock.calls) expect(notice).toEqual({
+    target: auto, event: "blocked", reason: "limit", source: { ...auto, sessionId: "s1", started: false },
+  });
 });
 
 it("旧版服务与模型编号的前后空格保留原样，默认关闭时不阻断请求", async () => {
@@ -204,4 +252,13 @@ it("模型已返回但费用结算写入失败时通知实际范围，后续请�
   await expect(gate.begin()).rejects.toThrow("storage");
   expect(changed).toHaveBeenCalledWith({ target: user, event: "blocked", reason: "storage" });
   expect(JSON.stringify(changed.mock.calls)).not.toContain("private");
+});
+
+it("预算版本未变化时仍拒绝已改绑的自动化入口，核实后才允许改写会话", () => {
+  const input = { target: user, policy: { warnAt: null, stopAt: 1 }, expectedRevision: 0 };
+  const origin = { id: "one", createdAt: 30, updatedAt: 31, session: { id: user.id, createdAt: epoch } };
+  expect(host.update({ ...input, expectedAutomation: origin })).toEqual({ ok: false, reason: "association" });
+  expect(view().revision).toBe(0);
+  expect(host.update({ ...input, expectedAutomation: { ...origin, updatedAt: 32 } }).ok).toBe(true);
+  expect(view().policy.stopAt).toBe(1);
 });

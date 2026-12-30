@@ -31,6 +31,26 @@ function renderShell(extra: Partial<Parameters<typeof AppShell>[0]> = {}) {
 }
 
 describe("AppShell", () => {
+  it("预算面板打开时拦截会改变视图的快捷键，关闭后立即恢复", () => {
+    const onNewSession = vi.fn();
+    const onOpenWorkspace = vi.fn();
+    const onOpenSearch = vi.fn();
+    renderShell({ onNewSession, onOpenWorkspace, onOpenSearch });
+    const modal = render(<div role="dialog" data-budget-dialog=""><input /></div>);
+    const press = (target: HTMLElement) => {
+      for (const key of ["k", "o", "n"]) {
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true,
+          ctrlKey: key !== "k", metaKey: key === "k" });
+        expect(fireEvent(target, event)).toBe(false);
+      }
+    };
+    press(screen.getByRole("textbox"));
+    for (const open of [onNewSession, onOpenWorkspace, onOpenSearch]) expect(open).not.toHaveBeenCalled();
+    modal.unmount();
+    press(document.body);
+    for (const open of [onNewSession, onOpenWorkspace, onOpenSearch]) expect(open).toHaveBeenCalledTimes(1);
+  });
+
   it("展开时主区使用令牌描边、框阴影与 6px 左下圆角", () => {
     renderShell();
     const main = screen.getByRole("main");

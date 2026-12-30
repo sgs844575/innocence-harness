@@ -14,6 +14,7 @@ import { CapsuleRow, type CapsuleRowProps } from "./capsule/CapsuleRow";
 import { ChatDashes } from "./chat/ChatDashes";
 import { WaitingRow } from "./chat/WaitingRow";
 import { SessionCostCard } from "./chat/SessionCostCard";
+import { useChatBudget } from "./budget/chat/useChatBudget";
 import { projectChatCost } from "./chat/costPresentation";
 import { EmptyChat, ForkProgress } from "./chat/ForkNotice";
 import { HistoryRecoveryNotice, useHistoryControls } from "./chat/HistoryRecoveryNotice";
@@ -36,6 +37,7 @@ interface Props {
   historyLoading?: boolean;
   historyRecovery?: HistoryRecovery;
   sessionId?: string;
+  sessionTitle?: string;
   composerDrafts?: ComposerDrafts;
   onForkMessage?: (messageId: string) => void;
   forkPending?: boolean;
@@ -96,6 +98,7 @@ export function ChatView({
   historyLoading,
   historyRecovery,
   sessionId,
+  sessionTitle,
   composerDrafts,
   onForkMessage,
   forkPending,
@@ -244,6 +247,7 @@ export function ChatView({
     [messages, cost, isFork],
   );
   const costCardRef = useRef<HTMLElement>(null);
+  const budget = useChatBudget(t, sessionId, sessionTitle, onManageModels);
   let completedTurns = 0;
   const showEmpty = Boolean(sessionId || isFork) && !historyLoading && !historyRecovery && !streaming && messages.length === 0 && !hasPermission && !question;
 
@@ -267,7 +271,8 @@ export function ChatView({
             {/* 首内容顶部留白 24px；右上浮动胶囊已退场，不再为它预留避让空间。 */}
             <div className={showEmpty ? "hidden" : "space-y-5 pt-6"}>
               <HistoryRecoveryNotice key={sessionId} {...history.notice}>
-                {sessionCost && <SessionCostCard ref={costCardRef} t={t} cost={sessionCost} isFork={isFork} onManageModels={onManageModels} />}
+                {sessionCost && <SessionCostCard ref={costCardRef} t={t} cost={sessionCost} isFork={isFork}
+                  onManageModels={onManageModels} onBudget={budget?.open} />}
                 {messages.map((message) => (
                   <MessageItem
                     key={JSON.stringify([sessionId, message.id])}
@@ -376,6 +381,7 @@ export function ChatView({
             input={history.composer.inputRef} historyBlocked={history.composer.sendUnavailable?.title}
             onRecoveryApplied={onRecoveryApplied}
           />}
+          {budget?.notice}
           <Composer
             key={sessionId}
             {...history.composer}
@@ -392,12 +398,14 @@ export function ChatView({
             onManageModels={onManageModels}
             contextUsage={contextUsage}
             cost={historyRecovery ? undefined : sessionCost}
+            budgetStatus={budget?.status}
             onShowCostSummary={() => costCardRef.current?.focus()}
             visionSupported={activeModelVision(settings)}
           />
         </div>
       </div>
 
+      {budget?.dialog}
       {terminalPanel}
     </div>
   );

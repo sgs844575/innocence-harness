@@ -6,6 +6,7 @@ import {
 import { useId, useRef, type RefObject } from "react";
 import type { AutomationDefinition, AutomationRunView } from "../../../../shared/automationIpc";
 import type { AutomationControls, AutomationRunState } from "../../state/useAutomationRun";
+import { AutomationBudgetHint, useAutomationBudgetActions, type ShowBudget } from "../budget/jobs/AutomationBudgetActions";
 import { Switch } from "../ui/Switch";
 import { activeRun, capped, matches, missingTarget, runCount, trialIssue, triggerInfo, type Filter } from "./automationListModel";
 import type { AutomationTranslate } from "./contracts";
@@ -21,6 +22,7 @@ interface Props {
   onBack: () => void;
   create: (generate: boolean) => void;
   action: (name: RowAction, item: AutomationDefinition, source: HTMLElement) => void;
+  showBudget: ShowBudget;
   search: ListFilter;
   changeSearch: (next: ListFilter) => void;
   scroll: RefObject<HTMLDivElement | null>;
@@ -61,7 +63,7 @@ export function TrialFeedback({ t, item, run, sessions }: {
   </div>;
 }
 
-function Row({ t, item, catalog, controls, action }: Pick<Props, "t" | "catalog" | "controls" | "action"> & {
+function Row({ t, item, catalog, controls, action, showBudget }: Pick<Props, "t" | "catalog" | "controls" | "action" | "showBudget"> & {
   item: AutomationDefinition;
 }) {
   const { id, name, enabled, latestRun } = item;
@@ -75,6 +77,7 @@ function Row({ t, item, catalog, controls, action }: Pick<Props, "t" | "catalog"
   const active = activeRun(item, run);
   const feedback = catalog.feedback.get(id);
   const busy = writing(feedback);
+  const budget = useAutomationBudgetActions(t, item, sessions.targets, showBudget, busy);
   const locked = busy || catalog.refreshing.has(id) || catalog.phase !== "ready";
   const reason = trialIssue(item, sessions, run);
   const missing = missingTarget(item, sessions);
@@ -123,8 +126,11 @@ function Row({ t, item, catalog, controls, action }: Pick<Props, "t" | "catalog"
       <i aria-hidden />
       <span>{runCount(item, t)}</span>
     </div>
-    {hint && <div className={"auto-hint" + (limited || missing ? " auto-warn" : "")}>{label(hint)}</div>}
-    <div className="auto-foot">
+    {budget?.notice}
+    {hint && <div className={"auto-hint" + (limited || missing ? " auto-warn" : "")}>
+      {hint === "limitAdvice" && budget ? t("budget.jobs.noMore") : label(hint)}
+    </div>}
+    <div className="auto-foot" data-with-budget={budget ? "" : undefined}>
       <button type="button" className="auto-btn auto-latest" aria-label={history} title={history}
         data-focus="history" aria-description={latestRun ? label(active ? "inProgress" : "latestStatus") : undefined}
         onClick={on("history")}>
@@ -137,6 +143,7 @@ function Row({ t, item, catalog, controls, action }: Pick<Props, "t" | "catalog"
         <span className="auto-history-text">· {label("history")}</span><ChevronRight size={13} aria-hidden />
       </button>
       <div className="grow" />
+      {budget?.control}
       <button type="button" className="auto-btn auto-ghost" disabled={busy}
         aria-label={title("editShort")} title={title("editShort")} onClick={on("edit")}>
         <Pencil size={15} aria-hidden />{label("editShort")}
@@ -149,11 +156,11 @@ function Row({ t, item, catalog, controls, action }: Pick<Props, "t" | "catalog"
     {feedback && !busy && <div id={describe} className="auto-row-note auto-failed" role="alert">
       <CircleAlert size={15} aria-hidden />{label(feedback)}
     </div>}
-    <TrialFeedback item={item} run={run} sessions={sessions} t={t} />
+    {!budget?.notice && <TrialFeedback item={item} run={run} sessions={sessions} t={t} />}
   </li>;
 }
 
-export function AutomationList({ t, controls, catalog, onBack, create, action, search, changeSearch, scroll }: Props) {
+export function AutomationList({ t, controls, catalog, onBack, create, action, showBudget, search, changeSearch, scroll }: Props) {
   const { rows, phase } = catalog;
   const { sessions } = controls;
   const { filter, query } = search;
@@ -203,6 +210,7 @@ export function AutomationList({ t, controls, catalog, onBack, create, action, s
             <Plus size={15} aria-hidden />{label("new")}</button>
         </div>}
         {rows.length > 0 && <>
+          <AutomationBudgetHint t={t} />
           <div className="auto-filters">
             <div role="group" aria-label={label("filter")}>
               {filters.map((key) => <button key={key} type="button" className="auto-btn"
@@ -226,7 +234,8 @@ export function AutomationList({ t, controls, catalog, onBack, create, action, s
           {sessions.phase === "loading" && <p role="status">{t("automation.loadingTargets")}</p>}
           {sessions.phase === "ready" && !sessions.targets.length && <p role="status">{t("automation.noTargets")}</p>}
           {visible.length > 0 ? <ul className="auto-tasks">
-            {visible.map((item) => <Row key={item.id} item={item} t={t} catalog={catalog} controls={controls} action={action} />)}
+            {visible.map((item) => <Row key={item.id} item={item} t={t} catalog={catalog} controls={controls}
+              action={action} showBudget={showBudget} />)}
           </ul> : <div className="auto-zero">
             <SearchX size={24} aria-hidden /><strong>{label("notFound")}</strong>
             <button type="button" className="auto-btn auto-secondary"

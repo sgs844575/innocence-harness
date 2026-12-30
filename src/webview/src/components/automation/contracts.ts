@@ -14,6 +14,7 @@ export interface AutomationJump {
 export interface AutomationViewProps {
   t: AutomationTranslate;
   onBack: () => void;
+  onManageModels?: () => void;
   initialHistoryId?: string;
   guardRef?: AutomationGuardRef;
   onNavigate?: (jump: AutomationJump) => void;

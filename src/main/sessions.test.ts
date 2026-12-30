@@ -1,14 +1,15 @@
 // Session store persistence: index round-trips, retitle/reorder rules,
 // transcript hydration and deletion — all against a temp dir, no electron.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   adoptMessageId,
   appendMessage,
   createSession,
   deleteSession,
+  forkSession,
   initSessionStore,
   insertAutomationTurn,
   placeSteeredInput,
@@ -22,6 +23,7 @@ import {
 import { appendSubagentHistoryEvent, subagentHistoryFile } from "./subagentHistoryStore";
 import { readSessionMetaPrefix, sessionFileInTree, sessionsRoot } from "./sessionFiles";
 import { encodeSessionMeta } from "@innocenceharness/harness-electron";
+import * as scratch from "./sessionScratch";
 import { appendText, messageText } from "../shared/ipc";
 
 let dir: string;
@@ -551,4 +553,95 @@ describe("message parts helpers", () => {
     expect(parts).toHaveLength(2);
     expect(messageText(parts)).toBe("x");
   });
+});
+
+it("无项目后台会话初建即绑定自己的临时目录，重建索引后不回退到其他项目", () => {
+  const home = vi.spyOn(os, "homedir").mockReturnValue(dir);
+  try {
+    const session = createSession({ title: "Background", bindScratch: true });
+    const root = path.join(dir, ".innocence", "tmp", session.id);
+    expect(session.workspaceRoot).toBe(root);
+    expect(readdirSync(root)).toEqual([]);
+    writeFileSync(path.join(dir, "sessions.json"), "[]", "utf8");
+    initSessionStore(dir);
+    expect(listSessions().find(({ id }) => id === session.id)?.workspaceRoot).toBe(root);
+    expect(createSession({ workspaceRoot: "D:/other" }).workspaceRoot).toBe("D:/other");
+    expect(createSession().workspaceRoot).toBe("");
+  } finally {
+    home.mockRestore();
+  }
+});
+
+it.each(["fork", "child", "empty", "output"])("删除后台会话保留仍共享的目录或已有产物 %s", async usage => {
+  const home = vi.spyOn(os, "homedir").mockReturnValue(dir);
+  const cleanup = vi.spyOn(scratch, "removeSessionScratchDir");
+  try {
+    const owner = createSession({ title: "Job", bindScratch: true });
+    const root = owner.workspaceRoot!;
+    const folder = usage === "child" ? path.join(root, "project") : root;
+    if (usage === "child") mkdirSync(folder);
+    const file = path.join(folder, "keep.txt");
+    if (usage !== "empty") writeFileSync(file, "keep", "utf8");
+    const peer = usage === "fork" ? await forkSession(owner.id) :
+      usage === "output" ? undefined : createSession({ workspaceRoot: folder });
+    if (usage !== "output") expect(peer?.workspaceRoot).toBe(folder);
+    initSessionStore(dir);
+    deleteSession(owner.id);
+    await cleanup.mock.results[0]?.value;
+    expect(existsSync(folder)).toBe(true);
+    if (peer) expect(listSessions().find((s) => s.id === peer.id)?.workspaceRoot).toBe(folder);
+    if (usage !== "empty") expect(readFileSync(file, "utf8")).toBe("keep");
+  } finally {
+    cleanup.mockRestore();
+    home.mockRestore();
+  }
+});
+
+it("缓存命中时被清空的工作区不能让删除操作损坏实际绑定的产物", async () => {
+  const home = vi.spyOn(os, "homedir").mockReturnValue(dir);
+  const cleanup = vi.spyOn(scratch, "removeSessionScratchDir");
+  try {
+    const owner = createSession({ bindScratch: true });
+    const keep = path.join(owner.workspaceRoot!, "saved.txt");
+    writeFileSync(keep, "saved", "utf8");
+    initSessionStore(dir);
+    const [entry] = indexEntries() as Array<{ workspaceRoot: string; verified: unknown }>;
+    expect(entry?.verified).toBeTruthy();
+    writeFileSync(path.join(dir, "sessions.json"), JSON.stringify([{ ...entry, workspaceRoot: "" }]), "utf8");
+    initSessionStore(dir);
+    expect(listSessions()[0]?.workspaceRoot ?? "").toBe("");
+    deleteSession(owner.id);
+    await cleanup.mock.results[0]?.value;
+    expect(readFileSync(keep, "utf8")).toBe("saved");
+  } finally {
+    cleanup.mockRestore();
+    home.mockRestore();
+  }
+});
+
+it.each([true, false])("共用目录的绑定仅存在于同伴转录时保留目录，分叉=%s", async fork => {
+  const home = vi.spyOn(os, "homedir").mockReturnValue(dir);
+  const cleanup = vi.spyOn(scratch, "removeSessionScratchDir");
+  try {
+    const owner = createSession({ bindScratch: fork });
+    const root = fork ? owner.workspaceRoot! : (await scratch.ensureSessionScratchDir(owner.id))!;
+    const peer = fork ? (await forkSession(owner.id))! : createSession({ workspaceRoot: root });
+    if (!fork) writeFileSync(path.join(root, "shared.txt"), "safe", "utf8");
+    initSessionStore(dir);
+    const cache = indexEntries() as Array<{ id: string; workspaceRoot: string; verified: unknown }>;
+    expect(cache.find((row) => row.id === peer.id)?.verified).toBeTruthy();
+    const stale = cache.map((row) => row.id === peer.id ? { ...row, workspaceRoot: "" } : row);
+    writeFileSync(path.join(dir, "sessions.json"), JSON.stringify(stale), "utf8");
+    initSessionStore(dir);
+    listMessages(owner.id);
+    deleteSession(owner.id);
+    await cleanup.mock.results[0]?.value;
+    listMessages(peer.id);
+    expect(listSessions()[0]?.workspaceRoot).toBe(root);
+    expect(existsSync(root)).toBe(true);
+    if (!fork) expect(readFileSync(path.join(root, "shared.txt"), "utf8")).toBe("safe");
+  } finally {
+    cleanup.mockRestore();
+    home.mockRestore();
+  }
 });

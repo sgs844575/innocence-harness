@@ -1,4 +1,8 @@
 {
+  "background.title": "Background · {title}",
+  "background.done": "Background job complete",
+  "background.blocked": "Background job needs input",
+  "background.failed": "Background job failed",
   "menu.app.name": "InnocenceHarness",
   "menu.file": "File",
   "menu.file.newSession": "New Session",

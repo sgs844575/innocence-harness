@@ -1,5 +1,5 @@
 import { forwardRef } from "react";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, Wallet } from "lucide-react";
 import type { SessionCostEstimate } from "../../../../shared/ipc";
 import { coveredTurnsText, sessionCostAmount, translateCost } from "./costPresentation";
 
@@ -11,7 +11,8 @@ export const SessionCostCard = forwardRef<HTMLElement, {
   cost: SessionCostEstimate;
   isFork?: boolean;
   onManageModels?: () => void;
-}>(function SessionCostCard({ t, cost, isFork = false, onManageModels }, ref): React.JSX.Element {
+  onBudget?: () => void;
+}>(function SessionCostCard({ t, cost, isFork = false, onManageModels, onBudget }, ref): React.JSX.Element {
   const amount = translateCost(t, sessionCostAmount(cost));
   const empty = cost.totalTurns === 0;
   return (
@@ -38,6 +39,12 @@ export const SessionCostCard = forwardRef<HTMLElement, {
         >
           <span className="truncate">{t("cost.manageModels")}</span>
           <ArrowUpRight aria-hidden className="size-(--icon-size-xs) shrink-0" strokeWidth={1.5} />
+        </button>
+      )}
+      {onBudget && (
+        <button type="button" className="chat-budget-action mt-(--space-2)" onClick={onBudget}
+          aria-haspopup="dialog" data-budget-action="" data-testid="budget-summary">
+          <Wallet aria-hidden size={14} strokeWidth={1.5} />{t("budget.chat.title")}
         </button>
       )}
     </section>

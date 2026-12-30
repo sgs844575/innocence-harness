@@ -4,12 +4,13 @@ import {
   type BudgetStorage, type BudgetView, type ModelCallGate, type ModelCallReceipt,
 } from "@innocenceharness/harness-budget";
 import { resolveActive, type HarnessSettings, type RuntimeSendRequest } from "@innocenceharness/harness-electron";
-import type { BudgetChange, BudgetFailure, BudgetResult, BudgetTarget, BudgetUpdateRequest } from "../shared/budgetIpc";
+import type { BudgetAutomationCheck, BudgetChange, BudgetFailure, BudgetResult, BudgetTarget, BudgetUpdateRequest } from "../shared/budgetIpc";
 
 interface BudgetPorts {
   storage(): BudgetStorage;
   sessionCreatedAt(id: string): number | undefined;
   automationCreatedAt(id: string): number | undefined;
+  matchesAutomation?(check: BudgetAutomationCheck, target: BudgetTarget): boolean;
   settings(): HarnessSettings;
   closing(): boolean;
   changed(event: BudgetChange): void;
@@ -20,6 +21,14 @@ const background: BudgetScope = { kind: "background", id: "all", createdAt: 0 };
 const targetOf = (scope: BudgetScope): BudgetTarget => scope.kind === "background" ? { kind: scope.kind }
   : { kind: scope.kind, id: scope.id };
 const failure = (error: unknown): BudgetFailure => error instanceof BudgetError ? error.reason : "storage";
+
+function blockedSource(scopes: BudgetScope[], started: boolean): BudgetChange["source"] {
+  const sessionId = scopes.find(scope => scope.kind === "session")?.id;
+  const owner = scopes.find(scope => scope.kind !== "session");
+  if (!sessionId || !owner) return;
+  if (owner.kind === "background") return { kind: "background", sessionId };
+  return { kind: "automation", id: owner.id, sessionId, started };
+}
 
 function priceOf(settings: HarnessSettings): BudgetPrice {
   const { activeProfileId: providerId, activeModel: modelId } = settings;
@@ -42,7 +51,7 @@ function summary(view: BudgetView): BudgetResult {
 /** 应用根只在首次使用时读取。宿主捕获运行归属，传给模型层的端口不携带配置或路径。 */
 export function createBudgetHost(ports: BudgetPorts) {
   const context = new AsyncLocalStorage<BudgetScope[]>();
-  const reported = new Map<string, BudgetFailure>();
+  const reported = new Map<string, string>();
   let service: BudgetService | undefined;
   let storage: BudgetStorage | undefined;
   let moving = false;
@@ -86,8 +95,9 @@ export function createBudgetHost(ports: BudgetPorts) {
     return scope;
   }
 
-  function blocked(scopes: BudgetScope[], price: BudgetPrice, error: unknown) {
+  function blocked(scopes: BudgetScope[], price: BudgetPrice, error: unknown, stage: "request" | "trial" | "wake" = "request") {
     const original = failure(error);
+    const source = blockedSource(scopes, stage === "request");
     for (const scope of scopes) {
       let reason = original;
       if (service && reason !== "storage" && reason !== "disabled") {
@@ -96,19 +106,21 @@ export function createBudgetHost(ports: BudgetPorts) {
       }
       const target = targetOf(scope);
       const key = JSON.stringify(target);
-      if (reported.get(key) === reason) continue;
+      // 周期性预检不要反复打扰；另一笔后台作业、临时目标或实际调用各自反馈。
+      const notice = JSON.stringify([reason, source, scope.createdAt]);
+      if (stage === "wake" && reported.get(key) === notice) continue;
       if (reported.size >= 256) reported.clear();
-      reported.set(key, reason);
-      notify({ target, event: "blocked", reason });
+      reported.set(key, notice);
+      notify({ target, event: "blocked", reason, ...(source && { source }) });
     }
   }
 
-  function check(scopes: BudgetScope[]) {
+  function check(scopes: BudgetScope[], trial: boolean) {
     const settings = ports.settings();
     if (resolveActive(settings).kind === "mock") return;
     const price = priceOf(settings);
     try { current().check(scopes, price); }
-    catch (error) { blocked(scopes, price, error); throw new BudgetError("disabled"); }
+    catch (error) { blocked(scopes, price, error, trial ? "trial" : "wake"); throw new BudgetError("disabled"); }
   }
 
   /** 队列中的请求保存自己的范围，模型下一步使用当时已提交的单价。 */
@@ -184,8 +196,8 @@ export function createBudgetHost(ports: BudgetPorts) {
   return {
     bind, gate, available,
     canTransfer,
-    checkRun(id: string, createdAt: number, sessionId: string) {
-      check([sessionScope(sessionId), { kind: "automation", id, createdAt }]);
+    checkRun(id: string, createdAt: number, sessionId: string, trigger?: "manual" | "schedule" | "idle") {
+      check([sessionScope(sessionId), { kind: "automation", id, createdAt }], trigger === "manual");
     },
     get(target: BudgetTarget): BudgetResult {
       try {
@@ -196,10 +208,12 @@ export function createBudgetHost(ports: BudgetPorts) {
     update(request: BudgetUpdateRequest): BudgetResult {
       try {
         if (!request || typeof request !== "object" || Array.isArray(request) ||
-            Object.keys(request).some((key) => !["target", "expectedRevision", "policy", "action"].includes(key))) {
+            Object.keys(request).some((key) => !["target", "expectedRevision", "policy", "action", "expectedAutomation"].includes(key))) {
           return { ok: false, reason: "invalid" };
         }
-        const { target, ...input } = request;
+        const { target, expectedAutomation, ...input } = request;
+        if (expectedAutomation !== undefined && !ports.matchesAutomation?.(expectedAutomation, target))
+          return { ok: false, reason: "association" };
         const scope = scopeFor(target);
         return scope ? summary(current().update(scope, input)) : { ok: false, reason: "missing" };
       } catch (error) { return { ok: false, reason: failure(error) }; }
