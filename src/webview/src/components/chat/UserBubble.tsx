@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Check, Copy, Pencil, X } from "lucide-react";
-import { attachmentPartsOf, messageText, type ChatMessage } from "../../../../shared/ipc";
+import { attachmentPartsOf, messageText, type ChatMessage, type ModelInfo } from "../../../../shared/ipc";
+import { isScannedPdf, scanBlock, scanErrorKey } from "../../lib/scannedPdf";
 import type { SearchHit } from "../../../../shared/sessionSearchIpc";
 import { AttachmentStrip } from "../composer/AttachmentChips";
 import { MessageForkMenu } from "./MessageForkMenu";
@@ -14,6 +15,7 @@ export function UserBubble({
   message,
   searchHit,
   canEdit,
+  editModel,
   onEditSend,
   onForkMessage,
   forkPending,
@@ -23,7 +25,8 @@ export function UserBubble({
   message: ChatMessage;
   searchHit?: SearchHit;
   canEdit: boolean;
-  onEditSend?: (text: string) => void;
+  editModel?: ModelInfo;
+  onEditSend?: (text: string) => void | Promise<void>;
   onForkMessage?: (messageId: string) => void;
   forkPending?: boolean;
   forkRunning?: boolean;
@@ -41,6 +44,11 @@ export function UserBubble({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text);
   const areaRef = useRef<HTMLTextAreaElement>(null);
+  const [checking, setChecking] = useState(false);
+  const [issue, setIssue] = useState<string>();
+  const scanned = attachmentParts.some(isScannedPdf);
+  const blocked = editing && scanned ? scanBlock(draft, attachmentParts, editModel) : undefined;
+  const disabled = !canEdit || checking || !!blocked || (!draft.trim() && !scanned);
 
   useEffect(() => {
     if (editing) {
@@ -54,12 +62,23 @@ export function UserBubble({
 
   const submit = (): void => {
     const next = draft.trim();
-    if (!next) return;
+    if (disabled) return;
+    if (scanned) {
+      setChecking(true);
+      setIssue(undefined);
+      void Promise.resolve().then(() => onEditSend?.(next))
+        .then(() => setEditing(false))
+        .catch(error => { setIssue(scanErrorKey(error)); areaRef.current?.focus(); })
+        .finally(() => setChecking(false));
+      return;
+    }
     setEditing(false);
     onEditSend?.(next);
   };
 
   const cancel = (): void => {
+    if (checking) return;
+    setIssue(undefined);
     setDraft(text);
     setEditing(false);
   };
@@ -68,13 +87,15 @@ export function UserBubble({
     <div className="rise-in group/user-row flex flex-col items-end">
       {editing ? (
         <div className="flex w-full max-w-xl flex-col gap-2">
-          {attachmentParts.length > 0 && <AttachmentStrip parts={attachmentParts} match={attachment} />}
+          {attachmentParts.length > 0 && <AttachmentStrip t={t} parts={attachmentParts} match={attachment} />}
           <textarea
             ref={areaRef}
+            readOnly={checking}
             value={draft}
             rows={Math.min(8, draft.split("\n").length + 1)}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => { setIssue(undefined); setDraft(event.target.value); }}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return;
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 submit();
@@ -87,13 +108,14 @@ export function UserBubble({
             aria-label={t("chat.edit")}
             className="scrollbar-thin w-full resize-none rounded-xl border border-(--color-border-hover) bg-(--color-surface) px-4 py-3 leading-relaxed outline-none text-(--color-foreground)"
           />
+          {(blocked || issue) && <div role="alert" className="text-(length:--font-size-small) text-(--color-tool-err)">{t(blocked ?? issue!)}</div>}
           {/* 编辑动作行：发送图标钮确认重发（与输入卡发送钮同图标）、取消图标钮退出。 */}
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               aria-label={t("chat.edit.send")}
               title={t("chat.edit.send")}
-              disabled={!draft.trim()}
+              disabled={disabled}
               onClick={submit}
               className="grid size-7 place-items-center rounded-md border border-(--color-border) bg-(--color-raised) text-(--color-foreground) hover:bg-(--color-hover) disabled:opacity-40"
             >
@@ -102,6 +124,7 @@ export function UserBubble({
             <button
               type="button"
               aria-label={t("chat.edit.cancel")}
+              disabled={checking}
               title={t("chat.edit.cancel")}
               onClick={cancel}
               className="grid size-7 place-items-center rounded-md text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground)"
@@ -111,8 +134,8 @@ export function UserBubble({
           </div>
         </div>
       ) : (
-        <div className="flex max-w-xl flex-col gap-2 rounded-xl rounded-tr-[2px] border border-(--color-border) bg-(--color-surface) px-4 py-3 leading-relaxed whitespace-pre-wrap break-words text-(--color-foreground)">
-          <AttachmentStrip parts={attachmentParts} match={attachment} />
+        <div className="flex max-w-[min(100%,36rem)] flex-col gap-2 rounded-xl rounded-tr-[2px] border border-(--color-border) bg-(--color-surface) px-4 py-3 leading-relaxed whitespace-pre-wrap break-words text-(--color-foreground)">
+          <AttachmentStrip t={t} parts={attachmentParts} match={attachment} />
           {searchHit && offset !== undefined ? <span><SearchText hit={searchHit} text={text} offset={offset} /></span> : text}
         </div>
       )}

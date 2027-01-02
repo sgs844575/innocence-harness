@@ -9,6 +9,7 @@ import type {
 } from "../../../shared/ipc";
 import { attachmentPartsOf } from "../../../shared/ipc";
 import { api, hasBridge } from "../lib/ipc";
+import { isScannedPdf, scanErrorKey, type Translate } from "../lib/scannedPdf";
 import { initialChatStreamState, reduceChatStream, type ChatStreamState } from "./chatStream";
 import { useRequestCards, type ReplayRequest } from "../components/pendingRequests/cards/useRequestCards";
 import { useChatHistory, type HistoryRecovery } from "./useChatHistory";
@@ -24,8 +25,7 @@ export interface ChatStreamController extends ChatStreamState {
   historyLoading: boolean;
   historyRecovery?: HistoryRecovery;
   send: (text: string, attachments?: AttachmentPart[]) => Promise<void>;
-  /** 编辑重发（替换语义）：乐观截断被编辑消息起的历史并重发新文本；
-   *  失败时回读存储恢复截断前的真态。 */
+  /** 编辑重发。扫描件先等待宿主确认，再替换历史；其他消息先乐观替换。 */
   resend: (messageId: string, text: string) => Promise<void>;
   stop: () => Promise<void>;
   respondPermission: (
@@ -54,11 +54,13 @@ function sendErrorDetail(error: unknown): string | undefined {
 }
 
 export function useChatStream({
+  t,
   activeId,
   ensureSessionForSend,
   onError,
   permissionLifecycle,
 }: {
+  t?: Translate;
   activeId: string | null;
   ensureSessionForSend: () => Promise<string>;
   /** App 级共享所有者；独立调用方使用 hook 内的局部所有者。 */
@@ -131,8 +133,9 @@ export function useChatStream({
       let sessionId: string;
       try {
         sessionId = await ensureSessionForSend();
-      } catch {
+      } catch (cause) {
         onError("createSession");
+        if (attachments.some(isScannedPdf)) throw cause;
         return;
       }
       // 从落地页进入刚创建的会话属于同次发送。离开再返回则不能接纳旧界面的回执。
@@ -158,12 +161,12 @@ export function useChatStream({
         // 调用方重抛——输入卡据此恢复文本与附件草稿（规格 §7 不丢用户选择）。
         if (visible()) {
           dispatch({ type: "send-failed", messageId: id });
-          onError("sendMessage", sendErrorDetail(error));
+          onError("sendMessage", attachments.some(isScannedPdf) ? t?.(scanErrorKey(error)) : sendErrorDetail(error));
         }
         throw error;
       }
     },
-    [ensureSessionForSend, onError, historyRecovery],
+    [ensureSessionForSend, onError, historyRecovery, t],
   );
 
   const stop = useCallback(async () => {
@@ -180,33 +183,38 @@ export function useChatStream({
     async (messageId: string, text: string) => {
       if (historyRecovery) return;
       const content = text.trim();
-      if (!content) return;
       // 编辑重发保留被编辑消息的附件（替换文本、保留图片）：乐观气泡与
       // 主进程落账同一形状（[text, ...attachments]）。
       const beforeResend = stateRef.current.messages;
       const attachments = attachmentPartsOf(beforeResend.find((m) => m.id === messageId)?.parts ?? []);
+      const scan = attachments.some(isScannedPdf);
+      if (!content && !scan) return;
+      const start = visit.current;
       let sessionId: string;
       try {
         sessionId = await ensureSessionForSend();
-      } catch {
+      } catch (cause) {
         onError("createSession");
+        if (scan) throw cause;
         return;
       }
+      if (scan && (visit.current !== start || activeIdRef.current !== sessionId)) return;
       const id = userMessageId();
-      dispatch({
-        type: "resend-local",
-        messageId,
-        message: {
-          id,
-          role: "user",
-          parts: [{ type: "text" as const, text: content }, ...attachments],
-          createdAt: Date.now(),
-        },
-      });
+      const message = {
+        id, role: "user" as const,
+        parts: [...(content ? [{ type: "text" as const, text: content }] : []), ...attachments],
+        createdAt: Date.now(),
+      };
+      // 扫描件只有在宿主核对原件、页图和实际模型后才替换编辑框，拒绝时仍可继续编辑。
+      if (!scan) dispatch({ type: "resend-local", messageId, message });
       try {
-        await api.resendMessage(sessionId, messageId, content, id);
+        const reply = await api.resendMessage(sessionId, messageId, content, id);
+        if (scan && visit.current === start && activeIdRef.current === sessionId) {
+          dispatch({ type: "resend-local", messageId, message, acceptedReplyId: reply.messageId });
+        }
         if (activeIdRef.current === sessionId) markRewritten();
-      } catch {
+      } catch (cause) {
+        if (scan) throw cause;
         // 截断已被主进程拒绝（运行中/任务绑定/未知消息）：提示并回读存储，
         // 恢复截断前的真态，避免乐观 UI 与存储分叉。
         onError("resendFailed");

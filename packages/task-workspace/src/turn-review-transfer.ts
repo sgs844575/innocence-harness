@@ -22,8 +22,8 @@ async function entries(root: string, name: string) {
 }
 
 /** 先固定完整清单及其所有引用。对象目录中的孤立、临时文件不属于迁移内容。 */
-async function inventory(root: string, key: string) {
-  requireValid((await bytes(root, key + "/owner", 64)).toString() === key);
+async function inventory(root: string, key: string, owner = key) {
+  requireValid((await bytes(root, key + "/owner", 64)).toString() === owner);
   const names = await entries(root, key + "/checkpoints");
   requireValid(names.length <= LIMITS.maxSnapshots + LIMITS.maxExpired + 1);
   const snapshots = [];
@@ -32,7 +32,7 @@ async function inventory(root: string, key: string) {
     requireValid(/^[a-f0-9]{64}\.json$/.test(name));
     const input = (await bytes(root, key + "/checkpoints/" + name, MAX_MANIFEST_BYTES)).toString();
     const data = JSON.parse(input);
-    requireValid(sha256Hex(data.taskId) === key && JSON.stringify(data, null, 2) === input);
+    requireValid(sha256Hex(data.taskId) === owner && JSON.stringify(data, null, 2) === input);
     const snapshot = validateCheckpoint(data, name.slice(0, -5), data.taskId);
     requireValid(!sequences.has(snapshot.sequence));
     sequences.add(snapshot.sequence);
@@ -44,8 +44,14 @@ async function inventory(root: string, key: string) {
   return { snapshots, version, objects };
 }
 
+async function identity(directory: string) {
+  const stat = await fs.lstat(directory, { bigint: true });
+  requireValid(stat.isDirectory() && !stat.isSymbolicLink());
+  return [stat.dev, stat.ino, stat.birthtimeNs].join("/");
+}
+
 /** 已有目标必须是同一归属的静止库。无法确认的内容不能随替换被移除。 */
-async function inspectTarget(root: string, key: string) {
+async function inspectTarget(root: string, key: string, owner = key) {
   let names: string[];
   try {
     names = await entries(root, key);
@@ -53,12 +59,13 @@ async function inspectTarget(root: string, key: string) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
-  if (!names.length) return true;
+  const id = await identity(path.join(root, key));
+  if (!names.length) return id;
   requireValid(names.every((n) => ["owner", "temp", "locks", "objects", "checkpoints"].includes(n)));
   for (const dir of ["temp", "locks"]) {
     if (names.includes(dir)) requireValid(!(await entries(root, key + "/" + dir)).length);
   }
-  const { objects, snapshots } = await inventory(root, key);
+  const { objects, snapshots, version } = await inventory(root, key, owner);
   for (const snapshot of snapshots) {
     await verifyDecisions(snapshot, (hash) => bytes(root, key + "/objects/" + hash, objects.get(hash)!));
   }
@@ -66,11 +73,13 @@ async function inspectTarget(root: string, key: string) {
     requireValid(validHash(name) && objects.has(name));
     requireValid(sha256Bytes(await bytes(root, key + "/objects/" + name, objects.get(name)!)) === name);
   }
-  return true;
+  return id + "/" + version;
 }
 
-/** 按会话替换而不混合新旧序号。安装失败时恢复旧目录，源根始终只读。 */
-export async function copyTurnReviewArchive(source: string, target: SecureStorage, key: string) {
+type Defer = (settle: (published: boolean) => Promise<void>) => void;
+
+/** 按会话替换而不混合新旧序号。根迁移时由外层在确认指针归属后才处置旧档。 */
+export async function copyTurnReviewArchive(source: string, target: SecureStorage, key: string, defer?: Defer) {
   requireValid(validHash(key));
   const snapshot = await inventory(source, key);
   const recheck = async () => {
@@ -96,6 +105,7 @@ export async function copyTurnReviewArchive(source: string, target: SecureStorag
       await target.writeFileAtomic(relative + "/checkpoints/" + item.checkpointId + ".json", JSON.stringify(item, null, 2));
     }
     const existing = await inspectTarget(target.root, key);
+    const incoming = await identity(staged) + "/" + snapshot.version;
     await recheck();
     if (existing) await fs.rename(current, backup);
     try {
@@ -105,7 +115,25 @@ export async function copyTurnReviewArchive(source: string, target: SecureStorag
       if (existing) await fs.rename(backup, current);
       throw error;
     }
-    if (existing) await fs.rm(backup, { recursive: true, force: true, maxRetries: 3 });
+    if (existing && defer) {
+      // 外层明确未发布才撤回。任一侧被替换或改写时原地保留，不清理未知文件。
+      defer(async (published) => {
+        requireValid(await inspectTarget(target.root, relative + "-previous", key) === existing);
+        requireValid(await inspectTarget(target.root, key) === incoming);
+        if (published) {
+          await fs.rm(backup, { recursive: true, maxRetries: 3 });
+          return;
+        }
+        await fs.rename(current, staged);
+        try {
+          await fs.rename(backup, current);
+        } catch (error) {
+          await fs.rename(staged, current);
+          throw error;
+        }
+        await fs.rm(staged, { recursive: true, maxRetries: 3 });
+      });
+    } else if (existing) await fs.rm(backup, { recursive: true, force: true, maxRetries: 3 });
   } finally {
     if (!installed) await fs.rm(staged, { recursive: true, force: true, maxRetries: 3 });
   }

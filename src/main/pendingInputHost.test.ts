@@ -3,6 +3,8 @@ import path from "node:path";
 import os from "node:os";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import { FsContentStore } from "@innocenceharness/attachment-node";
+import { PDFDocument } from "@napi-rs/canvas";
+import { importAttachmentFromBytes, renderScannedPage } from "./attachments";
 import type { RuntimeSendRequest } from "@innocenceharness/harness-electron";
 import { createPendingInputHost } from "./pendingInputHost";
 import * as sessions from "./sessions";
@@ -30,7 +32,7 @@ afterEach(async () => {
 function launch() {
   const turns: RuntimeSendRequest[] = [];
   const done: (() => void)[] = [];
-  const state = { busy: true, vision: true, background: false, beforeAppend: () => {}, taskId: "", routeId: "main", unavailable: false, recoverable: true, steer: false };
+  const state = { busy: true, vision: true, maxInput: 4096, background: false, beforeAppend: () => {}, taskId: "", routeId: "main", unavailable: false, recoverable: true, steer: false };
   const returned = vi.fn();
   const publish = vi.fn();
   const withdrawn = vi.fn();
@@ -42,6 +44,7 @@ function launch() {
     running: () => state.busy,
     unavailable: () => state.unavailable,
     vision: () => state.vision,
+    inputLimits: () => ({ maxInput: state.maxInput, inputImage: state.vision }),
     nextId: () => "msg_" + ++seq,
     mode: () => state.steer ? "steer" : "queue",
     publish, changed, returned,
@@ -209,6 +212,51 @@ it("原附件和模型能力分别核对，不泄露对象键，不改变恢复�
   expect(app.turns).toHaveLength(0);
   expect(await app.host.list(sessionId)).toMatchObject({ ok: true, items: [{ version, reason: "missing" }] });
 });
+
+it("页图投递前重新核对实际输入上限和能力，失败保留原件、文本、已选页，重启后可显式重试", async () => {
+  const pdf = new PDFDocument();
+  for (const color of ["red", "blue", "green", "black"]) {
+    const page = pdf.beginPage(220, 160);
+    page.fillStyle = color;
+    page.fillRect(0, 0, 220, 160);
+    pdf.endPage();
+  }
+  const { part } = await importAttachmentFromBytes("plan.pdf", pdf.close());
+  part.representations = await Promise.all([2, 4].map((page) => renderScannedPage(part.source, page)));
+  const app = launch();
+  app.state.maxInput = 1;
+  await expect(app.host.send(sessionId, "keep", "user", [part])).rejects.toThrow("model-input-limit");
+  expect(app.turns).toHaveLength(0);
+  expect(sessions.listMessages(sessionId)).toEqual([]);
+  app.state.maxInput = 4096;
+  await app.host.send(sessionId, "keep", "user", [part]);
+  const request = app.turns[0]!;
+  app.state.maxInput = 1;
+  expect(await request.pendingInput!.claim({ kind: "queue", workspaceRoot: workspace, turnId: request.messageId })).toBe(false);
+  app.done[0]!();
+  await app.host.settled();
+  expect(sessions.listMessages(sessionId)).toEqual([]);
+  sessions.initSessionStore(dir);
+  const next = launch();
+  next.state.busy = false;
+  next.state.vision = false;
+  const result = await next.host.list(sessionId);
+  expect(result).toMatchObject({ ok: true, items: [{
+    text: "keep", attachments: [{ name: "plan.pdf", pages: [2, 4] }], reason: "unsupported",
+  }] });
+  if (!result.ok) throw new Error("missing input");
+  const { id, version } = result.items[0]!;
+  const command = { sessionId, id, version, action: "send" as const };
+  expect(await next.host.command(command)).toEqual({ ok: false, reason: "unsupported" });
+  next.state.vision = true;
+  next.state.maxInput = 1;
+  expect(await next.host.command(command)).toEqual({ ok: false, reason: "unsupported" });
+  expect(next.turns).toHaveLength(0);
+  next.state.maxInput = 4096;
+  expect(await next.host.command(command)).toEqual({ ok: true, action: "sent" });
+  expect(next.turns[0]!.text).toEqual({ role: "user", parts: [{ type: "text", text: "keep" }, part] });
+  expect(await next.host.list(sessionId)).toEqual({ ok: true, items: [] });
+}, 30_000);
 
 it("迁移中阻止投递，迁移失败后可重试。重发切断前一个版本的所有重试", async () => {
   const { host, command, turns } = await restart();

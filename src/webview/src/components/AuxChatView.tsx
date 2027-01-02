@@ -31,10 +31,11 @@ interface Props {
 
 export function AuxChatView({ t, sessionId, onOpenSubagent, onOpenFile, permissionLifecycle, composerDrafts, settings, onPatchSettings, onManageModels, onError }: Props): React.JSX.Element {
   const chat = useChatStream({
+    t,
     activeId: sessionId,
     permissionLifecycle,
     ensureSessionForSend: () => Promise.resolve(sessionId),
-    onError,
+    onError: (kind, detail) => onError(detail ?? t(kind === "createSession" ? "chat.error.createSession" : "chat.error.sendFailed")),
   });
   const waiting = useRequestSurface({
     t, surface: "aux", sessionId, historyLoading: chat.historyLoading, onReplayRequest: chat.replayRequest,

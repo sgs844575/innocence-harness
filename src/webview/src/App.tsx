@@ -29,6 +29,7 @@ import { WorkbenchView } from "./components/workbench/WorkbenchView";
 import { SearchDialog } from "./components/SearchDialog";
 import { useSessionSearch } from "./state/useSessionSearch";
 import { FileWriteProvider } from "./state/fileWrites";
+import { useDataRootMigration } from "./components/settings/migration/useDataRootMigration";
 import { isDockDrawer } from "./state/shellLayout";
 import { ShortcutContext, useShortcutPreferences } from "./state/shortcuts";
 import { shortcutBlocked } from "./state/shortcutRouting";
@@ -190,6 +191,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
   }, [permissionLifecycle]);
 
   const chat = useChatStream({
+    t,
     activeId: sessions.activeId,
     permissionLifecycle,
     ensureSessionForSend: sessions.ensureSessionForSend,
@@ -496,14 +498,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     };
   }, [settingsViewOpen]);
 
-  // 迁移数据根：选目录 → main 落指针并重启（成功无需 UI）；失败弹错误 toast。
-  const changeDataRoot = useCallback(async () => {
-    if (!hasBridge()) return;
-    const dir = await api.pickDirectory().catch(() => null);
-    if (!dir) return;
-    const res = await api.setDataRoot(dir).catch(() => null);
-    if (!res || !res.ok) showError(t("settings.general.dataRoot.error"));
-  }, [showError, t]);
+  const migration = useDataRootMigration(settingsViewOpen && hasBridge() ? api : undefined, dataRoot, t);
 
   // 终端生效字体（显式覆盖 > 系统终端继承 > null = 沿用 --font-mono token）。
   const terminalFont = useTerminalFont(settings);
@@ -1174,7 +1169,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
                 hasBridge() ? () => void api.openExternal(ISSUES_URL).catch(() => undefined) : undefined
               }
               dataRoot={dataRoot}
-              onChangeDataRoot={() => void changeDataRoot()}
+              onChangeDataRoot={migration.pick}
               onOpenOnboarding={() => setShowOnboarding(true)}
               resolvedTheme={resolvedTheme}
             />
@@ -1246,7 +1241,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
             workspaceRoot={sessionRoot}
             onPatchSettings={patchSettings}
             onSend={(text, attachments) => chat.send(text, attachments)}
-            onEditResend={(messageId, text) => void chat.resend(messageId, text)}
+            onEditResend={(messageId, text) => chat.resend(messageId, text)}
             onStop={() => void chat.stop()}
             onPermissionRespond={(requestId, choice, options) => chat.respondPermission(requestId, choice, options)}
             onQuestionRespond={chat.respondQuestion}
@@ -1289,6 +1284,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
         <>
           <ForkNotice t={t} notice={fork.notice} />
           {requests.dialog}
+          {migration.dialog}
           {budgetMenu?.dialog}
           <SearchDialog
             t={t}

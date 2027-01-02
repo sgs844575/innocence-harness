@@ -28,6 +28,7 @@ import type { SubagentSettingsApi } from "./subagentIpc";
 import type { PluginCatalogApi } from "./pluginCatalogIpc";
 import type { SessionSearchApi } from "./sessionSearchIpc";
 import type { FileWritesApi } from "./fileWrites";
+import type { DataRootPreview, DataRootResult } from "./dataRootMigration";
 import type { ShortcutApi } from "./shortcuts";
 import type { EditorIpcApi } from "./editorIpc";
 
@@ -41,6 +42,9 @@ export const IPC = {
   appGetDataRoot: "app:get-data-root",
   /** 常规设置「数据存储位置」：目录选择对话框（取消 → null）。 */
   appPickDirectory: "app:pick-directory",
+  appPreviewDataRoot: "app:preview-data-root",
+  appCancelDataRoot: "app:cancel-data-root",
+  appCopyingDataRoot: "app:copying-data-root",
   /** 常规设置「数据存储位置」：迁移数据根并重启（失败 → ok:false 不重启）。 */
   appSetDataRoot: "app:set-data-root",
   /** 常规设置「终端字体」：生效字体解析（覆盖/系统终端探测；无 → null）。 */
@@ -79,6 +83,8 @@ export const IPC = {
   // 附件与多模态：路径/字节导入（CAS 落盘 → canonical part + 预览 DTO）。
   attachmentsImportPath: "attachments:import-path",
   attachmentsImportBytes: "attachments:import-bytes",
+  scannedPageCount: "attachments:scanned-page-count",
+  scannedPageRender: "attachments:scanned-page-render",
   /** 编辑重发（替换语义）：截断 fromMessageId 起的消息后以新文本重开一轮。 */
   chatResend: "chat:resend",
   chatStop: "chat:stop",
@@ -976,7 +982,10 @@ export interface InnocenceCodeApi extends AppUpdateApi, BudgetApi, PendingReques
   /** 目录选择对话框（数据存储位置迁移目标）；取消 → null。 */
   pickDirectory(): Promise<string | null>;
   /** 迁移数据根到 <parentDir>/.innocence 并重启；失败 → ok:false（不重启）。 */
-  setDataRoot(parentDir: string): Promise<{ ok: boolean; error?: string }>;
+  setDataRoot(parentDir: string, token: string): Promise<DataRootResult>;
+  previewDataRoot(parentDir: string): Promise<DataRootPreview>;
+  cancelDataRootPreview(): Promise<void>;
+  onDataRootCopying(listener: (token: string) => void): () => void;
   /** 终端生效字体：显式覆盖优先，其次系统终端探测；无 → null（等宽默认）。 */
   getTerminalFont(): Promise<string | null>;
   getTheme(): Promise<{ mode: ThemeMode; resolved: ResolvedTheme }>;
@@ -1106,6 +1115,8 @@ export interface InnocenceCodeApi extends AppUpdateApi, BudgetApi, PendingReques
   importAttachmentFromPath(absPath: string): Promise<AttachmentDraftDto>;
   /** 附件：按字节导入（渲染层 File：粘贴 / 拖放入 Web 内容）。 */
   importAttachmentBytes(name: string, bytes: Uint8Array): Promise<AttachmentDraftDto>;
+  getScannedPageCount(source: ContentRef): Promise<number>;
+  renderScannedPage(source: ContentRef, page: number): Promise<AttachmentRepresentation>;
   /** 外部技能发现清单（main 探测已知外部智能体目录）。 */
   discoverSkills(): Promise<DiscoveredSkillMirror[]>;
   /** 导入一条已发现的技能到用户技能根（失败抛错由调用方提示）。 */

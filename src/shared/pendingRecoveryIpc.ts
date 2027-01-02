@@ -16,7 +16,7 @@ export interface PendingInputView extends PendingRecoveryRef {
   workspaceRoot: string;
   source: "main" | "task" | "background";
   text: string;
-  attachments: { name: string; byteLength: number }[];
+  attachments: { name: string; byteLength: number; pages?: number[] }[];
   /** 无阻止原因时才提供单次发送。 */
   reason?: PendingInputReason;
 }

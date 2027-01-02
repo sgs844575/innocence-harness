@@ -91,7 +91,9 @@ import { workspaceGitGraph } from "./workspaceGitGraph";
 import { workspaceGitCommit, workspaceGitPush, workspaceGitStageAll, workspaceGitSummary } from "./workspaceCommit";
 import zhCN from "./locales/zh-CN.json";
 import enUS from "./locales/en-US.json";
-import { getDataRoot, setDataRoot } from "./dataRoot";
+import { getDataRoot } from "./dataRoot";
+import { registerDataRootMigrationIpc } from "./dataRootMigrationIpc";
+import { registerScannedPageIpc } from "./scannedPageIpc";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -209,20 +211,11 @@ export function registerIpcHandlers(): void {
 
   // 常规设置「数据存储位置」：当前/默认数据根查询、目录选择、迁移并重启。
   ipcMain.handle(IPC.appGetDataRoot, () => getDataRoot());
-  ipcMain.handle(IPC.appPickDirectory, async () => {
-    const picked = await dialog.showOpenDialog(needWindow(), {
-      properties: ["openDirectory", "createDirectory"],
-    });
-    const target = picked.filePaths[0];
-    return picked.canceled || !target ? null : target;
-  });
-  ipcMain.handle(IPC.appSetDataRoot, (_e, parentDir: string) => {
+  registerDataRootMigrationIpc(getMainWindow, () => hasRunningAgentTasks(), async (commit) => {
     const review = getTurnRestoreHost();
-    if (hasRunningAgentTasks()) return { ok: false, error: "Session busy" };
     const transition = () => review.transition(undefined, async () => {
-      pendingApprovalHost.invalidate();
       if (!budgetHost.canTransfer()) return { ok: false, error: "Budget unavailable" };
-      const result = await shortcutSettings.migrate(() => setDataRoot(parentDir));
+      const result = await shortcutSettings.migrate(() => commit(() => pendingApprovalHost.invalidate()));
       if (result.ok) await review.dispose();
       return result;
     });
@@ -332,6 +325,7 @@ export function registerIpcHandlers(): void {
 
   // 附件导入：路径（资源管理器拖放/选择器）与字节（渲染层 File：粘贴/Web 拖
   // 放）。返回 canonical part + 预览 DTO；超限/不可读抛结构化错误由渲染层提示。
+  registerScannedPageIpc(() => getMainWindow()?.webContents);
   ipcMain.handle(IPC.attachmentsImportPath, (_e, absPath: unknown) => {
     if (typeof absPath !== "string" || absPath.trim() === "") {
       throw new Error("attachments: invalid path");

@@ -14,6 +14,8 @@ export function attachmentModelKey(settings: HarnessSettings | null) {
   return JSON.stringify([
     settings?.activeProfileId, settings?.activeModel, service?.enabled, model?.inputModalities,
     model?.vision, model?.pdf, model?.audio, model?.video,
+    model?.maxInput, model?.contextWindow, model?.maxOutput, model?.reasoningTokenBudget,
+    settings?.reasoningEffort, model?.selectedReasoningEffort, Boolean(service?.apiKey?.trim() || service?.apiKeyRef),
   ]);
 }
 
@@ -28,7 +30,8 @@ export function presentItem(item: PendingInputView, t: Translate, historyBlocked
     : !warn ? "unsent" : reason === "active" || reason === "unsupported" || reason === "missing" ? "blocked" : "readOnly";
   const why = reason === "task" ? "taskWhy" : reason === "route" && item.source === "background" ? "backgroundWhy"
     : reason === "missing" && !copy ? "missingOnly" : reason;
-  const notice = why ? t("pendingRecovery." + why) : historyBlocked;
+  const notice = why === "unsupported" && item.attachments.some(file => file.pages?.length)
+    ? t("composer.attach.scanUnsupported") : why ? t("pendingRecovery." + why) : historyBlocked;
   const preview = item.text.trim().split(/\r?\n/, 1)[0] || item.attachments[0]?.name;
   return {
     copy, remove, notice, tag, preview, canSend: !warn, warning: warn && reason !== "expired",

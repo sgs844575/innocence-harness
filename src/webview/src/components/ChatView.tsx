@@ -25,7 +25,7 @@ import type { HistoryRecovery } from "../state/useChatHistory";
 import type { ComposerDrafts } from "../state/composerDrafts";
 import { useTimelineAction, useTimelineOptions } from "./chat/useTimelineOptions";
 import { useTimelineScroll } from "./chat/useTimelineScroll";
-import { activeModelVision } from "../lib/modelVision";
+import { activeInputModel, activeModelVision } from "../lib/modelVision";
 import type { ToolRowModel } from "./chat/toolRows";
 import type { TaskRowClue } from "../state/subagentRuns";
 
@@ -52,7 +52,7 @@ interface Props extends RequestCardProps {
   /** 会话项目根（输入卡 @ 文件补全数据源）。 */
   workspaceRoot?: string;
   /** 编辑重发（替换语义）：截断 messageId 起的消息并以新文本重开一轮。 */
-  onEditResend: (messageId: string, text: string) => void;
+  onEditResend: (messageId: string, text: string) => void | Promise<void>;
   onStop: () => void;
   /** 输入卡上方活动胶囊行的视图模型；明细由 App 计算后透传。 */
   activity: CapsuleRowProps["input"];
@@ -180,9 +180,9 @@ export function ChatView({
     return onSend(text, attachments);
   }, [follow, onSend]);
 
-  const handleEditResend = useCallback((messageId: string, text: string): void => {
+  const handleEditResend = useCallback((messageId: string, text: string) => {
     follow("auto");
-    onEditResend(messageId, text);
+    return onEditResend(messageId, text);
   }, [follow, onEditResend]);
 
   const { code, base, pending } = useTimelineOptions(settings, sessionId, requests, question);
@@ -240,7 +240,7 @@ export function ChatView({
                   code={code} base={base} pending={pending} byMessage={costByMessage}
                   linkedId={linkedReply?.messageId} assistantRef={selectedReply}
                   onReviewTurn={destination?.kind === "task" ? undefined : review}
-                  onForkMessage={fork} forkPending={forkPending} onEditResend={edit}
+                  onForkMessage={fork} forkPending={forkPending} onEditResend={edit} editModel={activeInputModel(settings)}
                   onContinue={showContinue ? resume : undefined} onEditCost={changeCost}
                   onOpenSubagent={agent} onOpenFile={file} />
                 </FileWriteScope>

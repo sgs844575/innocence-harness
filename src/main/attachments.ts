@@ -12,10 +12,13 @@ import {
 import {
   checkMessageAttachmentCount,
   describeAttachmentLimitError,
+  MAX_ATTACHMENT_BYTES,
+  MAX_PDF_PAGES,
   planAttachmentGc,
   type ImportedAttachment,
 } from "@innocenceharness/attachment-runtime";
 import { attachmentValidationError } from "@innocenceharness/plugin-attachments";
+import { estimateInputTokens, inputLimit, type RequestLimits } from "@innocenceharness/harness-session";
 import type { AttachmentResolver } from "@innocenceharness/harness-ai-runtime";
 import type {
   AttachmentDraftDto,
@@ -23,6 +26,7 @@ import type {
   AttachmentPreviewDto,
 } from "../shared/ipc";
 import { appDataRoot } from "./appDataRoot";
+import { createScannedPages, pagePayloadFits } from "./scannedPages";
 
 let content: { root: string; store: FsContentStore } | undefined;
 
@@ -32,6 +36,10 @@ export function attachmentStore(): FsContentStore {
   if (content?.root !== root) content = { root, store: new FsContentStore(root) };
   return content.store;
 }
+
+const scannedPages = createScannedPages(attachmentStore);
+export const getScannedPageCount = scannedPages.count;
+export const renderScannedPage = scannedPages.render;
 
 /** 导入产物 → 渲染层 DTO（part 为 canonical 安全引用，不含字节）。 */
 function toDraft(imported: ImportedAttachment): AttachmentDraftDto {
@@ -62,6 +70,8 @@ function toDraft(imported: ImportedAttachment): AttachmentDraftDto {
 export async function importAttachmentFromPath(absPath: string): Promise<AttachmentDraftDto> {
   const name = path.basename(absPath) || "attachment";
   let bytes: Uint8Array;
+  const stat = await fs.stat(absPath).catch(() => undefined);
+  if (stat && stat.size > MAX_ATTACHMENT_BYTES) throw new Error(`附件 ${name} 超过 25 MiB 上限`);
   try {
     bytes = new Uint8Array(await fs.readFile(absPath));
   } catch {
@@ -83,10 +93,25 @@ export async function importAttachmentFromBytes(name: string, bytes: Uint8Array)
 /** 活跃模型的视觉能力（true 可送图；false/unknown 阻断图片附件）。 */
 export type VisionCapability = boolean | undefined;
 
+export function hasPageImages(part: AttachmentPart) {
+  return part.source.mediaType === "application/pdf" && part.representations.some((item) => item.kind === "image");
+}
+
+/** 只在需要发送图像时校验当前选择，文档输入能力不能替代图片能力。 */
+export function attachmentInputIssue(
+  parts: readonly AttachmentPart[], vision: VisionCapability, text: string, limits?: RequestLimits,
+): "model-image-required" | "model-input-limit" | undefined {
+  if (!parts.length) return;
+  const images = parts.some((part) => part.representations.some((item) => item.kind === "image"));
+  if (images && (vision !== true || limits?.inputImage === false)) return "model-image-required";
+  if (!parts.some(hasPageImages)) return;
+  if (!pagePayloadFits(parts) || (limits && estimateInputTokens([
+    { role: "user", parts: [{ type: "text", text }, ...parts] },
+  ]) > inputLimit(limits))) return "model-input-limit";
+}
+
 /**
- * 发送前权威门控（规格 §7/§10.5）：件数上限、part 形状、CAS 对象在位、
- * 扫描 PDF 显式拒绝、非视觉模型阻断图片表示。任何一条不过即抛错——渲染
- * 层据此提示并保留附件，绝不静默降级。
+ * 发送前核对件数、引用、选页归属和实际模型能力，失败时不能少发或改发其他内容。
  */
 export async function validateAttachmentsForSend(
   attachments: readonly AttachmentPart[],
@@ -96,8 +121,19 @@ export async function validateAttachmentsForSend(
   if (countError) throw new Error(describeAttachmentLimitError(countError));
   const store = attachmentStore();
   for (const part of attachments) {
+    if (part?.type !== "attachment" || !Array.isArray(part.representations) ||
+        part.representations.length > MAX_PDF_PAGES) throw new Error("page-invalid");
     const shapeError = attachmentValidationError({ role: "user", parts: [part] });
     if (shapeError) throw new Error(shapeError);
+    if (!Number.isSafeInteger(part.source.byteLength) || part.source.byteLength > MAX_ATTACHMENT_BYTES) throw new Error("source-missing");
+    if (part.source.mediaType !== "application/pdf" && part.representations.some((item) => item.page !== undefined))
+      throw new Error("page-invalid");
+    if (part.source.mediaType === "application/pdf") {
+      if (!part.representations.length) throw new Error("扫描 PDF 没有可发送的页面。");
+      if (hasPageImages(part) && vision !== true) throw new Error("model-image-required");
+      await scannedPages.verify(part);
+      if (hasPageImages(part)) continue;
+    }
     const present = await store.has(part.source.key);
     if (!present) throw new Error(`附件 ${part.name} 的内容已缺失（可能已被清理），请重新添加`);
     for (const representation of part.representations) {
@@ -107,12 +143,6 @@ export async function validateAttachmentsForSend(
       if (representation.kind === "image" && vision !== true) {
         throw new Error(`当前模型不支持视觉，无法发送图片附件「${part.name}」。请切换视觉模型或移除该图片。`);
       }
-    }
-    if (
-      part.source.mediaType === "application/pdf" &&
-      part.representations.length === 0
-    ) {
-      throw new Error(`「${part.name}」是无可抽取文本的扫描 PDF（页图发送暂不可用），无法提供内容。`);
     }
   }
 }
@@ -128,6 +158,13 @@ export function createAttachmentResolver(getVision: () => VisionCapability): Att
     const store = attachmentStore();
     const vision = (inputImage ?? getVision()) === true;
     const pieces: Array<{ type: "text"; text: string } | { type: "image"; image: string; mediaType: string }> = [];
+    if (hasPageImages(part) && vision) {
+      if (!pagePayloadFits([part])) throw new Error("model-input-limit");
+      await scannedPages.verify(part, (bytes, ref) => {
+        pieces.push({ type: "image", image: Buffer.from(bytes).toString("base64"), mediaType: ref.mediaType });
+      });
+      return pieces;
+    }
     for (const representation of part.representations) {
       if (representation.kind === "text") {
         const bytes = await store.get(representation.content.key);

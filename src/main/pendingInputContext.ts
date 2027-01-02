@@ -2,10 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import type { RuntimeSendRequest } from "@innocenceharness/harness-electron";
+import type { RequestLimits } from "@innocenceharness/harness-session";
 import type { AttachmentPart } from "../shared/ipc";
 import type { PendingInputReason } from "../shared/pendingRecoveryIpc";
 import { appDataRoot } from "./appDataRoot";
-import { validateAttachmentsForSend } from "./attachments";
+import { attachmentInputIssue, validateAttachmentsForSend } from "./attachments";
 import { checkPendingAttachments } from "./pendingAttachments";
 import type { PendingInputRecord, PendingInputStore } from "./pendingInputStore";
 import { getSidebarState, pendingInputs, requireSessionHistory } from "./sessions";
@@ -23,6 +24,7 @@ export interface InputContext {
   unavailable(id: string): boolean;
   running(id: string): boolean;
   vision(): boolean | undefined;
+  inputLimits?(): RequestLimits;
 }
 
 /** 即便目录名相同，替换后的项目也不是原来的投递目标。发布前回调须同步复核。 */
@@ -60,8 +62,14 @@ export function unavailableReason(
   }
 }
 
-function incompatible(parts: readonly AttachmentPart[], vision: boolean | undefined) {
-  return vision !== true && parts.some((p) => p.representations.some((r) => r.kind === "image"));
+export function assertAttachmentModel(ports: InputContext, text: string, parts: readonly AttachmentPart[]) {
+  if (!parts.length) return;
+  const issue = attachmentInputIssue(parts, ports.vision(), text, ports.inputLimits?.());
+  if (issue) throw new Error(issue);
+}
+
+function incompatible(ports: InputContext, record: PendingInputRecord) {
+  return record.attachments.length > 0 && !!attachmentInputIssue(record.attachments, ports.vision(), record.text, ports.inputLimits?.());
 }
 
 export async function attachmentReason(ports: InputContext, record: PendingInputRecord): Promise<PendingInputReason | undefined> {
@@ -69,8 +77,9 @@ export async function attachmentReason(ports: InputContext, record: PendingInput
   if (!parts.length) return;
   try {
     await checkPendingAttachments(appDataRoot(), parts);
-    if (incompatible(parts, ports.vision())) return "unsupported";
+    if (incompatible(ports, record)) return "unsupported";
     await validateAttachmentsForSend(parts, ports.vision());
+    if (incompatible(ports, record)) return "unsupported";
   } catch {
     return "missing";
   }
@@ -82,7 +91,7 @@ export function pendingDelivery(
 ): NonNullable<RuntimeSendRequest["pendingInput"]> {
   let receipt: PendingInputRecord | null = null;
   const valid = () => current() && pendingInputs() === store &&
-    !unavailableReason(ports, record, recovering, false) && !incompatible(record.attachments, ports.vision());
+    !unavailableReason(ports, record, recovering, false) && !incompatible(ports, record);
   return {
     current: valid,
     async claim(target) {

@@ -11,6 +11,7 @@ import { ComputerButton } from "./composer/ComputerButton";
 import { ComposerSuggest } from "./composer/ComposerSuggest";
 import { AttachmentArea } from "./composer/AttachmentArea";
 import { useAttachments } from "./composer/useAttachments";
+import { activeInputModel } from "../lib/modelVision";
 import { useComposerDraft } from "./composer/useComposerDraft";
 import { useSuggestState } from "./composer/useSuggestState";
 import { DropdownMenu, DropdownMenuItem } from "./ui/DropdownMenu";
@@ -76,13 +77,13 @@ export function Composer({
   const savedDraft = sessionId && composerDrafts ? composerDrafts.read(sessionId) : null;
   const draftState = useComposerDraft({ sessionId, composerDrafts, initialDraft: savedDraft });
   const attachmentState = useAttachments({
-    t, visionSupported, textareaRef: ref,
+    t, visionSupported, model: activeInputModel(settings), text: draftState.value, textareaRef: ref,
     initialAttachments: savedDraft?.attachments,
     draftOwner: draftState.owner,
     onAttachmentsChange: draftState.setAttachments,
   });
   const {
-    attachments, attachError, dragOver, setDragOver, visionBlocked, hasScannedPdf,
+    attachments, attachError, dragOver, setDragOver, blockedReason,
     importFiles, removeAttachment, clearAttachments, restoreAttachments,
   } = attachmentState;
   const sendBlocked = Boolean(sendUnavailable) || attachmentState.sendBlocked;
@@ -120,14 +121,14 @@ export function Composer({
           if (mountedRef.current) ref.current?.focus();
         });
       })
-      .catch(() => {
+      .catch((cause: unknown) => {
         if (!mountedRef.current) {
           // 源会话已编辑过更新的本地草稿时，迟到的失败不得覆盖它。
           restoreFailed?.(sending);
           return;
         }
         if (restoreDraft(sending, afterClear)) {
-          restoreAttachments(sending.attachments);
+          restoreAttachments(sending.attachments, cause);
           if (!sessionId) textarea?.focus();
         }
       });
@@ -175,8 +176,9 @@ export function Composer({
       >
         {mode === "landing" && header && <div className="mb-1 min-w-0">{header}</div>}
         <AttachmentArea
-          t={t} attachments={attachments} attachError={attachError} visionBlocked={visionBlocked}
-          hasScannedPdf={hasScannedPdf} importing={attachmentState.importing} onRemove={removeAttachment}
+          t={t} attachments={attachments} attachError={attachError} blockedReason={blockedReason}
+          importing={attachmentState.importing} onRemove={removeAttachment}
+          onPages={attachmentState.setPages} onMissing={attachmentState.markMissing}
         />
         <textarea
           ref={ref}
@@ -258,7 +260,7 @@ export function Composer({
             disabled={!streaming && (!canSend || sendBlocked)}
             aria-label={streaming ? t("chat.stop") : t("chat.send")}
             aria-describedby={streaming ? undefined : sendUnavailable?.id}
-            title={!streaming && sendBlocked ? sendUnavailable?.title ?? t(visionBlocked ? "composer.attach.visionBlocked" : hasScannedPdf ? "composer.attach.scannedPdf" : "composer.attach.importing") : streaming ? t("chat.stop") : t("chat.send")}
+            title={!streaming && sendBlocked ? sendUnavailable?.title ?? t(blockedReason ?? "composer.attach.importing") : streaming ? t("chat.stop") : t("chat.send")}
             className={actionButton}
           >
             {streaming ? <Square size={16} fill="currentColor" strokeWidth={0} className="icon-swap size-4" /> : <ArrowUp size={16} strokeWidth={2} className="icon-swap size-4" />}

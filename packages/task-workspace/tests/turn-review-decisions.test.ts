@@ -286,6 +286,32 @@ describe("文件和区块的按轮决定", () => {
     expect(await latest()).toEqual(accepted);
   });
 
+  it.each(["rollback", "published", "external"])("共同会话审查库按指针结果收尾，保留后来写入 %s", async (kind) => {
+    const { root, key, base, scope, store, decision, original, latest } = await fixture();
+    const target = await openSecureStorage(path.join(base, "target"), { dirs: ["temp"] });
+    await copyTurnReviewArchive(root, target, key);
+    expect(await store.decide(decision)).toBe("accepted");
+    const incoming = await latest();
+    expect(incoming.version).not.toBe(original.version);
+    let settle!: (published: boolean) => Promise<void>;
+    await copyTurnReviewArchive(root, target, key, (finish) => { settle = finish; });
+    const read = async () => createTurnReviewStore(await openSecureStorage(target.resolve(key), { dirs: [] })).read(scope);
+    expect(await read()).toEqual(incoming);
+    const backups = await target.listDir("temp");
+    expect(backups).toHaveLength(1);
+    if (kind === "external") {
+      await fs.writeFile(path.join(target.resolve(key), "added"), "kept");
+      await expect(settle(false)).rejects.toThrow();
+      expect(await target.listDir("temp")).toEqual(backups);
+      expect(await fs.readFile(path.join(target.resolve(key), "added"), "utf8")).toBe("kept");
+    } else {
+      await settle(kind === "published");
+      expect(await target.listDir("temp")).toEqual([]);
+      expect(await read()).toEqual(kind === "published" ? incoming : original);
+    }
+    expect(await latest()).toEqual(incoming);
+  });
+
   it("即使真实存在继承轮次与中止轮次，也不能授权或更改决定", async () => {
     const { store, record, decision, restore } = await fixture();
     for (const [turnId, issues] of [["fork_01", []], ["stop", ["interrupted"]], ["over", ["limit"]]] as const) {

@@ -215,7 +215,7 @@ export function GeneralPanel({
               <span className="max-w-56 truncate font-mono text-[13px] text-(--color-muted)" title={dataRoot}>
                 {dataRoot}
               </span>
-              <button type="button" onClick={() => onChangeDataRoot?.()} className={actionButton}>
+              <button type="button" aria-haspopup="dialog" onClick={() => onChangeDataRoot?.()} className={actionButton}>
                 {t("settings.general.dataRoot.pick")}
               </button>
             </span>

@@ -39,6 +39,14 @@ function deferred() {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("待处理清单和单次操作", () => {
+  it("待发扫描件保留选中的实际页码，能力或输入上限不足时不提供发送", () => {
+    setup([{ ...first, text: "", reason: "unsupported", attachments: [{ name: "scan.pdf", byteLength: 2048, pages: [2, 4] }] }]);
+    expect(control("detail")).toHaveTextContent("第 2、4 页");
+    expect(control("detail")).toHaveTextContent("当前模型不支持页图或输入超出上限");
+    expect(exists("send")).toBeNull();
+    expect(exists("copy")).toBeNull();
+  });
+
   it("默认展开首条并显示接收顺序、时间、来源、工作区和原附件；方向键只移动焦点", () => {
     const { run } = setup();
     expect(screen.getByRole("dialog")).toHaveAccessibleName(/上次未处理的事项.*3/);

@@ -23,14 +23,14 @@ function value() {
   } });
 }
 
-async function run(step: ProviderStep, history: Message[] = []) {
+async function run(step: ProviderStep, history: Message[] = [], input: Message = { role: "user", parts: [attachment] }) {
   const kernel = new Context();
   const events: HarnessEvent[] = [];
   const resolveStep = vi.fn(async () => step);
   const resolveAttachment = vi.fn(async () => [{ type: "image" as const, image: "QUJD", mediaType: "image/png" }]);
   try {
     await kernel.plugin(ToolsPlugin);
-    const result = await runLoop(history, { role: "user", parts: [attachment] }, {
+    const result = await runLoop(history, input, {
       provider: { id: "boundary", resolveStep, async *chat() { throw new Error("Unexpected fallback"); } },
       tools: kernel.tools, permission: new PermissionEngine({ mode: "auto", decider: { ask: async () => "deny" } }),
       compactor: new ContextManager({ keepRecent: 1, contextWindow: 9, maxInput: 3, maxOutput: 2 }),
@@ -43,6 +43,29 @@ async function run(step: ProviderStep, history: Message[] = []) {
 }
 
 describe("模型步的实际转换", () => {
+  it.each([
+    { image: false, maxInput: 500 }, { image: undefined, maxInput: 500 }, { image: true, maxInput: 150 },
+  ])("模型切换后页图无法发送时保留原输入，不发摘要或降级请求 $image/$maxInput", async (flags) => {
+    const runtime = value();
+    const provider = {
+      id: "current", model: {
+        providerId: "current", modelId: "m", value: runtime, capabilities: { streaming: false },
+      },
+      async *chat(): AsyncGenerator<never> { throw new Error("Unexpected fallback"); },
+    };
+    const pages: Message = { role: "user", parts: [{
+      type: "attachment", name: "scan.pdf", source: { ...image, mediaType: "application/pdf" },
+      representations: [2, 4].map((page) => ({ kind: "image", content: image, page })),
+    }] };
+    const history = [textMessage("user", "x".repeat(2000)), textMessage("assistant", "reply")];
+    const { result, resolveAttachment } = await run({ provider, inputImage: flags.image, limits: { maxInput: flags.maxInput } }, history, pages);
+    expect(result.completion.finishReason).toBe("error");
+    expect(runtime.doGenerateCalls).toHaveLength(0);
+    expect(resolveAttachment).not.toHaveBeenCalled();
+    expect(history[2]).toEqual(pages);
+    expect(history[3]?.role).toBe("assistant");
+  });
+
   it("真实模型请求不携带本地执行终态，保留原参数中同名字段和错误文本", async () => {
     const runtime = value();
     const provider = {

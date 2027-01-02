@@ -1,9 +1,7 @@
-// PDF 文本抽取（规格 §2/§9 默认路径）：pdfjs-dist 按页抽取文本，页间拼接为
-// 单一文本表示（页标记分隔）；页数超限拒绝导入；无可抽取文本（扫描件）以
-// 警告 + 二进制引用落地，发送侧门控再拒绝。页图渲染是显式选送路径，本波
-// 未实现（诚实边界：UI 不提供页选择）。
-import { MAX_PDF_PAGES, type DocumentPreview } from "@innocenceharness/attachment-runtime";
+// 默认按页提取文本，扫描件保留原件。只有显式选择的页面才会生成图像表示。
+import { MAX_ATTACHMENT_BYTES, MAX_IMAGE_EDGE, MAX_PDF_PAGES, type DocumentPreview } from "@innocenceharness/attachment-runtime";
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { estimateImageTokens } from "./images";
 
 export interface PdfTextExtract {
   text: string;
@@ -12,9 +10,17 @@ export interface PdfTextExtract {
   scanned: boolean;
 }
 
-async function openPdf(bytes: Uint8Array) {
+async function openPdf(bytes: Uint8Array, strict = false) {
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-  return pdfjs.getDocument({ data: new Uint8Array(bytes), useSystemFonts: false }).promise;
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(bytes), useSystemFonts: false, useWorkerFetch: false,
+    stopAtErrors: strict, verbosity: pdfjs.VerbosityLevel.ERRORS,
+  });
+  try { return await task.promise; }
+  catch (error) {
+    await task.destroy().catch(() => undefined);
+    throw error;
+  }
 }
 
 async function pageText(doc: PDFDocumentProxy, pageNumber: number): Promise<string> {
@@ -76,4 +82,43 @@ export async function extractPdfText(bytes: Uint8Array): Promise<PdfTextExtract>
   } finally {
     await doc.destroy();
   }
+}
+
+type Render = Parameters<Awaited<ReturnType<PDFDocumentProxy["getPage"]>>["render"]>[0];
+interface PageSurface {
+  canvas: NonNullable<Render["canvas"]> & { toBuffer(format: "image/png"): Buffer };
+}
+interface PageFactory {
+  create(width: number, height: number): PageSurface;
+  destroy(surface: PageSurface): void;
+}
+
+/** 逐页交给调用者入库或复核，任一步失败即中止。使用当前解析实例的绘图工厂，避免跨版本混用原生对象。 */
+export async function renderPdfPages(
+  bytes: Uint8Array, pages: readonly number[],
+  receive: (page: number, png: Uint8Array, estimatedTokens: number) => Promise<void>,
+): Promise<void> {
+  if (bytes.byteLength > MAX_ATTACHMENT_BYTES || !pages.length || pages.length > MAX_PDF_PAGES) throw new Error("page-invalid");
+  const doc = await openPdf(bytes, true);
+  try {
+    if (doc.numPages > MAX_PDF_PAGES || pages.some((n, i) =>
+      !Number.isInteger(n) || n < 1 || n > doc.numPages || n <= (pages[i - 1] ?? 0))) throw new Error("page-invalid");
+    const factory = doc.canvasFactory as PageFactory;
+    for (const number of pages) {
+      const page = await doc.getPage(number);
+      try {
+        const base = page.getViewport({ scale: 1 });
+        const longest = Math.max(base.width, base.height);
+        if (!(longest > 0 && Number.isFinite(longest))) throw new Error("page-failed");
+        const viewport = page.getViewport({ scale: Math.min(2, MAX_IMAGE_EDGE / longest) });
+        const width = Math.min(MAX_IMAGE_EDGE, Math.ceil(viewport.width));
+        const height = Math.min(MAX_IMAGE_EDGE, Math.ceil(viewport.height));
+        const surface = factory.create(width, height);
+        try {
+          await page.render({ canvas: surface.canvas, viewport }).promise;
+          await receive(number, surface.canvas.toBuffer("image/png"), estimateImageTokens(width, height));
+        } finally { factory.destroy(surface); }
+      } finally { page.cleanup(); }
+    }
+  } finally { await doc.destroy(); }
 }

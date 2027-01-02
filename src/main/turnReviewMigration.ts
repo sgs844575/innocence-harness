@@ -12,7 +12,9 @@ async function activeKeys(sourceRoot: string, source: string): Promise<string[]>
 }
 
 /** 数据根切换前复核会话清单及各自的版本。排除已提交删除的会话与未决文件。 */
-export async function copyTurnReviews(sourceRoot: string, targetRoot: string): Promise<void> {
+export async function copyTurnReviews(
+  sourceRoot: string, targetRoot: string, defer?: (settle: (published: boolean) => Promise<void>) => void,
+): Promise<void> {
   try {
     const source = path.join(sourceRoot, "turn-review");
     const target = path.join(targetRoot, "turn-review");
@@ -21,7 +23,7 @@ export async function copyTurnReviews(sourceRoot: string, targetRoot: string): P
     const keys = await activeKeys(sourceRoot, source);
     const destination = await openSecureStorage(target, { dirs: [] });
     const checks = [];
-    for (const name of keys) checks.push(await copyTurnReviewArchive(source, destination, name));
+    for (const name of keys) checks.push(await copyTurnReviewArchive(source, destination, name, defer));
     for (const check of checks) await check();
     if (JSON.stringify(keys) !== JSON.stringify(await activeKeys(sourceRoot, source))) throw new Error();
   } catch {

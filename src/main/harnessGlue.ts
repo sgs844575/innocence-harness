@@ -30,11 +30,12 @@ import {
   type HarnessSettings as PkgSettings,
   type ModelInfo,
 } from "@innocenceharness/harness-electron";
-import { IPC, attachmentPartsOf, type AgentModeInfo, type ChatAutomationStartedEvent, type ChatQuestionEvent, type ChatQuestionResponse, type ModelConnectionResult, type PluginInventory, type SkillInfo } from "../shared/ipc";
+import { IPC, attachmentPartsOf, type AgentModeInfo, type ChatAutomationStartedEvent, type ChatMessage, type ChatQuestionEvent, type ChatQuestionResponse, type ModelConnectionResult, type PluginInventory, type SkillInfo } from "../shared/ipc";
 import { createPendingInputHost } from "./pendingInputHost";
 import { createPendingApprovalService, type PendingApprovalService } from "./pendingApprovalService";
 import { createApprovalPlanner } from "./pluginBoot/approvalPlanner";
-import { attachmentStore, createAttachmentResolver } from "./attachments";
+import { attachmentInputIssue, attachmentStore, createAttachmentResolver, validateAttachmentsForSend } from "./attachments";
+import { attachmentModel } from "./attachmentModel";
 import type { PluginBoot } from "./pluginBoot";
 import { createSessionComposition } from "./pluginBoot";
 import { matchModelCatalog, resolveCatalogModel } from "./modelCatalog";
@@ -845,9 +846,7 @@ export async function getSkillCatalog(root: string): Promise<SkillInfo[]> {
 /** 活跃模型的视觉能力（true=显式标记支持；false/undefined=unknown/否）。
  *  附件发送门控与模型步解析器共用同一口径（设置快照现读，随切换生效）。 */
 export function activeModelVision(): boolean | undefined {
-  const profile = settings.profiles.find((candidate) => candidate.id === settings.activeProfileId);
-  const model = profile?.models.find((candidate) => candidate.id === settings.activeModel);
-  return model?.vision;
+  return attachmentModel(settings).inputImage;
 }
 
 export async function setHarnessSettings(next: HarnessSettingsPatch) {
@@ -1059,6 +1058,7 @@ function pendingChanged(id: string) {
 export const pendingInputHost: ReturnType<typeof createPendingInputHost> = createPendingInputHost({
   nextId: messageId,
   vision: activeModelVision,
+  inputLimits: () => attachmentModel(committedSettings()),
   mode: () => committedSettings().interactionMode ?? "queue",
   running: (id) => runtime.isRouteRunning(id, sessionTaskRoutes.get(id)?.routeId),
   unavailable: (id) => !settingsRecovery.ready || hostShutdownGate.isShuttingDown() ||
@@ -1145,31 +1145,52 @@ function checkRewind(sessionId: string, fromMessageId: string, text: string) {
   if (runtime.isRouteRunning(sessionId)) throw new Error("session is streaming");
   if (sessionTaskRoutes.has(sessionId) || persistedTaskSessions.has(sessionId)) throw new Error("task-bound session cannot rewind");
   if (unverifiedTaskOwner(sessionId)) throw new Error("Session unavailable");
-  if (!text.trim()) throw new Error("empty message");
   const { messages } = sessions.requireSessionHistory(sessionId);
-  if (!messages.some((m) => m.id === fromMessageId)) throw new Error("message not found");
+  const original = messages.find((m) => m.id === fromMessageId);
+  if (original?.role !== "user") throw new Error("message not found");
+  if (!text.trim() && !attachmentPartsOf(original.parts).length) throw new Error("empty message");
+  return original;
 }
 
-/** 重发前先让旧队列失效。发布期间遇到关闭或写入失败，旧请求也不会被错误重投。 */
+/** 涉及附件时，先复核对象和当前能力，再让旧队列失效及截断历史。 */
 export function acceptResend(sessionId: string, fromMessageId: string, text: string, newMessageId?: string) {
+  let verified: ChatMessage | undefined;
   return pendingInputHost.rewind(sessionId,
-    () => checkRewind(sessionId, fromMessageId, text),
-    () => resendChatTurn(sessionId, fromMessageId, text, newMessageId));
+    async () => {
+      verified = checkRewind(sessionId, fromMessageId, text);
+      const parts = attachmentPartsOf(verified.parts);
+      await validateAttachmentsForSend(parts, activeModelVision());
+      assertResendInput(parts, text.trim());
+    },
+    () => commitResend(sessionId, fromMessageId, text, newMessageId, verified));
 }
 
-export function resendChatTurn(sessionId: string, fromMessageId: string, text: string, newMessageId?: string): string {
-  checkRewind(sessionId, fromMessageId, text);
+function assertResendInput(parts: ReturnType<typeof attachmentPartsOf>, text: string) {
+  if (!parts.length) return;
+  const limits = attachmentModel(committedSettings());
+  const reason = attachmentInputIssue(parts, limits.inputImage, text, limits);
+  if (reason) throw new Error(reason);
+}
+
+export function resendChatTurn(sessionId: string, fromMessageId: string, text: string, newMessageId?: string) {
+  const original = checkRewind(sessionId, fromMessageId, text);
+  if (attachmentPartsOf(original.parts).length) return acceptResend(sessionId, fromMessageId, text, newMessageId);
+  return commitResend(sessionId, fromMessageId, text, newMessageId, original);
+}
+
+function commitResend(sessionId: string, fromMessageId: string, text: string, newMessageId: string | undefined, verified?: ChatMessage) {
+  const original = checkRewind(sessionId, fromMessageId, text);
+  if (original !== verified) throw new Error("message changed");
   const trimmed = text.trim();
-  const preserved = attachmentPartsOf(
-    sessions.listMessages(sessionId).find((m) => m.id === fromMessageId)?.parts ?? [],
-  );
+  const preserved = attachmentPartsOf(original.parts);
+  assertResendInput(preserved, trimmed);
   const rewind = sessions.truncateMessagesFrom(sessionId, fromMessageId);
   if (!rewind) throw new Error("message not found");
   runtime.rewindHistory(sessionId, rewind.keptUserTurns);
   sessions.appendMessage(sessionId, {
     id: sessions.adoptMessageId(sessionId, newMessageId),
     role: "user",
-    parts: [{ type: "text", text: trimmed }, ...preserved],
+    parts: [...(trimmed ? [{ type: "text" as const, text: trimmed }] : []), ...preserved],
     createdAt: Date.now(),
   });
   return pendingInputHost.resend(sessionId, trimmed, preserved);

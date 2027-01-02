@@ -2,7 +2,7 @@
 // 助手 = 无头部帧（思考行/工具时间线/正文段），中断帧带「继续」图标钮。
 import { useRef } from "react";
 import { RotateCcw } from "lucide-react";
-import type { ChatMessage, TurnCostEstimate } from "../../../shared/ipc";
+import type { ChatMessage, ModelInfo, TurnCostEstimate } from "../../../shared/ipc";
 import { messageText } from "../../../shared/ipc";
 import { MarkdownView, type CodeAppearance } from "./chat/MarkdownView";
 import type { SearchHit } from "../../../shared/sessionSearchIpc";
@@ -28,7 +28,8 @@ interface Props {
   searchHit?: SearchHit;
   /** 最近一条用户消息（且不在流式）= 可编辑重发。 */
   canEdit?: boolean;
-  onEditSend?: (text: string) => void;
+  onEditSend?: (text: string) => void | Promise<void>;
+  editModel?: ModelInfo;
   /** 宿主提供分叉能力时才显示入口；只回传切口消息 ID。 */
   onForkMessage?: (messageId: string) => void;
   forkPending?: boolean;
@@ -59,7 +60,7 @@ interface Props {
   unavailableReason?: "usage" | "config";
 }
 
-export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onForkMessage, forkPending, forkRunning, continuable, onContinue, code, onOpenSubagent, onOpenFile, onReviewTurn, reviewNumber, stream, toolTarget, searchHit, cost, onEditCost, unavailableReason }: Props): React.JSX.Element {
+export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, editModel, onForkMessage, forkPending, forkRunning, continuable, onContinue, code, onOpenSubagent, onOpenFile, onReviewTurn, reviewNumber, stream, toolTarget, searchHit, cost, onEditCost, unavailableReason }: Props): React.JSX.Element {
   // 必须早于用户消息提前返回调用；前缀失效时整条重新投影，不借用旧配对。
   const previous = useRef<ReturnType<typeof projectMessage>["prefix"]>(undefined);
   const projection = projectMessage(message, stream, previous.current);
@@ -74,6 +75,7 @@ export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onF
         message={message}
         searchHit={searchHit}
         canEdit={canEdit === true}
+        editModel={editModel}
         onEditSend={onEditSend}
         onForkMessage={onForkMessage}
         forkPending={forkPending}

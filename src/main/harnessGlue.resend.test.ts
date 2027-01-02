@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { HarnessRuntime } from "@innocenceharness/harness-electron";
-import { bindSessionTaskRoute, deleteChatSession, initHarness, notePersistedTaskSession, pendingInputHost, resendChatTurn, setTaskScanReady } from "./harnessGlue";
+import { PDFDocument } from "@napi-rs/canvas";
+import { acceptResend, bindSessionTaskRoute, deleteChatSession, initHarness, notePersistedTaskSession, pendingInputHost, resendChatTurn, setTaskScanReady } from "./harnessGlue";
+import * as attachmentModel from "./attachmentModel";
+import { attachmentStore, importAttachmentFromBytes, renderScannedPage } from "./attachments";
 import { appendMessage, createSession, getSessionTranscriptPath, initSessionStore, listMessages } from "./sessions";
 
 const host = vi.hoisted(() => ({ root: "" }));
@@ -33,6 +36,43 @@ it("删除失败后继续保留任务绑定，不允许用重发绕过保护", a
     fs.rmSync(host.root, { recursive: true, force: true });
   }
 });
+
+it("仅含扫描件的输入可重发，对象丢失、模型切换或输入超限时不截断原始轮次", async () => {
+  host.root = fs.mkdtempSync(path.join(tmpdir(), "resend-pages-"));
+  try {
+    initSessionStore(host.root);
+    await initHarness();
+    const { id } = createSession({ workspaceRoot: host.root });
+    const file = new PDFDocument();
+    file.beginPage(100, 80).fillRect(4, 8, 20, 10);
+    file.endPage();
+    const { part } = await importAttachmentFromBytes("scan.pdf", file.close());
+    const page = await renderScannedPage(part.source, 1);
+    part.representations = [page];
+    appendMessage(id, { id: "q", role: "user", parts: [part], createdAt: 1 });
+    appendMessage(id, { id: "a", role: "assistant", parts: [{ type: "text", text: "old answer" }], createdAt: 2 });
+    const before = fs.readFileSync(getSessionTranscriptPath(id)!);
+    const send = vi.spyOn(HarnessRuntime.prototype, "send").mockResolvedValue(undefined);
+    const model = vi.spyOn(attachmentModel, "attachmentModel").mockReturnValue({ inputImage: false });
+    await expect(acceptResend(id, "q", "")).rejects.toThrow("model-image-required");
+    model.mockReturnValue({ inputImage: true, maxInput: 1 });
+    await expect(acceptResend(id, "q", "")).rejects.toThrow("model-input-limit");
+    model.mockReturnValue({ inputImage: true, maxInput: 4096 });
+    await attachmentStore().delete(page.content.key);
+    await expect(acceptResend(id, "q", "")).rejects.toThrow("source-missing");
+    expect(listMessages(id).map((message) => message.id)).toEqual(["q", "a"]);
+    expect(fs.readFileSync(getSessionTranscriptPath(id)!)).toEqual(before);
+    expect(send).not.toHaveBeenCalled();
+    expect(await renderScannedPage(part.source, 1)).toEqual(page);
+    await acceptResend(id, "q", "", "replacement");
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]![0].text).toEqual({ role: "user", parts: [part] });
+    expect(listMessages(id)[0]).toMatchObject({ id: "replacement", parts: [part] });
+  } finally {
+    vi.restoreAllMocks();
+    fs.rmSync(host.root, { recursive: true, force: true });
+  }
+}, 20_000);
 
 it("转录写入中断时不回退运行时、不发新消息，也不留下临时文件", async () => {
   host.root = fs.mkdtempSync(path.join(tmpdir(), "resend-failure-"));

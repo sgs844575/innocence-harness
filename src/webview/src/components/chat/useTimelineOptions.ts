@@ -11,7 +11,7 @@ export function useCodeAppearance(settings?: HarnessSettings | null) {
 }
 
 /** 仅在提交后更新动作，挂载中的历史行使用最新会话与权限。撤下动作时控件也撤下。 */
-export function useTimelineAction<A extends unknown[]>(action?: (...args: A) => void) {
+export function useTimelineAction<A extends unknown[], R = void>(action?: (...args: A) => R) {
   const latest = useRef(action);
   useLayoutEffect(() => { latest.current = action; }, [action]);
   const stable = useCallback((...args: A) => latest.current?.(...args), []);

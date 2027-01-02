@@ -1034,6 +1034,37 @@ describe("useChatStream 发送路径", () => {
     expect(onError).toHaveBeenCalledWith("createSession");
   });
 
+  it("扫描件拒绝时不截断历史，仅页图重发接收先于确认抵达的回复", async () => {
+    const scan: AttachmentPart = {
+      type: "attachment", name: "pages.pdf",
+      source: { key: "sha256:" + "a".repeat(64), mediaType: "application/pdf", byteLength: 2048 },
+      representations: [{ kind: "image", page: 2, content: {
+        key: "sha256:" + "b".repeat(64), mediaType: "image/png", byteLength: 1024,
+      } }],
+    };
+    const original: ChatMessage = { id: "u-old", role: "user", createdAt: 1, parts: [{ type: "text", text: "old" }, scan] };
+    const answer: ChatMessage = { id: "m-old", role: "assistant", createdAt: 2, parts: [{ type: "text", text: "prior" }] };
+    bridge.listMessages.mockResolvedValue([original, answer]);
+    const reply = deferred<{ messageId: string }>();
+    bridge.resendMessage.mockRejectedValueOnce(new Error("model-image-required")).mockReturnValueOnce(reply.promise);
+    const { result } = mount();
+    await waitFor(() => expect(result.current.messages).toEqual([original, answer]));
+    await act(async () => { await expect(result.current.resend(original.id, "change")).rejects.toThrow("model-image-required"); });
+    expect(result.current.messages).toEqual([original, answer]);
+    expect(result.current.historyRevision).toBe(0);
+    let resend!: Promise<void>;
+    await act(async () => { resend = result.current.resend(original.id, ""); });
+    expect(result.current.messages).toEqual([original, answer]);
+    act(() => bridge.onChatDelta.mock.calls[0]![0]({ sessionId: "s1", messageId: "m-new", delta: "first" }));
+    await act(async () => { reply.resolve({ messageId: "m-new" }); await resend; });
+    expect(result.current.messages).toMatchObject([
+      { role: "user", parts: [scan] },
+      { role: "assistant", id: "m-new", parts: [{ type: "text", text: "first" }] },
+    ]);
+    expect(bridge.resendMessage).toHaveBeenLastCalledWith("s1", original.id, "", result.current.messages[0]!.id);
+    expect(result.current.historyRevision).toBe(1);
+  });
+
   it("编辑重发保留附件并使用新的乐观用户消息 id", async () => {
     const original: ChatMessage = {
       id: "u-old",

@@ -8,6 +8,7 @@ import type { PendingInputView } from "../../../../shared/pendingRecoveryIpc";
 import type { PendingRecoveryItem } from "../../state/usePendingRecovery";
 import { attachmentSize, presentItem, receivedAt, type Action, type Translate } from "./pendingRecoveryModel";
 import { useScrollRegion } from "./useScrollRegion";
+import { pageNames } from "../../lib/scannedPdf";
 
 interface ItemProps {
   t: Translate;
@@ -29,10 +30,13 @@ function Message({ item, t, locked }: Pick<ItemProps, "item" | "t" | "locked">) 
     {item.text.trim() && <MessageText text={item.text} locked={locked} />}
     {!!item.attachments.length && (
       <ul aria-label={t("pendingRecovery.attachment")} className="flex min-w-0 flex-wrap gap-2">
-        {item.attachments.map(({ name, byteLength }, index) => (
+        {item.attachments.map(({ name, byteLength, pages }, index) => (
           <li className="pending-attachment" key={index}>
             <Icon size={15} strokeWidth={1.5} aria-hidden />
-            <code className="min-w-0 flex-1 select-text" dir="ltr">{name}</code>
+            <div className="min-w-0 flex-1 select-text">
+              <code dir="ltr">{name}</code>
+              {!!pages?.length && <span className="pending-meta block wrap-anywhere">{pageNames(pages, t)}</span>}
+            </div>
             <span className="pending-meta shrink-0">{attachmentSize(byteLength, t)}</span>
           </li>
         ))}

@@ -178,7 +178,7 @@ describe("整文件审查", () => {
     expect(onApplied).not.toHaveBeenCalled();
     await act(async () => reply.resolve({ state: "applied" }));
     expect(onApplied).toHaveBeenCalledOnce();
-    expect(load).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
     expect(await screen.findByText("已还原")).toBeVisible();
     expect(screen.getByText("later")).toBeVisible();
     expect(screen.getByText(/已更新工作区/)).toBeVisible();
@@ -342,7 +342,7 @@ describe("一次性审批的生命周期", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(t("turnReview.result.stale"));
     expect(command).toHaveBeenLastCalledWith(approval(false));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(load).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
   });
 
   it.each(["denied", "stale", "conflict", "unavailable", "failed", "uncertain"] as const)(
@@ -359,7 +359,7 @@ describe("一次性审批的生命周期", () => {
       fireEvent.click(button("允许本次还原"));
       expect(await screen.findByRole("alert")).toHaveTextContent(t("turnReview.result." + reason));
       expect(await screen.findByText("later")).toBeVisible();
-      expect(load).toHaveBeenCalledTimes(2);
+      await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
       expect(onApplied).not.toHaveBeenCalled();
       expect(screen.queryByRole("checkbox")).toBeNull();
       if (reason === "uncertain") {
@@ -378,7 +378,7 @@ describe("一次性审批的生命周期", () => {
     await requestPreview();
     expect(await screen.findByRole("alert")).toHaveTextContent(t("turnReview.result.unavailable"));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(load).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
     expect(document.body).not.toHaveTextContent("private-error");
     await requestPreview();
     await dialog();
@@ -386,6 +386,6 @@ describe("一次性审批的生命周期", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(t("turnReview.result.uncertain"));
     expect(document.body).not.toHaveTextContent("private-data");
     expect(onApplied).not.toHaveBeenCalled();
-    expect(load).toHaveBeenCalledTimes(3);
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(3));
   });
 });

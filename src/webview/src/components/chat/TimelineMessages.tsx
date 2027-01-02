@@ -17,7 +17,8 @@ type Props = Pick<RowProps, "t" | "code" | "onOpenSubagent" | "onOpenFile" | "on
   linkedId?: string;
   byMessage?: ReturnType<typeof projectChatCost>["byMessage"];
   streaming?: boolean;
-  onEditResend?: (messageId: string, text: string) => void;
+  onEditResend?: (messageId: string, text: string) => void | Promise<void>;
+  editModel?: RowProps["editModel"];
 };
 
 const Row = memo(MessageItem);
@@ -25,7 +26,7 @@ const Row = memo(MessageItem);
 /** 保留真实消息节点和键。按消息传入开关、归焦、费用及操作，流中只更新真正变化的行。 */
 export const TimelineMessages = memo(function TimelineMessages({
   sessionId, messages, t, code, base, pending, streaming, linkedId, assistantRef, byMessage, searchHit,
-  onEditResend, onContinue, onForkMessage, forkPending, onReviewTurn, onEditCost, onOpenSubagent, onOpenFile,
+  onEditResend, editModel, onContinue, onForkMessage, forkPending, onReviewTurn, onEditCost, onOpenSubagent, onOpenFile,
 }: Props) {
   const write = useFileWriteTarget();
   const target = useMemo(() => {
@@ -55,7 +56,8 @@ export const TimelineMessages = memo(function TimelineMessages({
     if (message.role === "user") {
       return <Row key={key} message={message} t={t} onForkMessage={onForkMessage} searchHit={hit}
         forkRunning={onForkMessage && streaming} forkPending={forkPending}
-        canEdit={message === editable} onEditSend={message === editable ? edit : undefined} />;
+        canEdit={message === editable} editModel={message === editable ? editModel : undefined}
+        onEditSend={message === editable ? edit : undefined} />;
     }
     const estimate = byMessage?.get(message.id);
     const last = message === messages.at(-1);

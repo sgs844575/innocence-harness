@@ -63,6 +63,19 @@ async function perform(
   const { systemPrompt, signal, onEvent, telemetry, resolveAttachment } = opts;
   const specs = policy.tools ? opts.tools.specs() : [];
   const overhead = requestOverhead(systemPrompt, specs);
+  // 选页后可能切换了提供方。必须先核对本次尚未回复的输入，不能先压缩或以图片占位文字发出。
+  let start = history.length;
+  while (start && history[start - 1]!.role === "user") start--;
+  const incoming = history.slice(start);
+  if (incoming.some((message) => message.parts.some((part) => part.type === "attachment" &&
+      part.source.mediaType === "application/pdf" && part.representations.some((item) => item.kind === "image")))) {
+    const model = policy.model?.capabilities?.inputImage;
+    const service = provider.capabilities?.inputImage;
+    const supportsImages = dynamic ? policy.limits?.inputImage === true :
+      model !== false && service !== false && (model === true || service === true);
+    if (!supportsImages || !resolveAttachment) throw new Error("The selected pages require an image-capable model.");
+    modelForStep(policy, incoming, overhead);
+  }
   const manager = opts.compactor ?? (policy.limits && new ContextManager());
   const summary = providerForCompaction(provider, policy, usage, telemetry);
   // 超限时可能在附件转换后才发现错误，成功前不替换会话历史。

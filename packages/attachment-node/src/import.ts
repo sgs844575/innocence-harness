@@ -108,7 +108,7 @@ const textParser: AttachmentParser = {
   },
 };
 
-/** PDF 解析：默认只发抽取文本；扫描件落警告 + 零表示（发送门控再拒）。 */
+/** 默认只保留提取的文字。扫描件先保留原件，由用户选择页面。 */
 const pdfParser: AttachmentParser = {
   id: "pdf",
   version: "1",

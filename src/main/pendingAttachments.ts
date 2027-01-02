@@ -25,7 +25,7 @@ function relative(key: string) {
   return "sha256/" + key.slice(7, 9) + "/" + key.slice(9);
 }
 
-async function verified(root: string, store: FsContentStore, key: string, size?: number) {
+export async function readVerifiedAttachment(root: string, store: FsContentStore, key: string, size?: number) {
   const stat = await checked(root, relative(key));
   if (!stat || (size !== undefined && stat.size !== size)) throw failure();
   const bytes = await store.get(key);
@@ -40,7 +40,7 @@ export async function checkPendingAttachments(root: string, parts: readonly Atta
   for (const part of parts) {
     for (const ref of [part.source, ...part.representations.map(({ content }) => content)]) {
       if (seen.get(ref.key) === ref.byteLength) continue;
-      await verified(root, store, ref.key, ref.byteLength);
+      await readVerifiedAttachment(root, store, ref.key, ref.byteLength);
       seen.set(ref.key, ref.byteLength);
     }
   }
@@ -66,7 +66,9 @@ async function* objects(root: string) {
 }
 
 /** 保留目标独有的对象和索引项。相同键仅在实际字节也一致时复用。 */
-export async function copyAttachmentContent(source: string, target: string) {
+export async function copyAttachmentContent(
+  source: string, target: string, publishIndex?: (text: string) => Promise<void>,
+) {
   try {
     await fs.mkdir(target, { recursive: true });
     await checked(source, "index.json");
@@ -79,12 +81,12 @@ export async function copyAttachmentContent(source: string, target: string) {
     const index = await dest.entries();
     let storage;
     for await (const key of objects(source)) {
-      const content = await verified(source, src, key);
+      const content = await readVerifiedAttachment(source, src, key);
       const name = relative(key);
       const exists = await checked(target, name);
       storage ??= await openSecureStorage(path.join(target, "content"), { dirs: ["temp"] });
       if (!exists) await storage.createFileExclusive(name, content);
-      await verified(target, dest, key, content.byteLength);
+      await readVerifiedAttachment(target, dest, key, content.byteLength);
       const entry = meta.get(key) ?? index.get(key);
       index.set(key, {
         mediaType: entry?.mediaType || "application/octet-stream",
@@ -92,7 +94,11 @@ export async function copyAttachmentContent(source: string, target: string) {
         at: entry && Number.isFinite(entry.at) ? entry.at : Date.now(),
       });
     }
-    if (storage) await storage.writeFileAtomic("index.json", JSON.stringify(Object.fromEntries(index)));
+    if (storage) {
+      const text = JSON.stringify(Object.fromEntries(index));
+      if (publishIndex) await publishIndex(text);
+      else await storage.writeFileAtomic("index.json", text);
+    }
   } catch {
     throw failure();
   }

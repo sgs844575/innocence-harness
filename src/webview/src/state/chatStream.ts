@@ -82,7 +82,7 @@ export type ChatStreamAction =
   | { type: "send-local"; message: ChatMessage }
   /** 发送被主进程拒绝（附件门控等）：撤回乐观用户气泡，输入卡恢复草稿。 */
   | { type: "send-failed"; messageId: string }
-  | { type: "resend-local"; messageId: string; message: ChatMessage }
+  | { type: "resend-local"; messageId: string; message: ChatMessage; acceptedReplyId?: string }
   | { type: "delta"; messageId: string; delta: string; at: number }
   | { type: "thinking"; messageId: string; delta: string; at: number }
   | { type: "tool"; messageId: string; part: ToolCallPart | ToolResultPart; at: number }
@@ -269,8 +269,12 @@ export function reduceChatStream(state: ChatStreamState, action: ChatStreamActio
       // 编辑重发的乐观截断：被编辑消息（含）之后的全部换成新用户消息；
       // 主进程失败时 useChatStream 会从存储重载恢复真态。
       const index = state.messages.findIndex((m) => m.id === action.messageId);
+      // 需先核验附件时，首条回复可能早于确认回执进入时间线。
+      if (action.acceptedReplyId && index < 0) return state;
       const kept = index < 0 ? state.messages : state.messages.slice(0, index);
-      return streamState({ ...state, messages: [...kept, action.message], streaming: true, localSubmissions: [action.message.id] });
+      const received = action.acceptedReplyId && state.messages.find(m => m.role === "assistant" && m.id === action.acceptedReplyId);
+      return streamState({ ...state, messages: [...kept, action.message, ...(received ? [received] : [])],
+        streaming: received ? !!received.streaming : true, localSubmissions: [action.message.id] });
     }
     case "delta":
     case "thinking":

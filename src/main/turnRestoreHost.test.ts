@@ -141,7 +141,9 @@ it("响应超出预览预算仍可按整文件还原，原始捕获超限的轮�
   const approval = await host.command(7, { ...scope, action: "prepare", version: view.version!, fileIds: [view.files[4].id!] });
   if (approval.state !== "approval") throw new Error("Expected approval");
   expect(await host.command(7, { ...scope, action: "answer", ticket: approval.ticket, approve: true })).toEqual({ state: "applied" });
-  expect(await fs.readFile(path.join(root, "file-4"))).toEqual(files[4].before);
+  const restored = await fs.readFile(path.join(root, "file-4"));
+  expect(restored.byteLength).toBe(112 * 1024);
+  expect(restored.equals(files[4].before!)).toBe(true);
   const limited = await publish(root, "capture-budget", files, ["limit"]);
   expect(limited.issues).toContain("limit");
   expect(limited.version).toBeUndefined();

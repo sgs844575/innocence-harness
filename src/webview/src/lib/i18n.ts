@@ -1,5 +1,7 @@
 import { shortcutsZh, shortcutsEn } from "./shortcutI18n";
 import { fileWritesZh, fileWritesEn } from "./fileWritesI18n";
+import { scannedPdfZh, scannedPdfEn } from "./scannedPdfI18n";
+import { migrationZh, migrationEn } from "./dataRootMigrationI18n";
 import { skillsZh, skillsEn } from "./skillsI18n";
 import { searchZh, searchEn } from "./searchI18n";
 import { searchMatchZh, searchMatchEn } from "./searchMatchI18n";
@@ -65,6 +67,8 @@ export const zhCN: Dict = {
   ...skillsZh,
   ...shortcutsZh,
   ...fileWritesZh,
+  ...scannedPdfZh,
+  ...migrationZh,
   ...searchZh,
   ...searchMatchZh,
   ...commandsZh,
@@ -246,7 +250,7 @@ export const zhCN: Dict = {
   "composer.attach": "添加附件",
   "composer.attach.remove": "移除附件",
   "composer.attach.visionBlocked": "当前模型不支持视觉，移除图片附件后才能发送",
-  "composer.attach.scannedPdf": "扫描 PDF 无可抽取文本，无法提供内容（页图发送暂不可用）",
+  "composer.attach.scannedPdf": "请先选择要发送的页面。",
   "composer.attach.importing": "正在导入附件…",
   "composer.attach.tooMany": "单条消息最多 10 个附件",
   "composer.manageModels": "管理模型",
@@ -767,6 +771,8 @@ export const enUS: Dict = {
   ...skillsEn,
   ...shortcutsEn,
   ...fileWritesEn,
+  ...scannedPdfEn,
+  ...migrationEn,
   ...searchEn,
   ...searchMatchEn,
   ...commandsEn,
@@ -948,7 +954,7 @@ export const enUS: Dict = {
   "composer.attach": "Add attachment",
   "composer.attach.remove": "Remove attachment",
   "composer.attach.visionBlocked": "The active model has no vision — remove image attachments before sending",
-  "composer.attach.scannedPdf": "Scanned PDF has no extractable text (page images unavailable yet)",
+  "composer.attach.scannedPdf": "Select pages before sending.",
   "composer.attach.importing": "Importing attachments…",
   "composer.attach.tooMany": "At most 10 attachments per message",
   "composer.manageModels": "Manage models",

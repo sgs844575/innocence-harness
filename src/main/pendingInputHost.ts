@@ -3,8 +3,8 @@ import type { AttachmentPart, ChatAutomationStartedEvent, ChatInputReturnedEvent
 import type {
   PendingInputView, PendingRecoveryCommand, PendingRecoveryList, PendingRecoveryResult,
 } from "../shared/pendingRecoveryIpc";
-import { validateAttachmentsForSend } from "./attachments";
-import { attachmentReason, pendingDelivery, unavailableReason, workspaceIdentity, type InputContext, type InputTarget } from "./pendingInputContext";
+import { hasPageImages, validateAttachmentsForSend } from "./attachments";
+import { assertAttachmentModel, attachmentReason, pendingDelivery, unavailableReason, workspaceIdentity, type InputContext, type InputTarget } from "./pendingInputContext";
 import type { PendingInputRecord, PendingInputStore } from "./pendingInputStore";
 import { createPendingInputTimeline } from "./pendingInputTimeline";
 import { ensureSessionScratchDir, sessionScratchDir } from "./sessionScratch";
@@ -77,6 +77,7 @@ export function createPendingInputHost(ports: Ports) {
     const completion = ports.submit({
       sessionId, taskId, routeId, messageId, interactionMode: mode,
       text: attachments.length ? { role: "user", parts: partsOf(text, attachments) } : text,
+      ...(!record && attachments.some(hasPageImages) && { beforePrompt: () => assertAttachmentModel(ports, text, attachments) }),
       ...(record && { pendingInput: pendingDelivery(context, sessions.pendingInputs()!, record, current, false, messageId,
         () => {
           live.confirm(record.id);
@@ -128,9 +129,8 @@ export function createPendingInputHost(ports: Ports) {
     };
     return ordered(sessionId, async () => {
       if (!trimmed && !attachments.length) throw new Error("empty message");
-      const vision = ports.vision();
-      await validateAttachmentsForSend(attachments, vision);
-      if (vision !== ports.vision()) await validateAttachmentsForSend(attachments, ports.vision());
+      await validateAttachmentsForSend(attachments, ports.vision());
+      assertAttachmentModel(ports, trimmed, attachments);
       if (!original()) throw new Error("Session unavailable");
       const messageId = ports.nextId();
       const promptId = sessions.adoptMessageId(sessionId, requestedId);
@@ -186,7 +186,10 @@ export function createPendingInputHost(ports: Ports) {
         items.push({
           id, version, sessionId, kind, createdAt, order: record.order, text, workspaceRoot,
           source: taskId ? "task" : record.background ? "background" : "main",
-          attachments: record.attachments.map(({ name, source }) => ({ name, byteLength: source.byteLength })),
+          attachments: record.attachments.map((part) => ({
+            name: part.name, byteLength: part.source.byteLength,
+            ...(hasPageImages(part) && { pages: part.representations.map((item) => item.page!) }),
+          })),
           ...(reason && { reason }),
         });
       }
@@ -261,10 +264,10 @@ export function createPendingInputHost(ports: Ports) {
     active: live.active, provisional: live.provisional,
     resend: (id: string, text: string, attachments: readonly AttachmentPart[]) =>
       dispatch(id, text, attachments, ports.nextId(), "queue", ports.resolve(id)),
-    async rewind<T>(id: string, validate: () => void, run: () => T) {
+    async rewind<T>(id: string, validate: () => void | Promise<void>, run: () => T) {
       return ordered(id, async () => {
         if (!available(id)) throw new Error("Session unavailable");
-        validate();
+        await validate();
         await sessions.pendingInputs()?.expire(id);
         ports.changed(id);
         return run();
