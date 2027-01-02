@@ -1,4 +1,6 @@
 import { skillsZh, skillsEn } from "./skillsI18n";
+import { searchZh, searchEn } from "./searchI18n";
+import { searchMatchZh, searchMatchEn } from "./searchMatchI18n";
 import { mcpZh, mcpEn } from "./mcpI18n";
 import { commandsZh, commandsEn } from "./commandsI18n";
 import { hooksZh, hooksEn } from "./hooksI18n";
@@ -59,6 +61,8 @@ export const zhCN: Dict = {
   ...toolFoldingZhCN,
   "tool.fileReturn": "返回操作",
   ...skillsZh,
+  ...searchZh,
+  ...searchMatchZh,
   ...commandsZh,
   ...hooksZh,
   ...workbenchZh,
@@ -757,6 +761,8 @@ export const enUS: Dict = {
   ...toolFoldingEnUS,
   "tool.fileReturn": "Back to operation",
   ...skillsEn,
+  ...searchEn,
+  ...searchMatchEn,
   ...commandsEn,
   ...hooksEn,
   ...workbenchEn,

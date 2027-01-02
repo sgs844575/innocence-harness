@@ -1,4 +1,6 @@
 import { Check, Circle, CircleX, LoaderCircle } from "lucide-react";
+import type { SearchHit } from "../../../../shared/sessionSearchIpc";
+import { SearchExcerpt, SearchText } from "./SearchExcerpt";
 import { isDocumentPreview } from "../../../../shared/ipc";
 import { DocumentPreview } from "./DocumentPreview";
 import { FileCodeView } from "./FileCodeView";
@@ -98,14 +100,22 @@ function ResultText({ text, query, error }: { text: string; query?: string; erro
 
 /** 输出按可滚动高度限制，原文不截断。搜索命中时展示对应的纯文本片段，不改写文件预览。 */
 export function ToolOutput({
-  t, row, code, onOpenFile, query,
+  t, row, code, onOpenFile, query, searchHit,
 }: {
   t: (key: string) => string;
   row: ToolRowModel;
   code?: CodeAppearance;
   onOpenFile?: () => void;
   query?: string;
+  searchHit?: SearchHit;
 }): React.JSX.Element {
+  if (searchHit) {
+    const long = (row.resultText?.length ?? 0) > 8192;
+    if (long || row.previewRef || !row.resultText) return <SearchExcerpt t={t} hit={searchHit} long={long} />;
+    return <pre tabIndex={0} className="tool-result-text scrollbar-thin max-h-60 overflow-auto" data-error={row.isError || undefined}>
+      <SearchText text={row.resultText} hit={searchHit} />
+    </pre>;
+  }
   if (row.cancelled) {
     return row.resultText ? <ResultText text={row.resultText} query={query} error={false} />
       : <span className="tool-note">{t("tool.result.stopped")}</span>;

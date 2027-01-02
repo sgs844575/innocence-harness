@@ -1,11 +1,13 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import type { SearchHit } from "../../../../shared/sessionSearchIpc";
 import { groupToolRows, type ToolGroupCategory, type ToolGroupingOptions } from "./toolGrouping";
 import type { ToolRowModel } from "./toolRows";
 
 /** 由上层先确定目标会话、消息和段。仅允许定位本段中唯一的调用键。 */
 export interface ToolRowTarget {
   rowKey: string;
-  sequence: number;
+  sequence: number | string;
+  searchHit?: SearchHit;
   query?: string;
 }
 
@@ -18,13 +20,15 @@ export interface ToolGroup {
 export type ToolDestination = "result" | "approval";
 export interface ToolFocus {
   where: ToolDestination;
+  searchHit?: SearchHit;
   ref: RefObject<HTMLDivElement | null>;
   query?: string;
 }
 
 export function escapeTool(event: KeyboardEvent) {
   return event.key === "Escape" && !event.defaultPrevented && !event.repeat && !event.nativeEvent.isComposing &&
-    event.keyCode !== 229 && event.currentTarget.contains(event.target as Node);
+    event.keyCode !== 229 && event.currentTarget.contains(event.target as Node) &&
+    !(event.target instanceof Element && event.target.matches("mark[data-search-current]"));
 }
 
 function identity(row: ToolRowModel) {
@@ -118,7 +122,8 @@ export function useToolExpansion(rows: ToolRowModel[], grouping?: ToolGroupingOp
   };
 
   useLayoutEffect(() => {
-    if (!target?.rowKey || (seen.current?.sequence === target.sequence && seen.current.rowKey === target.rowKey) ||
+    if (!target) { seen.current = undefined; return; }
+    if (!target.rowKey || (seen.current?.sequence === target.sequence && seen.current.rowKey === target.rowKey) ||
         root.current?.closest("[hidden], [inert]")) return;
     const key = "row:" + target.rowKey;
     for (const item of items) {
@@ -126,6 +131,11 @@ export function useToolExpansion(rows: ToolRowModel[], grouping?: ToolGroupingOp
       const entry = group ? item.entries.find(candidate => candidate.key === key) : item.key === key ? item : null;
       if (!entry) continue;
       seen.current = target;
+      if (target.searchHit) {
+        // 搜索只临时展开这一条；切换命中时恢复原先手动开合的结果。
+        setLocation({ key, group: group ? item.id : undefined, where: "result", target });
+        break;
+      }
       if (entry.row.verbKey === "tool.verb.task") {
         // 独立任务只能定位到原按钮，不触发打开、停止或审批。
         const node = Array.from(root.current?.querySelectorAll<HTMLElement>(".tool-row[data-row-key]") ?? [])
@@ -142,19 +152,20 @@ export function useToolExpansion(rows: ToolRowModel[], grouping?: ToolGroupingOp
 
   useLayoutEffect(() => {
     const result = focusRef.current;
-    if (!location || !result || result.closest("[hidden], [inert]")) return;
+    if (!location || location.target?.searchHit || !result || result.closest("[hidden], [inert]")) return;
     result.focus({ preventScroll: true });
     (result.querySelector("mark") ?? result).scrollIntoView?.({ block: "center", inline: "nearest" });
   }, [location]);
 
   const current = !location?.target || (location.target.rowKey === target?.rowKey && location.target.sequence === target.sequence)
     ? location : undefined;
+  const search = current?.target?.searchHit && current;
   return {
     root, rowRef, items, expand, toggle, reveal,
-    open: (group: ToolGroup) => groups.get(group.id) ?? group.entries.some(entry => results.get(entry.key)),
-    result: (entry: ToolEntry) => results.get(entry.key),
+    open: (group: ToolGroup) => search?.group === group.id || (groups.get(group.id) ?? group.entries.some(entry => results.get(entry.key))),
+    result: (entry: ToolEntry) => search?.key === entry.key ? true : results.get(entry.key),
     located: (group: ToolGroup) => current?.group === group.id,
     focus: (entry: ToolEntry): ToolFocus | undefined => current?.key === entry.key
-      ? { where: current.where, ref: focusRef, query: current.target?.query } : undefined,
+      ? { where: current.where, ref: focusRef, query: current.target?.query, searchHit: current.target?.searchHit } : undefined,
   };
 }

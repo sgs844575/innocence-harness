@@ -1,6 +1,7 @@
 import { memo } from "react";
-import { Streamdown } from "streamdown";
+import { Streamdown, defaultRehypePlugins } from "streamdown";
 import { useMarkdownAppearance } from "./markdownAppearance";
+import { markdownMatch, type MarkdownMatch } from "./markdownMatch";
 
 /** 代码外观（外观设置）：浅色/深色高亮主题对 + 行号开关。 */
 export interface CodeAppearance {
@@ -19,20 +20,23 @@ export const MarkdownView = memo(function MarkdownView({
   animated,
   code,
   controls,
+  search,
 }: {
   source: string;
   animated?: boolean;
   code?: CodeAppearance;
   controls?: boolean;
+  search?: MarkdownMatch;
 }): React.JSX.Element {
   const appearance = useMarkdownAppearance(code);
   return (
     <div className="msg-body">
       <Streamdown
         // 渲染器 memo 未比较 controls；显式切换时重挂一次，保证旧控件立即移除或恢复。
-        key={String(controls)}
-        animated={animated}
-        mode={animated ? "streaming" : "static"}
+        key={String(controls) + (search?.hit.key ?? "")}
+        animated={animated && !search}
+        mode={animated && !search ? "streaming" : "static"}
+        rehypePlugins={search ? [...Object.values(defaultRehypePlugins), [markdownMatch, search]] : undefined}
         plugins={appearance}
         controls={controls}
         {...(code ? { lineNumbers: code.lineNumbers } : {})}

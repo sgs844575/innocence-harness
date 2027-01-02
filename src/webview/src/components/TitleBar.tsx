@@ -6,6 +6,8 @@ import { ChevronDown, Code, FolderGit2, GitBranch, MoreHorizontal, PanelRightClo
 import logoUrl from "../../../../logo.svg";
 import { TITLEBAR_INLINE_TOOLS_MIN } from "../state/shellLayout";
 import { WindowControls } from "./WindowControls";
+import type { SearchHit } from "../../../shared/sessionSearchIpc";
+import { SearchTitle } from "./chat/SearchExcerpt";
 
 export interface TitleBarMenuItem {
   id: string;
@@ -25,6 +27,7 @@ interface Props {
   onToggleSidebar: () => void;
   landing: boolean;
   title?: string;
+  searchHit?: SearchHit;
   project?: string;
   branch?: string | null;
   /** 分支胶囊位（分支面板等交互内容）；缺省渲染静态分支胶囊。 */
@@ -60,6 +63,7 @@ export function TitleBar({
   onToggleSidebar,
   landing,
   title,
+  searchHit,
   project,
   branch,
   branchSlot,
@@ -128,7 +132,7 @@ export function TitleBar({
       >
       {!landing && (
         <div className="app-no-drag titlebar-current flex min-w-0 flex-1 items-center gap-2 pl-4">
-          {title && (
+          {title && (searchHit?.source === "title" ? <SearchTitle title={title} hit={searchHit} /> :
             <span className="min-w-0 truncate font-(--font-weight-emphasis) whitespace-nowrap text-(--color-foreground-strong)" title={title}>
               {title}
             </span>

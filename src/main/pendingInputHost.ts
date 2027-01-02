@@ -157,7 +157,7 @@ export function createPendingInputHost(ports: Ports) {
           ports.changed(sessionId);
           return { messageId };
         }
-        live.begin(record, messageId);
+        live.begin(record, messageId, promptId);
       }
       const prompt: ChatMessage = {
         id: promptId, role: "user",

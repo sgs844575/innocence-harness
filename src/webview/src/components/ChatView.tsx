@@ -6,6 +6,8 @@ import type { AttachmentPart, ChatMessage, ChatContextUsageSnapshot, ChatPermiss
 import { AutomationRunHeader } from "./automation/navigation/AutomationRunHeader";
 import type { AutomationOrigin } from "./automation/navigation/useAutomationNavigation";
 import { TimelineMessages } from "./chat/TimelineMessages";
+import { SearchMatchBar, useSearchLocation } from "./chat/SearchMatchBar";
+import type { SearchMatchNavigation } from "../state/useSessionSearch";
 import type { OpenTurnReview } from "../state/useTurnReview";
 import { Composer } from "./Composer";
 import { useRequestSurface, type RequestCardProps } from "./pendingRequests/cards/useRequestSurface";
@@ -67,6 +69,7 @@ interface Props extends RequestCardProps {
   onOpenFile?: (row: ToolRowModel) => void;
   onReviewTurn?: OpenTurnReview;
   automationOrigin?: AutomationOrigin;
+  searchMatch?: SearchMatchNavigation;
   /** 上次待审批的文件修改经单次核对并实际写入后刷新工作区。 */
   onRecoveryApplied?: () => void;
   /** 底部终端面板（顶栏终端钮开合；挂在输入卡之后，聊天列全宽）。 */
@@ -121,6 +124,7 @@ export function ChatView({
   onOpenFile,
   onReviewTurn,
   automationOrigin,
+  searchMatch,
   onRecoveryApplied,
   terminalPanel,
   contextUsage,
@@ -140,7 +144,10 @@ export function ChatView({
   const selectedReply = useRef<HTMLDivElement>(null);
   const positioned = useRef<object | undefined>(undefined);
   const destination = automationOrigin?.target;
-  const linkedReply = destination?.kind === "turn" && destination.sessionId === sessionId ? destination : undefined;
+  const search = searchMatch?.hit.sessionId === sessionId ? searchMatch : undefined;
+  const hit = !historyLoading && !historyRecovery ? search?.hit : undefined;
+  useSearchLocation(hit, scrollRef, locate);
+  const linkedReply = !search && destination?.kind === "turn" && destination.sessionId === sessionId ? destination : undefined;
   const anchor = automationOrigin?.anchor ?? linkedReply;
   useLayoutEffect(() => {
     const reply = selectedReply.current;
@@ -195,6 +202,7 @@ export function ChatView({
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
+      {search && <SearchMatchBar t={t} navigation={search} input={history.composer.inputRef} />}
       {waiting.header}
       {automationOrigin && <AutomationRunHeader t={t} origin={automationOrigin} />}
       <div className="relative min-h-0 flex-1">
@@ -221,7 +229,7 @@ export function ChatView({
               <HistoryRecoveryNotice key={sessionId} {...history.notice}>
                 {sessionCost && <SessionCostCard ref={costCardRef} t={t} cost={sessionCost} isFork={isFork}
                   onManageModels={onManageModels} onBudget={budget?.open} />}
-                <TimelineMessages t={t} sessionId={sessionId} messages={messages} streaming={streaming}
+                <TimelineMessages t={t} sessionId={sessionId} messages={messages} streaming={streaming} searchHit={hit}
                   code={code} base={base} pending={pending} byMessage={costByMessage}
                   linkedId={linkedReply?.messageId} assistantRef={selectedReply}
                   onReviewTurn={destination?.kind === "task" ? undefined : review}

@@ -5,6 +5,7 @@ import type { CodeAppearance } from "./MarkdownView";
 import type { ToolGroupingOptions } from "./toolGrouping";
 import { HUMAN_DECISION_SOURCES, type ToolRowModel } from "./toolRows";
 import { ToolGroupRow } from "./ToolGroupRow";
+import { SearchExcerpt } from "./SearchExcerpt";
 import { ToolOutput } from "./ToolOutput";
 import { ToolRowSummary } from "./ToolRowSummary";
 import { PermissionReceipt } from "./PermissionReceipt";
@@ -69,12 +70,13 @@ export function ToolRow({ t, row, code, onOpenSubagent, onOpenFile, expanded, on
       : <ToolRowSummary t={t} row={row} id={id} open={open} toggleRef={trigger}
           onToggle={task ? undefined : () => setOpen(!open)} onFile={openFile} />}
     <Approval t={t} row={row} focus={focus} />
+    {task && focus?.searchHit && <SearchExcerpt hit={focus.searchHit} t={t} />}
     {!task && <div id={id} className="acc-panel" data-open={open} aria-hidden={!open} inert={!open}>
       <div className="acc-panel-inner">
         {mount && <div className="tool-row-result" tabIndex={-1} data-testid={open ? "tool-row-result" : undefined}
           ref={focus?.where === "result" ? focus.ref : undefined} role="group"
           aria-label={[row.toolName, row.filePath || row.title].filter(Boolean).join(" · ")}>
-          <ToolOutput t={t} row={row} code={code} onOpenFile={openFile} query={focus?.query} />
+          <ToolOutput t={t} row={row} code={code} onOpenFile={openFile} query={focus?.query} searchHit={focus?.searchHit} />
           {onBack && <button type="button" onClick={onBack} data-testid="tool-group-back" className="tool-group-back">
             <CornerUpLeft size={13} strokeWidth={1.5} aria-hidden />{t("tool.group.back")}
           </button>}

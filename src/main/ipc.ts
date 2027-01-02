@@ -10,6 +10,8 @@ import { IPC, isChatQuestionResponse, isPermissionChoice, type AttachmentPart, t
 import { registerBrowserIpc } from "./browserIpc";
 import { registerMemoryIpc } from "./memoryIpc";
 import { registerSkillSettingsIpc } from "./skillSettingsIpc";
+import { registerSessionSearchIpc } from "./sessionSearchIpc";
+import { createSessionSearch } from "./sessionSearch";
 import { registerCommandSettingsIpc } from "./commandSettingsIpc";
 import { registerHookHistoryIpc } from "./hookHistoryIpc";
 import { registerHookSettingsIpc } from "./hookSettingsIpc";
@@ -303,6 +305,7 @@ export function registerIpcHandlers(): void {
   });
   ipcMain.handle(IPC.messagesList, (_e, sessionId: string) => sessions.listMessages(sessionId));
   registerPendingRecoveryIpc(() => getMainWindow()?.webContents, () => pendingInputHost, () => pendingApprovalHost);
+  registerSessionSearchIpc(() => getMainWindow()?.webContents, () => createSessionSearch({ provisional: pendingInputHost.provisional }));
   registerTurnReviewIpc(() => getMainWindow()?.webContents, () => getTurnRestoreHost());
   // 上下文容量指示器：按会话查当前计量快照（未水合先惰性水合；无 → null）。
   ipcMain.handle(IPC.contextUsageQuery, (_e, sessionId: string) => sessions.getContextUsage(sessionId));

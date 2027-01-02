@@ -8,6 +8,7 @@ type RowProps = ComponentProps<typeof MessageItem>;
 type Props = Pick<RowProps, "t" | "code" | "onOpenSubagent" | "onOpenFile" | "onReviewTurn" | "onEditCost"
   | "onForkMessage" | "forkPending" | "onContinue" | "assistantRef"> & {
   sessionId?: string;
+  searchHit?: RowProps["searchHit"];
   messages: readonly ChatMessage[];
   base: StreamDisplayOptions;
   pending?: StreamDisplayOptions;
@@ -21,7 +22,7 @@ const Row = memo(MessageItem);
 
 /** 保留真实消息节点和键。按消息传入开关、归焦、费用及操作，流中只更新真正变化的行。 */
 export const TimelineMessages = memo(function TimelineMessages({
-  sessionId, messages, t, code, base, pending, streaming, linkedId, assistantRef, byMessage,
+  sessionId, messages, t, code, base, pending, streaming, linkedId, assistantRef, byMessage, searchHit,
   onEditResend, onContinue, onForkMessage, forkPending, onReviewTurn, onEditCost, onOpenSubagent, onOpenFile,
 }: Props) {
   let editable: ChatMessage | undefined;
@@ -33,16 +34,17 @@ export const TimelineMessages = memo(function TimelineMessages({
   const edit = useMemo(() => editable && onEditResend
     ? (text: string) => onEditResend(editable.id, text) : undefined, [editable, onEditResend]);
   let completed = 0;
-  return messages.map(message => {
+  return messages.map((message, index) => {
+    const hit = index === searchHit?.messageIndex ? searchHit : undefined;
     const key = JSON.stringify([sessionId, message.id]);
     if (message.role === "user") {
-      return <Row key={key} message={message} t={t} onForkMessage={onForkMessage}
+      return <Row key={key} message={message} t={t} onForkMessage={onForkMessage} searchHit={hit}
         forkRunning={onForkMessage && streaming} forkPending={forkPending}
         canEdit={message === editable} onEditSend={message === editable ? edit : undefined} />;
     }
     const estimate = byMessage?.get(message.id);
     const last = message === messages.at(-1);
-    return <Row key={key} message={message} t={t} code={code}
+    return <Row key={key} message={message} t={t} code={code} searchHit={hit}
       stream={pending?.pendingByMessage?.has(message.id) ? pending : base}
       assistantRef={linkedId === message.id ? assistantRef : undefined}
       reviewNumber={!message.streaming && onReviewTurn ? ++completed : undefined}

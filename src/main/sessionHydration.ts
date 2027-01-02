@@ -187,6 +187,24 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
       },
     ], true);
   }
+  const messages = projectSessionHistory(decoded, at);
+  let retitled = false;
+  // 索引丢失后由扫描重建的老会话（默认标题）：按首条用户消息重题，与
+  // appendSessionMessage 的实时改题同规则——标题不因索引丢失而退化为占位。
+  if (record.title === "新会话") {
+    const firstUser = messages.find((m) => m.role === "user");
+    const text = firstUser ? messageText(firstUser.parts).split("\n")[0].slice(0, 24) : "";
+    if (text) {
+      record.title = text;
+      retitled = true;
+    }
+  }
+  publish(messages, retitled);
+}
+
+/** 只投影已解码的可见消息。搜索与正式回放共用片段位置，不触碰转录、索引或会话缓存。 */
+export function projectSessionHistory(decoded: ReturnType<typeof decodeTranscript>, at: number): ChatMessage[] {
+  const history = decoded.history;
   const messages: ChatMessage[] = [];
   const liveSnapshots = new Set<ChatMessage>();
   const lastAssistant = new Map<string, ChatMessage>();
@@ -245,16 +263,5 @@ export function hydrateSessionMessages(record: SessionRecord, options: HydrateOp
   for (const [turnId, message] of lastAssistant) bindSessionTurn(message, turnId);
   // 旧快照中任意一段结果带有实况字段，整条回复都可能按完成顺序写入。
   for (const message of liveSnapshots) message.parts = snapshotToolParts(message.parts, true);
-  let retitled = false;
-  // 索引丢失后由扫描重建的老会话（默认标题）：按首条用户消息重题，与
-  // appendSessionMessage 的实时改题同规则——标题不因索引丢失而退化为占位。
-  if (record.title === "新会话") {
-    const firstUser = messages.find((m) => m.role === "user");
-    const text = firstUser ? messageText(firstUser.parts).split("\n")[0].slice(0, 24) : "";
-    if (text) {
-      record.title = text;
-      retitled = true;
-    }
-  }
-  publish(messages, retitled);
+  return messages;
 }

@@ -1,11 +1,14 @@
 // 消息行：用户 = 右对齐圆角气泡（悬停出复制；最近一条可编辑重发）；
 // 助手 = 无头部帧（思考行/工具时间线/正文段），中断帧带「继续」图标钮。
-import { useEffect, useRef, useState } from "react";
-import { ArrowUp, Check, Copy, Pencil, RotateCcw, X } from "lucide-react";
+import { useRef } from "react";
+import { RotateCcw } from "lucide-react";
 import type { ChatMessage, TurnCostEstimate } from "../../../shared/ipc";
-import { attachmentPartsOf, messageText } from "../../../shared/ipc";
+import { messageText } from "../../../shared/ipc";
 import { MarkdownView, type CodeAppearance } from "./chat/MarkdownView";
-import { MessageForkMenu } from "./chat/MessageForkMenu";
+import type { SearchHit } from "../../../shared/sessionSearchIpc";
+import { CopyButton, UserBubble } from "./chat/UserBubble";
+import { searchPosition } from "./chat/searchPosition";
+import { SearchExcerpt } from "./chat/SearchExcerpt";
 import { TurnSummary } from "./chat/TurnSummary";
 import { TurnCostRow } from "./chat/TurnCostRow";
 import { ThinkingRow } from "./chat/ThinkingRow";
@@ -14,13 +17,15 @@ import { projectMessage } from "./chat/messageTimeline";
 import { useTimelineAction } from "./chat/useTimelineOptions";
 import type { ToolRowModel } from "./chat/toolRows";
 import type { StreamDisplayOptions } from "./chat/toolGrouping";
-import { AttachmentStrip } from "./composer/AttachmentChips";
 import type { TaskRowClue } from "../state/subagentRuns";
 import type { OpenTurnReview } from "../state/useTurnReview";
+
+export { CopyButton };
 
 interface Props {
   t: (key: string) => string;
   message: ChatMessage;
+  searchHit?: SearchHit;
   /** 最近一条用户消息（且不在流式）= 可编辑重发。 */
   canEdit?: boolean;
   onEditSend?: (text: string) => void;
@@ -54,7 +59,7 @@ interface Props {
   unavailableReason?: "usage" | "config";
 }
 
-export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onForkMessage, forkPending, forkRunning, continuable, onContinue, code, onOpenSubagent, onOpenFile, onReviewTurn, reviewNumber, stream, toolTarget, cost, onEditCost, unavailableReason }: Props): React.JSX.Element {
+export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onForkMessage, forkPending, forkRunning, continuable, onContinue, code, onOpenSubagent, onOpenFile, onReviewTurn, reviewNumber, stream, toolTarget, searchHit, cost, onEditCost, unavailableReason }: Props): React.JSX.Element {
   // 必须早于用户消息提前返回调用；前缀失效时整条重新投影，不借用旧配对。
   const previous = useRef<ReturnType<typeof projectMessage>["prefix"]>(undefined);
   const projection = projectMessage(message, stream, previous.current);
@@ -67,6 +72,7 @@ export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onF
       <UserBubble
         t={t}
         message={message}
+        searchHit={searchHit}
         canEdit={canEdit === true}
         onEditSend={onEditSend}
         onForkMessage={onForkMessage}
@@ -78,13 +84,15 @@ export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onF
 
   const streaming = message.streaming === true;
   const { segments } = timeline;
-  const target = toolTarget?.messageId === message.id
-    && timeline.rows.filter(row => row.rowKey === toolTarget.rowKey).length === 1 ? toolTarget : undefined;
+  const position = searchPosition(message, timeline, searchHit);
+  const target = position.tool ?? (toolTarget?.messageId === message.id
+    && timeline.rows.filter(row => row.rowKey === toolTarget.rowKey).length === 1 ? toolTarget : undefined);
   // 段间距 16px（参考行列表 gap-4）：思考行/工具时间线/正文段之间统一节奏。
   return (
     <div ref={assistantRef} tabIndex={assistantRef ? -1 : undefined}
       className="rise-in group/assistant-row flex flex-col gap-4 rounded-(--radius-control-sm) focus-visible:outline-2 focus-visible:outline-(--color-accent)">
-      <TurnSummary key={message.id} message={message} timeline={timeline} target={target} enabled={stream?.aggregateResponse} continuable={continuable} t={t} code={code}
+      <TurnSummary key={message.id} message={message} timeline={timeline} target={target}
+        textTarget={searchHit && position.segment !== undefined ? { key: searchHit.key, segment: position.segment } : undefined} enabled={stream?.aggregateResponse} continuable={continuable} t={t} code={code}
         onOpenFile={openFile} onReviewTurn={onReviewTurn} reviewNumber={reviewNumber}>
       {selection => segments.map((segment, index) => {
         const live = streaming && index === segments.length - 1;
@@ -104,13 +112,16 @@ export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onF
             target={selection && rows.some(row => row.rowKey === selection.rowKey) ? selection : undefined}
             onOpenSubagent={openSubagent} onOpenFile={openFile} grouping={stream?.grouping} />;
         }
+        const search = searchHit && position.segment === index
+          ? { hit: searchHit, offset: position.offset!, excerpt: t("search.match.excerpt") } : undefined;
         return (
-          <div key={index} className="min-h-6">
-            <MarkdownView source={segment.text} animated={live} code={code} />
+          <div key={index} className={search ? "min-h-6 border-l-2 border-(--color-accent) pl-3" : "min-h-6"}>
+            <MarkdownView source={segment.text} animated={live} code={code} search={search} />
           </div>
         );
       })}
       </TurnSummary>
+      {position.excerpt && <SearchExcerpt hit={position.excerpt} t={t} />}
       {cost?.messageId === message.id && <TurnCostRow t={t} cost={cost} onEditCost={onEditCost} unavailableReason={unavailableReason} />}
       {streaming && message.parts.length === 0 && (
         <div className="flex items-center gap-1.5 text-(--color-faint)">
@@ -142,153 +153,6 @@ export function MessageItem({ t, message, assistantRef, canEdit, onEditSend, onF
         </div>
       )}
     </div>
-  );
-}
-
-/** 用户气泡：悬停出复制；最近一条额外出编辑钮——编辑中气泡换为文本域，
- *  Enter 或发送图标钮确认（替换原消息重发，历史截断）、Esc 或取消图标钮退出。 */
-function UserBubble({
-  t,
-  message,
-  canEdit,
-  onEditSend,
-  onForkMessage,
-  forkPending,
-  forkRunning,
-}: {
-  t: (key: string) => string;
-  message: ChatMessage;
-  canEdit: boolean;
-  onEditSend?: (text: string) => void;
-  onForkMessage?: (messageId: string) => void;
-  forkPending?: boolean;
-  forkRunning?: boolean;
-}): React.JSX.Element {
-  const text = messageText(message.parts);
-  // 附件 part 独立于文本渲染（气泡内附件条：图像直显 + 文件 chip）；
-  // 编辑视图中同样展示（编辑改文本，附件原样保留并可见）。
-  const attachmentParts = attachmentPartsOf(message.parts);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(text);
-  const areaRef = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    if (editing) {
-      const el = areaRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(el.value.length, el.value.length);
-      }
-    }
-  }, [editing]);
-
-  const submit = (): void => {
-    const next = draft.trim();
-    if (!next) return;
-    setEditing(false);
-    onEditSend?.(next);
-  };
-
-  const cancel = (): void => {
-    setDraft(text);
-    setEditing(false);
-  };
-
-  return (
-    <div className="rise-in group/user-row flex flex-col items-end">
-      {editing ? (
-        <div className="flex w-full max-w-xl flex-col gap-2">
-          {attachmentParts.length > 0 && <AttachmentStrip parts={attachmentParts} />}
-          <textarea
-            ref={areaRef}
-            value={draft}
-            rows={Math.min(8, draft.split("\n").length + 1)}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                submit();
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                cancel();
-              }
-            }}
-            aria-label={t("chat.edit")}
-            className="scrollbar-thin w-full resize-none rounded-xl border border-(--color-border-hover) bg-(--color-surface) px-4 py-3 leading-relaxed outline-none text-(--color-foreground)"
-          />
-          {/* 编辑动作行：发送图标钮确认重发（与输入卡发送钮同图标）、取消图标钮退出。 */}
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              aria-label={t("chat.edit.send")}
-              title={t("chat.edit.send")}
-              disabled={!draft.trim()}
-              onClick={submit}
-              className="grid size-7 place-items-center rounded-md border border-(--color-border) bg-(--color-raised) text-(--color-foreground) hover:bg-(--color-hover) disabled:opacity-40"
-            >
-              <ArrowUp size={14} strokeWidth={2} />
-            </button>
-            <button
-              type="button"
-              aria-label={t("chat.edit.cancel")}
-              title={t("chat.edit.cancel")}
-              onClick={cancel}
-              className="grid size-7 place-items-center rounded-md text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground)"
-            >
-              <X size={14} />
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="flex max-w-xl flex-col gap-2 rounded-xl rounded-tr-[2px] border border-(--color-border) bg-(--color-surface) px-4 py-3 leading-relaxed whitespace-pre-wrap break-words text-(--color-foreground)">
-          <AttachmentStrip parts={attachmentParts} />
-          {text}
-        </div>
-      )}
-      {!editing && (
-        <div className="mt-1 flex items-center gap-1 opacity-0 transition-opacity group-hover/user-row:opacity-100 focus-within:opacity-100">
-          <CopyButton t={t} text={text} />
-          {onForkMessage && (
-            <MessageForkMenu t={t} onFork={() => onForkMessage(message.id)} forkPending={forkPending} forkRunning={forkRunning} />
-          )}
-          {canEdit && (
-            <button
-              type="button"
-              aria-label={t("chat.edit")}
-              title={t("chat.edit")}
-              onClick={() => {
-                setDraft(text);
-                setEditing(true);
-              }}
-              className="grid size-7 place-items-center rounded-md text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground)"
-            >
-              <Pencil size={14} />
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** 悬停复制钮（用户气泡/助手动作行共用；dock 子代理对话视图复用）。 */
-export function CopyButton({ t, text }: { t: (key: string) => string; text: string }): React.JSX.Element {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      type="button"
-      aria-label={copied ? t("chat.copied") : t("chat.copy")}
-      title={copied ? t("chat.copied") : t("chat.copy")}
-      onClick={() => {
-        void navigator.clipboard?.writeText(text).catch(() => undefined);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
-      }}
-      className="grid size-7 place-items-center rounded-md text-(--color-muted) hover:bg-(--color-hover) hover:text-(--color-foreground)"
-    >
-      {copied ? <Check size={14} className="text-(--color-tool-ok)" /> : <Copy size={14} />}
-    </button>
   );
 }
 

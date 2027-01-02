@@ -27,6 +27,7 @@ import { QuestionDraftProvider } from "./components/pendingRequests/cards/Questi
 import { AutomationView } from "./components/AutomationView";
 import { WorkbenchView } from "./components/workbench/WorkbenchView";
 import { SearchDialog } from "./components/SearchDialog";
+import { useSessionSearch } from "./state/useSessionSearch";
 import { useSessionDeletion, useSessions, projectName } from "./state/useSessions";
 import { useChatStream } from "./state/useChatStream";
 import { usePermissionRequestLifecycle } from "./state/permissionRequestLifecycle";
@@ -148,7 +149,6 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
   // 活动会话被归档（侧栏行归档/启动自动归档/重启回放）即离开——主区不得停留在
   // 已归档任务上，标题栏菜单路径之外的全部归档来源由此统一兜底。
   useArchivedSessionGuard(sessions.activeId, sidebar.archived, sessions.newSession);
-  const [searchOpen, setSearchOpen] = useState(false);
   const [traceOpen, setTraceOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const errorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -732,6 +732,21 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     });
   }, [sessions, sidebar, setView]);
 
+  const dismissSearchDrawer = useRef<() => void>(() => {});
+  const selectSearchResult = (id: string) => {
+    dismissSearchDrawer.current();
+    selectSession(id);
+  };
+  const search = useSessionSearch({
+    client: hasBridge() && typeof api.searchSessions === "function" ? api : undefined,
+    sessions: sessions.sessions, archived: sidebar.archived, activeId: view === "chat" ? sessions.activeId : null,
+    onSelect: selectSearchResult, guardedOpen: view === "automation" ? openCreated : undefined,
+    selectAfterGuard: (id) => { dismissSearchDrawer.current(); void sidebar.markUnread(id, false); sessions.selectSession(id); },
+  });
+  const openSearch = useCallback((dismiss: () => void) => {
+    dismissSearchDrawer.current = dismiss;
+    search.show();
+  }, [search.show]);
   const automation = useAutomationNavigation({
     view, activeId: sessions.activeId, selectSession, openHistory: () => setView("automation"),
     ready: !chat.historyLoading && !chat.historyRecovery, messages: chat.messages, revision: chat.historyRevision,
@@ -802,7 +817,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
       view={view}
       onViewChange={setView}
       onNewSession={newChat}
-      onOpenSearch={() => setSearchOpen(true)}
+      onOpenSearch={openSearch}
       onOpenWorkspace={() => void openWorkspace()}
       toast={error}
       dock={
@@ -906,6 +921,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
       dockResizing={dockResizing}
       titleBar={(nav) => (
         <TitleBar
+          searchHit={search.match?.hit}
           t={t}
           platform={appInfo?.platform}
           sidebarOpen={nav.sidebarOpen}
@@ -1020,7 +1036,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
             onArchive={(id) => void sidebar.archive(id)}
             onRestore={(id) => void sidebar.restore(id)}
             onOpenSettings={openSettings}
-            onSearch={() => setSearchOpen(true)}
+            onSearch={() => openSearch(dismiss)}
             onAutomation={() => { dismiss(); setView("automation"); }}
             onWorkbench={() => { dismiss(); setView("workbench"); }}
             onNewProject={hasBridge() ? () => void openWorkspace() : undefined}
@@ -1179,6 +1195,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
         return (
           <TaskRunProvider runs={activeRuns} sessionId={sessions.activeId}>
           <ChatView
+            searchMatch={search.match}
             automationOrigin={automation.origin}
             sessionTitle={activeSession?.title}
             onRecoveryApplied={() => setGitTick((tick) => tick + 1)}
@@ -1244,8 +1261,9 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
           {budgetMenu?.dialog}
           <SearchDialog
             t={t}
-            open={searchOpen}
-            sessions={sessions.sessions}
+            open={search.open}
+            sessions={search.sessions}
+            search={search.controller}
             commands={[
               {
                 id: "new-task",
@@ -1256,8 +1274,8 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
               { id: "automation", label: t("sidebar.nav.automation"), onSelect: () => setView("automation") },
               { id: "settings", label: t("sidebar.settings"), onSelect: openSettings },
             ]}
-            onSelect={selectSession}
-            onClose={() => setSearchOpen(false)}
+            onSelect={selectSearchResult}
+            onClose={search.close}
           />
           {graphRoot !== null && (
             <GitGraphDialog t={t} root={graphRoot} onClose={() => setGraphRoot(null)} />

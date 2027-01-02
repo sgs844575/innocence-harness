@@ -18,10 +18,11 @@ function ChangeDetails({ header, children }: { header: ReactNode; children: Reac
   </details>;
 }
 
-export function TurnSummary({ message, timeline, target, enabled, continuable, children, t, code, onOpenFile, onReviewTurn, reviewNumber }: {
+export function TurnSummary({ message, timeline, target, textTarget, enabled, continuable, children, t, code, onOpenFile, onReviewTurn, reviewNumber }: {
   message: ChatMessage;
   timeline: ReturnType<typeof messageTimeline>;
   target?: ToolRowTarget;
+  textTarget?: { key: string; segment: number };
   enabled?: boolean;
   continuable?: boolean;
   children: (selection?: ToolRowTarget) => ReactNode[];
@@ -36,11 +37,12 @@ export function TurnSummary({ message, timeline, target, enabled, continuable, c
   const [jump, setJump] = useState<ToolRowTarget>();
   const next = useRef(0);
   const panelId = useId();
-  const expanded = !summary || (manual ?? Boolean(summary.hasErrors || target));
+  const reveal = summary && textTarget && textTarget.segment < summary.conclusionIndex ? textTarget.key : undefined;
+  const expanded = !summary || (manual ?? Boolean(summary.hasErrors || target || reveal));
   useLayoutEffect(() => {
-    if (target?.rowKey) setManual(true);
+    if (target?.rowKey || reveal) setManual(true);
     setJump(undefined);
-  }, [target?.rowKey, target?.sequence]);
+  }, [target?.rowKey, target?.sequence, reveal]);
   const content = children(jump ?? target);
   const label = reviewNumber ? t("turnReview.turn").replace("{n}", String(reviewNumber)) : "";
   const review = !message.streaming && onReviewTurn && (
@@ -108,7 +110,7 @@ export function TurnSummary({ message, timeline, target, enabled, continuable, c
         </div>
       </div>}
       <div id={panelId} aria-hidden={!expanded} inert={!expanded} data-open={expanded}
-        className={!summary ? "contents" : target || jump ? "acc-panel transition-none!" : "acc-panel"}
+        className={!summary ? "contents" : target || jump || reveal ? "acc-panel transition-none!" : "acc-panel"}
         onClickCapture={event => {
           if (!summary && event.target instanceof Element &&
             event.target.closest('.tool-flag, .tool-timeline button[aria-expanded="false"]')) setManual(true);

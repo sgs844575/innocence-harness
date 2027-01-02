@@ -26,6 +26,7 @@ import type { HarnessSettingsPatch } from "./settingsPatch";
 import type { MemoryIpcApi } from "./memoryIpc";
 import type { SubagentSettingsApi } from "./subagentIpc";
 import type { PluginCatalogApi } from "./pluginCatalogIpc";
+import type { SessionSearchApi } from "./sessionSearchIpc";
 import type { EditorIpcApi } from "./editorIpc";
 
 export const IPC = {
@@ -962,7 +963,7 @@ import type { SkillSettingsApi } from "./skillSettingsIpc";
 import type { CommandSettingsApi } from "./commandSettingsIpc";
 import type { HookSettingsApi } from "./hookSettingsIpc";
 import type { WorkbenchApi } from "./workbenchIpc";
-export interface InnocenceCodeApi extends AppUpdateApi, BudgetApi, PendingRequestsApi, HookHistoryApi, ExtensionConnectionsApi, WorkspaceInstructionsApi, ModelConnectionApi, PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi {
+export interface InnocenceCodeApi extends AppUpdateApi, BudgetApi, PendingRequestsApi, HookHistoryApi, ExtensionConnectionsApi, WorkspaceInstructionsApi, ModelConnectionApi, PermissionRulesApi, SkillSettingsApi, CommandSettingsApi, HookSettingsApi, WorkbenchApi, McpSettingsApi, SidebarApi, AutomationApi, MemoryIpcApi, EditorIpcApi, SubagentSettingsApi, PluginCatalogApi, SessionSearchApi {
   getAppInfo(): Promise<AppInfo>;
   /** 进程监视器：当前各进程 CPU/内存快照（顶栏应用菜单）。 */
   getAppMetrics(): Promise<AppProcessMetric[]>;

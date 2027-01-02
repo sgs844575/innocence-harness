@@ -27,7 +27,7 @@ interface Props {
   /** Ctrl+N 新建任务（App 层接线到 newSession）。 */
   onNewSession: () => void;
   /** Ctrl+K 打开搜索。 */
-  onOpenSearch: () => void;
+  onOpenSearch: (dismissSidebar: () => void) => void;
   /** Ctrl+O 打开工作区（顶栏应用菜单同款动作）；缺省 = 快捷键不生效。 */
   onOpenWorkspace?: () => void;
   /** 受控视图（缺省内部状态）；设置页/自动化页入口由 App 驱动。 */
@@ -155,7 +155,7 @@ export function AppShell({
       }
       if (key === "k") {
         event.preventDefault();
-        onOpenSearch();
+        onOpenSearch(dismiss);
       } else if (key === "n") {
         event.preventDefault();
         // 受控模式由宿主统一确认切页和新建，避免放弃草稿前先清空当前会话。

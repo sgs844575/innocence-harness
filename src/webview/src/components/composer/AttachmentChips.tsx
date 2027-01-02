@@ -14,31 +14,34 @@ export function imagePreviewKey(part: AttachmentPart): string | undefined {
 }
 
 /** 用户气泡里的附件条：图像缩略 + 文件 chip。 */
-export function AttachmentStrip({ parts }: { parts: readonly AttachmentPart[] }): React.JSX.Element | null {
+export function AttachmentStrip({ parts, match }: { parts: readonly AttachmentPart[]; match?: { index: number; excerpt: React.ReactNode } }): React.JSX.Element | null {
   if (parts.length === 0) return null;
   return (
     <div className="flex flex-wrap justify-end gap-2">
-      {parts.map((part) => {
+      {parts.map((part, index) => {
         const imageKey = imagePreviewKey(part);
-        if (imageKey !== undefined) {
-          return (
+        const selected = match?.index === index;
+        const key = part.source.key + ":" + index;
+        const chip = imageKey !== undefined ? (
             <img
-              key={part.source.key}
+              key={key}
               src={contentUrl(imageKey)}
               alt={part.name}
               className="max-h-40 max-w-64 rounded-lg border border-(--color-border) object-contain"
             />
-          );
-        }
-        return (
+        ) : (
           <span
-            key={part.source.key}
-            className="flex items-center gap-1.5 rounded-lg border border-(--color-border) bg-(--color-raised) px-2 py-1 text-[12px] text-(--color-foreground)"
+            key={key}
+            className={"flex max-w-full items-center gap-1.5 rounded-lg border bg-(--color-raised) px-2 py-1 text-[12px] text-(--color-foreground) " + (selected ? "border-(--color-accent)" : "border-(--color-border)")}
           >
             <FileText size={12} strokeWidth={1.5} className="shrink-0 text-(--color-muted)" />
             <span className="max-w-48 truncate">{part.name}</span>
           </span>
         );
+        return selected ? <div key={key} data-search-attachment={index} className="flex min-w-0 max-w-[528px] flex-col items-end gap-1">
+          {chip}
+          {match.excerpt}
+        </div> : chip;
       })}
     </div>
   );
