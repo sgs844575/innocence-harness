@@ -56,9 +56,9 @@ beforeEach(() => {
   Element.prototype.scrollTo = scrollTo;
   Element.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal("ResizeObserver", class {
-    constructor(private fn: () => void) {}
+    constructor(private fn: (entries: { target: Element }[]) => void) {}
     observe(el: Element) {
-      if (el.matches('[data-testid="chat-timeline"]')) resize = this.fn;
+      if (el.matches('[data-testid="chat-timeline"]')) resize = () => this.fn([{ target: el }]);
     }
     disconnect() {}
     unobserve() {}

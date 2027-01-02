@@ -1,6 +1,6 @@
 // 会话页：消息时间线 + 左缘虚线刻度 + 输入卡上方活动胶囊行 + 底部输入卡；
 // 中断的末条助手消息带「继续」图标钮；上滚脱离贴底时出回到底部钮；发送即回贴底。
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { ArrowDown } from "lucide-react";
 import type { AttachmentPart, ChatMessage, ChatContextUsageSnapshot, ChatPermissionEvent, HarnessSettings, SessionCostEstimate, TurnCostEstimate } from "../../../shared/ipc";
 import { AutomationRunHeader } from "./automation/navigation/AutomationRunHeader";
@@ -136,7 +136,7 @@ export function ChatView({
   const history = useHistoryControls(t, historyLoading, historyRecovery);
   // 贴底策略：用户上滚（scrollTop 减小）→ 暂停跟随；回到底部（距底 <48px）→ 恢复。
   const {
-    scrollRef, pinned, pinnedRef, scrollFraction, onScroll, onScrollIntent, onKeyDown, onTouchStart,
+    scrollRef, returnRowRef, pinned, pinnedRef, scrollFraction, onScroll, onScrollIntent, onKeyDown, onTouchStart,
     onFocusCapture, seekTo, scrollToBottom, follow, locate,
   } = useTimelineScroll(sessionId);
   const requests = pendingPermissions ?? (permission ? [permission] : []);
@@ -165,7 +165,7 @@ export function ChatView({
   }, [linkedReply, anchor, automationOrigin?.focus, locate]);
 
   // 消息与显示状态推进时保持贴底；用户同帧表达的意图会先释放 pinnedRef。
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (pinnedRef.current) scrollToBottom(streaming ? "auto" : "smooth");
   }, [messages, pinned, streaming, scrollToBottom, sessionId]);
 
@@ -214,7 +214,7 @@ export function ChatView({
       <div className="relative min-h-0 flex-1">
         {!historyRecovery && messages.length > 0 && (
           <div className="absolute left-[12px] top-1/2 z-[5] -translate-y-1/2">
-            <ChatDashes fraction={scrollFraction} onSeek={seekTo} />
+            <ChatDashes label={t("chat.jumpToPercent")} fraction={scrollFraction} onSeek={seekTo} />
           </div>
         )}
         <div
@@ -225,7 +225,7 @@ export function ChatView({
           onTouchMove={onScrollIntent}
           onKeyDown={onKeyDown}
           onFocusCapture={onFocusCapture}
-          className="scrollbar-thin h-full min-w-0 overflow-y-auto"
+          className={`scrollbar-thin h-full min-w-0 overflow-y-auto ${pinned ? "[overflow-anchor:none]" : ""}`}
           style={{ paddingLeft: 24, paddingRight: 24 }}
         >
           <div data-testid="chat-timeline" className={`${columnClass} ${showEmpty ? "h-full" : "pb-8"}`}>
@@ -256,20 +256,21 @@ export function ChatView({
           data-testid="chat-scroll-fade"
           className="pointer-events-none absolute inset-x-0 bottom-0 z-[1] h-(--space-6) bg-(--color-background) [-webkit-mask-image:linear-gradient(to_bottom,transparent,black)] [mask-image:linear-gradient(to_bottom,transparent,black)]"
         />
-        {!historyRecovery && !pinned && (
+      </div>
+      {!historyRecovery && !pinned && messages.length > 0 && (
+        <div ref={returnRowRef} className="grid h-(--space-10) shrink-0 place-items-center">
           <button
             type="button"
             aria-label={t("chat.backToBottom")}
             title={t("chat.backToBottom")}
             onClick={() => follow("smooth")}
-            // 会话列居中；浮动胶囊退场后不再为右侧槽位偏移。
-            className="dropdown-in origin-bottom absolute bottom-4 left-1/2 z-[5] grid size-8 -translate-x-1/2 place-items-center rounded-full border border-(--color-border) bg-(--color-raised) text-(--color-muted) shadow-(--shadow-pop) hover:text-(--color-foreground)"
+            className="dropdown-in origin-bottom grid size-(--space-8) place-items-center rounded-full border border-(--color-border) bg-(--color-raised) text-(--color-muted) shadow-(--shadow-pop) hover:text-(--color-foreground)"
             data-state="open"
           >
             <ArrowDown size={14} strokeWidth={1.5} />
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
       {waiting.cards}
 

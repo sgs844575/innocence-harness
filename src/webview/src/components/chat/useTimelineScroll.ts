@@ -5,6 +5,7 @@ const DASH_SEGMENTS = 9;
 
 export interface TimelineScrollControls {
   scrollRef: React.RefObject<HTMLDivElement | null>;
+  returnRowRef: React.RefObject<HTMLDivElement | null>;
   pinned: boolean;
   pinnedRef: React.RefObject<boolean>;
   scrollFraction: number;
@@ -17,6 +18,10 @@ export interface TimelineScrollControls {
   scrollToBottom: (behavior: ScrollBehavior) => void;
   follow: (behavior?: ScrollBehavior) => void;
   locate: () => void;
+}
+
+function scrollBehavior(requested: ScrollBehavior): ScrollBehavior {
+  return requested === "smooth" && window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : requested;
 }
 
 function isScrollable(element: Element, deltaY: number): boolean {
@@ -39,47 +44,57 @@ export function wheelStartsNestedScroll(target: EventTarget | null, container: H
 /** 滚动意图先于 React 提交写入 ref；尺寸观察与事件处理器只读取这一份当前状态。 */
 export function useTimelineScroll(sessionId: string | undefined): TimelineScrollControls {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const returnRowRef = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
   const pinnedRef = useRef(true);
   const [scrollFraction, setScrollFraction] = useState(0);
   const segmentRef = useRef(-1);
   const lastScrollTop = useRef(0);
+  const seekingAway = useRef(false);
   const touchY = useRef(0);
   const sessionRef = useRef(sessionId);
 
+  // 回底行暂占的高度仍属于完整视口。显隐时不移动正文，也不改变贴底阈值和九段刻度。
+  const scrollRange = useCallback((el: HTMLElement) =>
+    Math.max(0, el.scrollHeight - el.clientHeight - (returnRowRef.current?.offsetHeight ?? 0)), []);
+
   const distanceFromBottom = useCallback(() => {
     const el = scrollRef.current;
-    return el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0;
-  }, []);
+    return el ? scrollRange(el) - el.scrollTop : 0;
+  }, [scrollRange]);
 
   const syncPinned = useCallback((next: boolean) => {
+    if (next) seekingAway.current = false;
     pinnedRef.current = next;
     setPinned(current => current === next ? current : next);
   }, []);
 
   const syncFraction = useCallback(() => {
     const el = scrollRef.current;
-    const range = el ? el.scrollHeight - el.clientHeight : 0;
+    const range = el ? scrollRange(el) : 0;
     const fraction = el && range > 0 ? Math.min(1, Math.max(0, el.scrollTop / range)) : 0;
     // 刻度只有九段；滚动时只有实际跨越档位才重渲染输入区。
     const segment = Math.round(fraction * (DASH_SEGMENTS - 1));
     if (segment === segmentRef.current) return;
     segmentRef.current = segment;
     setScrollFraction(fraction);
-  }, []);
+  }, [scrollRange]);
 
   const release = useCallback(() => {
     const el = scrollRef.current;
-    if (el && el.scrollHeight > el.clientHeight && pinnedRef.current) syncPinned(false);
-  }, [syncPinned]);
+    if (el && pinnedRef.current && scrollRange(el) > 0) syncPinned(false);
+  }, [scrollRange, syncPinned]);
 
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const wentUp = el.scrollTop < lastScrollTop.current;
+    const delta = el.scrollTop - lastScrollTop.current;
     lastScrollTop.current = el.scrollTop;
-    if (wentUp && distanceFromBottom() >= BOTTOM_THRESHOLD) release();
-    if (distanceFromBottom() < BOTTOM_THRESHOLD) syncPinned(true);
+    const distance = distanceFromBottom();
+    // 从底部平滑跳向上方刻度时，第一帧仍在贴底范围内。越过边界或反向后恢复常规判定。
+    if (distance >= BOTTOM_THRESHOLD || delta > 0) seekingAway.current = false;
+    if (delta < 0 && distance >= BOTTOM_THRESHOLD) release();
+    if (distance < BOTTOM_THRESHOLD && !seekingAway.current) syncPinned(true);
     syncFraction();
   }, [distanceFromBottom, release, syncFraction, syncPinned]);
 
@@ -115,13 +130,15 @@ export function useTimelineScroll(sessionId: string | undefined): TimelineScroll
   }, [distanceFromBottom, release, syncPinned]);
 
   const onFocusCapture = useCallback((event: React.FocusEvent<HTMLDivElement>) => {
-    if (event.target.closest('[data-row-key][data-located="true"], [data-testid="tool-row-file"]')) syncPinned(false);
-  }, [syncPinned]);
+    if (event.target.closest('[data-row-key][data-located="true"], [data-testid="tool-row-file"]')) release();
+  }, [release]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior });
+    // 等待行收起会在浏览器派发滚动事件前缩短正文，按本次实际位置继续跟随。
+    lastScrollTop.current = el.scrollTop;
+    el.scrollTo({ top: el.scrollHeight, behavior: scrollBehavior(behavior) });
   }, []);
 
   const follow = useCallback((behavior: ScrollBehavior = "auto") => {
@@ -132,14 +149,17 @@ export function useTimelineScroll(sessionId: string | undefined): TimelineScroll
   const seekTo = useCallback((fraction: number) => {
     const el = scrollRef.current;
     if (!el) return;
-    if (fraction >= 1) {
+    const range = scrollRange(el);
+    if (!range || fraction >= 1) {
       follow("smooth");
       return;
     }
     syncPinned(false);
-    const range = el.scrollHeight - el.clientHeight;
-    el.scrollTo({ top: fraction * range, behavior: "smooth" });
-  }, [follow, syncPinned]);
+    const top = fraction * range;
+    lastScrollTop.current = el.scrollTop;
+    seekingAway.current = top < el.scrollTop && range - top >= BOTTOM_THRESHOLD;
+    el.scrollTo({ top, behavior: scrollBehavior("smooth") });
+  }, [follow, scrollRange, syncPinned]);
 
   // 自动化定位与用户上滚都释放跟随；定位完成后按真实距离决定是否仍贴底。
   const locate = useCallback(() => {
@@ -159,21 +179,26 @@ export function useTimelineScroll(sessionId: string | undefined): TimelineScroll
     setScrollFraction(0);
   }, [sessionId, syncPinned]);
 
-  // 消息回底由主视图的消息副作用负责；这里只观察不改变 messages 引用的高度增长。
+  // 正文折叠或仅窗口变高都可能消除滚动范围。单独的视口变化不能打断平滑回底。
   useEffect(() => {
     const el = scrollRef.current;
     const column = el?.firstElementChild;
     if (!el || !column || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (pinnedRef.current) scrollToBottom("auto");
-      else syncFraction();
+    const observer = new ResizeObserver((entries) => {
+      if (pinnedRef.current) {
+        if (entries.some(entry => entry.target === column)) scrollToBottom("auto");
+      } else {
+        if (scrollRange(el) === 0) syncPinned(true);
+        syncFraction();
+      }
     });
     observer.observe(column);
+    observer.observe(el);
     return () => observer.disconnect();
-  }, [scrollToBottom, syncFraction]);
+  }, [scrollRange, scrollToBottom, syncFraction, syncPinned]);
 
   return {
-    scrollRef, pinned, pinnedRef, scrollFraction, onScroll, onScrollIntent,
+    scrollRef, returnRowRef, pinned, pinnedRef, scrollFraction, onScroll, onScrollIntent,
     onKeyDown, onTouchStart, onFocusCapture, seekTo, scrollToBottom, follow, locate,
   };
 }
