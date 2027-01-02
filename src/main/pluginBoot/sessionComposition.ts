@@ -94,6 +94,9 @@ export interface SessionCompositionOptions {
   storePreview?: FsPluginConfig["storePreview"];
   /** 由宿主在工具实际执行时解析所属轮次，避免复用会话时固定到首个请求。 */
   observeWrite?: FsPluginConfig["observeWrite"];
+  /** 跨路由共用文件占用表，展示回调单独绑定本次装配的身份。 */
+  writeLeases?: FsPluginConfig["writeLeases"];
+  bindWriteActivity?: (identity: ComposeSessionIdentity, workspaceRoot: string) => FsPluginConfig["writeActivity"];
   getPluginDataRoot?: () => string;
   getMemoryUserRoot?: () => string;
   /** Persistent workspace identity, independent of temporary runtime working directories. */
@@ -925,6 +928,8 @@ export function createSessionComposition(
           ...fsFactoryConfigFor(settings),
           ...(options.storePreview ? { storePreview: options.storePreview } : {}),
           ...(options.observeWrite ? { observeWrite: options.observeWrite } : {}),
+          ...(options.writeLeases && { writeLeases: options.writeLeases }),
+          ...(sessionIdentity && options.bindWriteActivity && { writeActivity: options.bindWriteActivity(sessionIdentity, workspaceRoot) }),
         },
         shell: shellFactoryConfigFor(settings),
       };

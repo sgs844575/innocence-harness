@@ -7,6 +7,7 @@ import { AutomationRunHeader } from "./automation/navigation/AutomationRunHeader
 import type { AutomationOrigin } from "./automation/navigation/useAutomationNavigation";
 import { TimelineMessages } from "./chat/TimelineMessages";
 import { SearchMatchBar, useSearchLocation } from "./chat/SearchMatchBar";
+import { FileWriteBack, FileWriteScope, useFileWriteTarget } from "../state/fileWrites";
 import type { SearchMatchNavigation } from "../state/useSessionSearch";
 import type { OpenTurnReview } from "../state/useTurnReview";
 import { Composer } from "./Composer";
@@ -147,6 +148,10 @@ export function ChatView({
   const search = searchMatch?.hit.sessionId === sessionId ? searchMatch : undefined;
   const hit = !historyLoading && !historyRecovery ? search?.hit : undefined;
   useSearchLocation(hit, scrollRef, locate);
+  const writeTarget = useFileWriteTarget();
+  useLayoutEffect(() => {
+    if (!hit && writeTarget && !writeTarget.childId && writeTarget.sessionId === sessionId && !historyLoading) locate();
+  }, [writeTarget, sessionId, historyLoading, hit, locate]);
   const linkedReply = !search && destination?.kind === "turn" && destination.sessionId === sessionId ? destination : undefined;
   const anchor = automationOrigin?.anchor ?? linkedReply;
   useLayoutEffect(() => {
@@ -203,6 +208,7 @@ export function ChatView({
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
       {search && <SearchMatchBar t={t} navigation={search} input={history.composer.inputRef} />}
+      {!search && <FileWriteBack t={t} sessionId={sessionId} />}
       {waiting.header}
       {automationOrigin && <AutomationRunHeader t={t} origin={automationOrigin} />}
       <div className="relative min-h-0 flex-1">
@@ -229,6 +235,7 @@ export function ChatView({
               <HistoryRecoveryNotice key={sessionId} {...history.notice}>
                 {sessionCost && <SessionCostCard ref={costCardRef} t={t} cost={sessionCost} isFork={isFork}
                   onManageModels={onManageModels} onBudget={budget?.open} />}
+                <FileWriteScope sessionId={sessionId}>
                 <TimelineMessages t={t} sessionId={sessionId} messages={messages} streaming={streaming} searchHit={hit}
                   code={code} base={base} pending={pending} byMessage={costByMessage}
                   linkedId={linkedReply?.messageId} assistantRef={selectedReply}
@@ -236,6 +243,7 @@ export function ChatView({
                   onForkMessage={fork} forkPending={forkPending} onEditResend={edit}
                   onContinue={showContinue ? resume : undefined} onEditCost={changeCost}
                   onOpenSubagent={agent} onOpenFile={file} />
+                </FileWriteScope>
                 {/* 流式等待行：转圈 + 轮换耐心等待提示，位于时间线最底部。 */}
                 {streaming && <WaitingRow t={t} />}
               </HistoryRecoveryNotice>

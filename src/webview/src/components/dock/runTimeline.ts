@@ -4,6 +4,7 @@ import { runToolRow } from "../../state/subagentTools";
 import { applyPendingBoundaries, visibleToolSegments, type StreamDisplayOptions } from "../chat/toolGrouping";
 import { rowKeys } from "../chat/toolIdentityView";
 import { runToolsToTimelineRows, type ToolRowModel } from "../chat/toolRows";
+import { repeatedWriteIds } from "../chat/fileWritePresentation";
 
 type TimelineSegment = Exclude<SubagentRunChunk, { kind: "tools" }> | { kind: "tools"; rows: ToolRowModel[] };
 
@@ -36,5 +37,7 @@ export function runTimeline(run: SubagentRun, stream?: StreamDisplayOptions) {
       }
     }
   });
+  const duplicates = repeatedWriteIds(rows);
+  for (const row of rows) if (row.invocationId && duplicates.has(row.invocationId)) row.ambiguousWrite = true;
   return { rows, segments };
 }

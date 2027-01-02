@@ -68,6 +68,10 @@ it.runIf(process.platform === "win32")("常规、短目录、扩展盘符和混�
   expect(stale.content).toContain("上次读取之后");
   const editCtx = ctx("Edit", extended);
   const change = { path: path.join(root, relative), old_string: "external", new_string: "confirmed" };
+  const withoutRead = await edit.execute(change, ctx("Edit", extended));
+  expect(withoutRead.isError).toBe(true);
+  expect(withoutRead.content).toContain("File changed. No changes written.");
+  expect((await read.execute({ path: rawPath }, ctx("Read"))).content).toContain("external change");
   expect(edit.permissionResource(change, editCtx)).toMatchObject({ scope: relative });
   expect((await edit.execute(change, editCtx)).isError).toBeFalsy();
   expect(await fs.readFile(rawPath, "utf8")).toBe("confirmed change\n");

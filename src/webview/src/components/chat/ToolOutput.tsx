@@ -133,14 +133,16 @@ export function ToolOutput({
   if (row.verbKey === "tool.verb.read" && row.resultText && !row.isError && !query) {
     return <FileCodeView source={row.resultText} filePath={row.filePath ?? row.title} code={code} numbered bounded />;
   }
+  const diff = row.diff ?? row.attemptedDiff;
   return <>
     {row.isError && <div className="tool-failed tool-output-error">
       <CircleX size={14} strokeWidth={1.5} aria-hidden />{t("tool.result.error")}
     </div>}
     {row.command && <pre className="tool-command scrollbar-thin max-h-60 overflow-auto" tabIndex={0}>{row.command}</pre>}
     {row.resultText && <ResultText text={row.resultText} query={query} error={row.isError} />}
-    {row.diff && <DiffBlock removed={row.diff.removed} added={row.diff.added} className="max-h-60" />}
+    {diff && row.isError && <span className="tool-note">{t("fileWrites.attempted")}</span>}
+    {diff && <DiffBlock removed={diff.removed} added={diff.added} className="max-h-60" />}
     {row.todos && <TodoList todos={row.todos} />}
-    {!row.resultText && !row.diff && !row.todos && <span className="tool-note">{t("tool.status.empty")}</span>}
+    {!row.resultText && !diff && !row.todos && <span className="tool-note">{t("tool.status.empty")}</span>}
   </>;
 }

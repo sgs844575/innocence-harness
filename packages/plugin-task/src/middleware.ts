@@ -1,5 +1,6 @@
 import type { Context } from "@innocenceharness/kernel";
 import type { ToolSideEffect } from "@innocenceharness/harness-permissions";
+import { isWritePreventedError } from "@innocenceharness/harness-tools";
 import type {
   Tool,
   ToolContext,
@@ -117,12 +118,19 @@ async function appendCaptureEvents(
   before: BeforeCapture,
   after: AfterCapture,
   declaredPaths: readonly string[],
+  writePrevented: boolean,
 ): Promise<void> {
   // Changes under a child scope (parentInvocationId set) are attributed to
   // the parent task exactly once, by the child's own capture — the parent's
   // delegated tool call never captures, so nothing is counted twice.
   const source: ChangeSource = scope.parentInvocationId === undefined ? "declared" : "delegated";
+  const unknown = new Map(after.unknown.map((change) => [change.path, change]));
   for (const change of diffCaptured(before.paths, after.declared)) {
+    // 已确认没有写入，窗口中的同路径变化不能归给本次调用。沿用未知变更归属保护。
+    if (writePrevented) {
+      if (!unknown.has(change.path)) unknown.set(change.path, { ...change, source: "unknown" });
+      continue;
+    }
     await port.append(context, {
       type: "changeRecorded",
       path: change.path,
@@ -131,7 +139,7 @@ async function appendCaptureEvents(
       afterHash: change.afterHash,
     });
   }
-  const { conflicts, pending } = classifyUnknownChanges(after.unknown, declaredPaths);
+  const { conflicts, pending } = classifyUnknownChanges([...unknown.values()], declaredPaths);
   if (conflicts.length > 0) {
     await port.append(context, { type: "attributionConflict", paths: conflicts.map((change) => change.path) });
   }
@@ -180,10 +188,18 @@ export function createTaskCaptureMiddleware(options: TaskCaptureOptions): ToolEx
           return attributionBlockedResult(unresolvedPaths(decisions));
         }
 
-        const declaredPaths = await declaredWritePaths(tool, invocation, options);
+        let declaredPaths: string[];
+        try {
+          declaredPaths = await declaredWritePaths(tool, invocation, options);
+        } catch (error) {
+          if (!isWritePreventedError(error)) throw error;
+          return { content: error.message, isError: true, writePrevented: true };
+        }
         const before = await options.port.captureBefore(context, { paths: declaredPaths });
+        let writePrevented = false;
         try {
           const result = await next();
+          writePrevented = result.isError === true && result.writePrevented === true;
           return result;
         } finally {
           // Runs even when the tool threw: real effects must still be captured
@@ -193,7 +209,7 @@ export function createTaskCaptureMiddleware(options: TaskCaptureOptions): ToolEx
             paths: declaredPaths,
             expectedVersion: before.version,
           });
-          await appendCaptureEvents(options.port, context, scope, before, after, declaredPaths);
+          await appendCaptureEvents(options.port, context, scope, before, after, declaredPaths, writePrevented);
         }
       } finally {
         await context[Symbol.asyncDispose]();

@@ -1,8 +1,9 @@
 import { PATH_DESCRIPTION, requireString, workspaceTarget } from "./paths";
-import { createPathBinding, type FileTarget } from "./path-binding";
+import type { FileTarget } from "./path-binding";
 import { readChecked } from "./checked-file";
 import { editInput, planEdit } from "./edit-plan";
-import { readContextKey, readSignature, type ReadFileRegistry } from "./read-state";
+import { contentDigest, type ReadFileRegistry } from "./read-state";
+import { checkWrite, createWriteBinding } from "./write-guard";
 import { writeObserved } from "./observed-write";
 import type { FsPluginConfig } from "./config";
 import type { Tool, ToolContext } from "@innocenceharness/harness-tools";
@@ -11,12 +12,10 @@ import type { Tool, ToolContext } from "@innocenceharness/harness-tools";
  *  LF-normalized text (CRLF never breaks old_string), a strategy chain
  *  absorbs the usual copy artifacts (Read line-number prefixes, literal
  *  escapes, curly quotes, indentation drift), and the file's dominant line
- *  ending style is preserved on write-back. The session's read-state
- *  registry (same instance the Read tool records into) lets a not-found
- *  failure say the truth: when the file changed on disk since the model's
- *  last read, the stale read is the diagnosis — not imaginary whitespace. */
+ *  ending style is preserved on write-back. A stale read blocks the edit
+ *  even if the selected fragment still matches. */
 export function createEditTool(registry?: ReadFileRegistry, config: FsPluginConfig = {}): Tool {
-  const binding = createPathBinding(true);
+  const binding = createWriteBinding(config, registry);
   return {
     name: "Edit",
     description:
@@ -57,26 +56,22 @@ export function createEditTool(registry?: ReadFileRegistry, config: FsPluginConf
       const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
       let raw: string;
-      let selected: FileTarget;
+      let digest: string;
+      let selected: FileTarget | undefined;
       try {
         selected = binding.execute(ctx, displayPath, target);
-        raw = await readChecked(selected, ctx.signal, (file) => file.readFile({ encoding: "utf8", signal: ctx.signal }));
+        checkWrite(config, registry, selected, ctx.scope);
+        const bytes = await readChecked(selected, ctx.signal, (file) => file.readFile({ signal: ctx.signal }));
+        digest = contentDigest(bytes);
+        checkWrite(config, registry, selected, ctx.scope, digest);
+        raw = bytes.toString("utf8");
       } catch (err) {
         if (ctx.signal.aborted) throw err;
-        return failure(`读取文件失败：${errText(err)}；请先 Read 确认路径与文件状态`);
+        return binding.conflict(err, ctx, selected) ??
+          failure(`读取文件失败：${errText(err)}；请先 Read 确认路径与文件状态`);
       }
       const match = planEdit(raw, input);
       if (match.status === "not_found") {
-        // 过期读取优先诊断：文件在本会话上次读取后已被外部改动（并行会话/
-        // 外部编辑器）时，模型手里的原文大概率整体过期——先告知重读基于
-        // 当前内容重写编辑，而不是误导去核对并不存在的“缩进差异”。
-        if (staleSinceLastRead(selected, ctx, registry)) {
-          return failure(
-            `old_string 未找到，且磁盘文件在你本会话上次读取之后已被修改（大小或修改时间不同）——` +
-              `你依据的原文已过期，重试同样的摘录不会成功。` +
-              `请重新 Read ${displayPath} 定位目标区段，基于当前内容重新给出 old_string 与 new_string。`,
-          );
-        }
         const near = nearestOccurrenceLine(match.content, input.oldString);
         if (near !== null) {
           const offset = Math.max(1, near - 5);
@@ -108,10 +103,10 @@ export function createEditTool(registry?: ReadFileRegistry, config: FsPluginConf
       try {
         await writeObserved({
           source: "edit", target: selected.absolute, previous: raw, content: next, workspaceRoot: ctx.workspaceRoot, scope: ctx.scope,
-        }, config.observeWrite, selected, ctx.signal);
+        }, config, selected, ctx.signal, registry, digest);
       } catch (err) {
         if (ctx.signal.aborted) throw err;
-        return failure(`写入文件失败：${errText(err)}`);
+        return binding.conflict(err, ctx, selected) ?? failure(`写入文件失败：${errText(err)}`);
       }
       return {
         content: `已替换 ${input.replaceAll ? count : 1} 处：${displayPath}${lineEndings === "CRLF" ? "（保持 CRLF 行尾）" : ""}`,
@@ -174,19 +169,3 @@ function collapseWhitespace(value: string): string {
 
 /** Zero-config Edit tool（默认：persisted args 正文全量保留）。 */
 export const editTool: Tool = createEditTool();
-
-/**
- * 过期读取判定：本会话上下文读过此文件、且当前磁盘签名与上次读取记录不同
- * （mtime 或 size 变化）→ true。注册表缺省（zero-config 实例）或无读取
- * 记录时不判定，走既有失败文案。
- */
-function staleSinceLastRead(
-  target: FileTarget,
-  ctx: ToolContext,
-  registry: ReadFileRegistry | undefined,
-): boolean {
-  const previous = registry?.lookup(target.physical, readContextKey(ctx.scope));
-  if (!previous || !target.info) return false;
-  const current = readSignature(target.info);
-  return current.mtimeMs !== previous.signature.mtimeMs || current.size !== previous.signature.size;
-}

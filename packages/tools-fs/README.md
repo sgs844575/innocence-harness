@@ -20,6 +20,8 @@
 | `FsPlugin` | 内核插件（name `fs`），激活时注册全部五个工具 |
 | `createReadTool(registry, config?)` / `writeTool` / `editTool` / `globTool` / `grepTool` | 各工具可单独注册。Read 绑定会话级已读登记，直接调用时用 `createReadFileRegistry()` 创建 |
 | `createReadFileRegistry` | 会话内已读文件登记（M2 文件状态跟踪）：磁盘签名 + 覆盖面，按 `scope.parentInvocationId` 分桶隔离子代理运行 |
+| `createWriteTool(config?, registry?)` / `createEditTool(registry?, config?)` | 单独装配时传入与 Read 相同的登记表，核对原始版本 |
+| `FileWriteActivity` | 正在写入、已释放、被占用或文件已变更的通知，仅含工作区相对路径、当前调用身份和可核实的占用者 |
 | `resolveWithin(root, target)` | 工作区路径约束（越根即抛） |
 | `walkFiles` | 有界递归列文件（与 Glob/Grep 共用忽略表） |
 | `IGNORED_DIRS` | 忽略目录集合：`node_modules / .git / .vite / out / dist / build / .innocence` |
@@ -42,8 +44,8 @@ plugins.push(FsPlugin); // 宿主接线见 src/main/harnessGlue.ts（插件开�
 - **权限资源**：`Read = read:path`；`Write/Edit = write:path`；`Glob/Grep = read:search`（scope 为被搜目录，整工作区为 `"."`）。
 - **持久化**：Write/Edit 持久化 `path + 正文原文 + contentLength + summary`（有界封顶）——正文供聊天工具行
   展示 diff（开源本地工具，无脱敏）。
-- **会话已读登记（M2）**：`FsPlugin.apply` 每会话创建一份已读注册表；同一文件重复读取时尾注提示"已读过且磁盘未变更（完整/部分口径）"或"磁盘已变更"（mtime+size 签名，签名相同视为未变更）；子代理运行经 `scope.parentInvocationId` 自动分桶，父子互不可见。
-- `Edit` 的 `old_string` 匹配要求唯一（或显式 `replace_all`），强制"先读后改"的工作流。
+- **版本核对**。Read 按会话、任务、路由和父调用分别记录文件身份、时间、大小与原始字节摘要。Edit 和 Write 拒绝过期依据，即使待替换的片段仍匹配。正常写入后只更新发起方的版本。Edit 的 `old_string` 必须唯一或显式使用 `replace_all`。
+- **并行写入**。同一进程的装配实例可注入共享的 `FsPluginConfig.writeLeases`。未注入时使用模块内的共享登记表。`writeActivity` 只接收实际写入阶段的状态和失败归属。读取、排队和审批不占用文件，完成或失败均按原调用对象释放。竞争者收到未写入的回执，应等操作结束后重新读取再提出修改。外部程序不受此登记表约束。
 
 ## 测试
 

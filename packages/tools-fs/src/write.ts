@@ -1,13 +1,14 @@
 import { PATH_DESCRIPTION, requireString, workspaceTarget } from "./paths";
-import { createPathBinding } from "./path-binding";
-import { prepareParents } from "./checked-file";
+import type { FileTarget } from "./path-binding";
 import { writeObserved } from "./observed-write";
+import { createWriteBinding } from "./write-guard";
+import type { ReadFileRegistry } from "./read-state";
 import type { FsPluginConfig } from "./config";
 import type { Tool, ToolContext } from "@innocenceharness/harness-tools";
 
 /** Create or overwrite a file (mkdir -p for parent directories). */
-export function createWriteTool(config: FsPluginConfig = {}): Tool {
-  const binding = createPathBinding(true);
+export function createWriteTool(config: FsPluginConfig = {}, registry?: ReadFileRegistry): Tool {
+  const binding = createWriteBinding(config, registry);
   return {
     name: "Write",
     description:
@@ -37,15 +38,16 @@ export function createWriteTool(config: FsPluginConfig = {}): Tool {
       const input = requireString(args, "path");
       const target = workspaceTarget(ctx.workspaceRoot, input);
       const content = requireString(args, "content");
+      let selected: FileTarget | undefined;
       try {
-        const selected = await prepareParents(binding.execute(ctx, input, target), ctx.signal);
+        selected = binding.execute(ctx, input, target);
         await writeObserved({
           source: "write", target: selected.absolute, content, workspaceRoot: ctx.workspaceRoot, scope: ctx.scope,
-        }, config.observeWrite, selected, ctx.signal);
+        }, config, selected, ctx.signal, registry);
       } catch (err) {
         if (ctx.signal.aborted) throw err;
         // 同 Edit：失败原因走 isError 结果返回，避免被 loop 兜底成通用文案。
-        return {
+        return binding.conflict(err, ctx, selected) ?? {
           content: `写入文件失败：${err instanceof Error ? err.message : String(err)}`,
           isError: true,
         };

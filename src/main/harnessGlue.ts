@@ -76,6 +76,8 @@ import { hostShutdownGate } from "./shutdown";
 import { broadcastSessions, broadcastSidebar, onSessionMetadataChanged } from "./sessionEvents";
 import { createHookHistoryHost } from "./hookHistoryHost";
 import { createPendingRequestsHost } from "./pendingRequestsHost";
+import { createFileWriteHost, type FileWriteHost } from "./fileWritesHost";
+import { FileWriteChannels } from "../shared/fileWrites";
 import { createCredentialStore } from "./credentialStore";
 import { createDesktopNotifier } from "./desktopNotify";
 import { applyCloseToTray } from "./tray";
@@ -240,6 +242,7 @@ export const extensionConnections: ConnectionHost = createConnectionHost({
 });
 const releaseRequestMetadata = onSessionMetadataChanged(() => {
   if (pendingAsks.size || pendingQuestions.size) pendingRequests.refresh();
+  fileWriteHost.refresh();
   hookHistory.refresh();
   extensionConnections.refresh();
 });
@@ -454,6 +457,24 @@ export function bootPaths(): { kernelPath: string; builtinRoot: string } {
  *  build time, long after both are initialized. */
 const reviewRoots = { dataRoot: appDataRoot, cacheRoot: () => app.getPath("userData") };
 const turnReviewCapture = createTurnReviewCapture(saveTurnReview, reviewRoots);
+export const fileWriteHost: FileWriteHost = createFileWriteHost({
+  session: id => sessions.readableSession(id),
+  archived: id => sessions.isSessionArchived(id),
+  workspace: route => routeWorkspace(route, true) ??
+    (!route.taskId && !sessionTaskRoutes.has(route.sessionId) && !unverifiedTaskOwner(route.sessionId)
+      ? sessionScratchDir(route.sessionId) : undefined),
+  canNavigate: route => {
+    const selected = sessionTaskRoutes.get(route.sessionId);
+    return selected ? selected.taskId === route.taskId && selected.routeId === route.routeId
+      : !route.taskId && route.routeId === DEFAULT_ROUTE_ID;
+  },
+  runs: listLiveSubagents,
+  history: id => sessions.listSubagentHistory(id),
+  changed(snapshot) {
+    const win = getMainWindow();
+    if (win && !win.isDestroyed()) win.webContents.send(FileWriteChannels.onFileWrites, snapshot);
+  },
+});
 
 export const workspaceInstructions: InstructionHost = createInstructionHost({
   ...reviewRoots,
@@ -475,6 +496,8 @@ const sessionComposition = createSessionComposition({
   currentSettings: committedSettings,
   callGate: budgetHost.gate,
   observeWrite: turnReviewCapture.observeWrite,
+  writeLeases: fileWriteHost.writeLeases,
+  bindWriteActivity: fileWriteHost.bind,
   storePreview: (bytes, mediaType) => attachmentStore().put(bytes, mediaType),
   getMemoryUserRoot: appDataRoot,
   getMemoryWorkspaceRoot: (runtimeRoot, identity) => identity
@@ -1163,6 +1186,7 @@ export async function deleteChatSession(sessionId: string): Promise<void> {
   });
   sessionTaskRoutes.delete(sessionId);
   persistedTaskSessions.delete(sessionId);
+  fileWriteHost.forget(sessionId);
 }
 
 
@@ -1187,6 +1211,7 @@ export async function disposeAllRuntime(): Promise<void> {
   try { await runtime.disposeAll(); }
   finally {
     releaseRequestMetadata();
+    fileWriteHost.dispose();
     pendingRequests.dispose();
     hookHistory.dispose();
     await extensionConnections.dispose();

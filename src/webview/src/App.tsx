@@ -28,6 +28,8 @@ import { AutomationView } from "./components/AutomationView";
 import { WorkbenchView } from "./components/workbench/WorkbenchView";
 import { SearchDialog } from "./components/SearchDialog";
 import { useSessionSearch } from "./state/useSessionSearch";
+import { FileWriteProvider } from "./state/fileWrites";
+import { isDockDrawer } from "./state/shellLayout";
 import { ShortcutContext, useShortcutPreferences } from "./state/shortcuts";
 import { shortcutBlocked } from "./state/shortcutRouting";
 import { useSessionDeletion, useSessions, projectName } from "./state/useSessions";
@@ -820,6 +822,15 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
 
   return (
     <ShortcutContext.Provider value={shortcuts}>
+    <FileWriteProvider client={hasBridge() && typeof api.fileWrites === "function" && typeof api.onFileWrites === "function" ? api : undefined}
+      activeId={view === "chat" ? sessions.activeId : null} sessions={sessions.sessions} archived={sidebar.archived}
+      onUnavailable={() => showError(t("fileWrites.unavailable"))}
+      onGo={(actor) => {
+        search.close();
+        selectSession(actor.sessionId);
+        if (actor.childId) agents.openChild(actor.sessionId, actor.childId);
+        else if (isDockDrawer(window.innerWidth) || activeDockTabId === "subagents") setDockOpen(false);
+      }}>
     <PendingCardContext.Provider value={requests.cards}>
     <QuestionDraftProvider>
     <AppShell
@@ -1323,6 +1334,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     />
     </QuestionDraftProvider>
     </PendingCardContext.Provider>
+    </FileWriteProvider>
     </ShortcutContext.Provider>
   );
 }

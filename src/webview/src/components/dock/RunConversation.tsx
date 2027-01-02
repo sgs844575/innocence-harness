@@ -8,6 +8,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { runName, type SubagentSource } from "../../state/subagentIdentity";
 import type { SubagentRun } from "../../state/subagentRuns";
+import { FileWriteBack, FileWriteScope, useFileWriteTarget } from "../../state/fileWrites";
+import { isFileMutation } from "../chat/fileWritePresentation";
 import type { ToolRowModel } from "../chat/toolRows";
 import type { StreamDisplayOptions, ToolGroupingOptions } from "../chat/toolGrouping";
 import { MarkdownView, type CodeAppearance } from "../chat/MarkdownView";
@@ -108,7 +110,11 @@ export function RunConversation({
   const { segments: chunks, rows } = useMemo(() => runTimeline(run, stream), [
     run.parentSessionId, run.childId, run.status, run.entries, stream?.showThinking, stream?.showTodos, stream?.pendingInvocations,
   ]);
-  const located = target?.rowKey && rows.filter(row => row.rowKey === target.rowKey).length === 1 ? target : undefined;
+  const writeTarget = useFileWriteTarget();
+  const writer = writeTarget && writeTarget.sessionId === run.parentSessionId && writeTarget.childId === run.childId
+    ? rows.find(row => isFileMutation(row) && !row.ambiguousWrite && row.invocationId === writeTarget.invocationId) : undefined;
+  const located = writeTarget && writer?.rowKey ? { rowKey: writer.rowKey, sequence: "write:" + writeTarget.sequence, returnToConflict: writeTarget.returning }
+    : target?.rowKey && rows.filter(row => row.rowKey === target.rowKey).length === 1 ? target : undefined;
   const lastIndex = chunks.length - 1;
   // 未闭合流式尾部：run.text 扣除已入 text 条目的闭合段；仅运行中渲染。
   const tail = running ? run.text.slice(run.closedTextLength ?? 0) : "";
@@ -172,8 +178,10 @@ export function RunConversation({
     return () => observer.disconnect();
   }, []);
   return (
+    <FileWriteScope sessionId={run.parentSessionId} childId={run.childId}>
     <section aria-label={t("subagent.detail")} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <RunDetailHeader t={t} run={run} source={source} onBack={onBack} onCancelRun={onCancelRun} />
+      <FileWriteBack t={t} sessionId={run.parentSessionId} childId={run.childId} />
       <div className="min-h-0 flex-1">
         <div ref={scrollRef} onScroll={onScroll} className="scrollbar-thin h-full min-w-0 overflow-y-auto"
           onFocusCapture={event => {
@@ -262,5 +270,6 @@ export function RunConversation({
         </div>
       </div>
     </section>
+    </FileWriteScope>
   );
 }

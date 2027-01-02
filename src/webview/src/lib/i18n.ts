@@ -1,4 +1,5 @@
 import { shortcutsZh, shortcutsEn } from "./shortcutI18n";
+import { fileWritesZh, fileWritesEn } from "./fileWritesI18n";
 import { skillsZh, skillsEn } from "./skillsI18n";
 import { searchZh, searchEn } from "./searchI18n";
 import { searchMatchZh, searchMatchEn } from "./searchMatchI18n";
@@ -63,6 +64,7 @@ export const zhCN: Dict = {
   "tool.fileReturn": "返回操作",
   ...skillsZh,
   ...shortcutsZh,
+  ...fileWritesZh,
   ...searchZh,
   ...searchMatchZh,
   ...commandsZh,
@@ -764,6 +766,7 @@ export const enUS: Dict = {
   "tool.fileReturn": "Back to operation",
   ...skillsEn,
   ...shortcutsEn,
+  ...fileWritesEn,
   ...searchEn,
   ...searchMatchEn,
   ...commandsEn,

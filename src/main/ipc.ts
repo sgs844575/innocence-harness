@@ -11,6 +11,7 @@ import { registerBrowserIpc } from "./browserIpc";
 import { registerMemoryIpc } from "./memoryIpc";
 import { registerSkillSettingsIpc } from "./skillSettingsIpc";
 import { registerSessionSearchIpc } from "./sessionSearchIpc";
+import { registerFileWriteIpc } from "./fileWritesIpc";
 import { registerShortcutIpc } from "./shortcutIpc";
 import { shortcutSettings } from "./shortcutSettings";
 import { createSessionSearch } from "./sessionSearch";
@@ -37,6 +38,7 @@ import { registerTurnReviewIpc } from "./turnRestoreHostIpc";
 import { estimateSessionCost } from "@innocenceharness/harness-electron";
 import {
   getAgentModes,
+  fileWriteHost,
   getCommittedHarnessSettings,
   assertSettingsReady,
   getTurnRestoreHost,
@@ -308,6 +310,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.messagesList, (_e, sessionId: string) => sessions.listMessages(sessionId));
   registerPendingRecoveryIpc(() => getMainWindow()?.webContents, () => pendingInputHost, () => pendingApprovalHost);
   registerSessionSearchIpc(() => getMainWindow()?.webContents, () => createSessionSearch({ provisional: pendingInputHost.provisional }));
+  registerFileWriteIpc(() => getMainWindow()?.webContents, () => fileWriteHost);
   registerShortcutIpc(getMainWindow);
   registerTurnReviewIpc(() => getMainWindow()?.webContents, () => getTurnRestoreHost());
   // 上下文容量指示器：按会话查当前计量快照（未水合先惰性水合；无 → null）。

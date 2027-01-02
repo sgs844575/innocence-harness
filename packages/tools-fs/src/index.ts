@@ -20,7 +20,7 @@ export {
 export { createGlobTool, createGrepTool, globTool, grepTool } from "./search";
 export { createWriteTool, writeTool } from "./write";
 export { resolveWithin, walkFiles, IGNORED_DIRS } from "./paths";
-export type { FsPluginConfig } from "./config";
+export type { FileWriteActivity, FsPluginConfig } from "./config";
 
 const registered = new WeakMap<object, "Edit" | "Write">();
 
@@ -46,10 +46,9 @@ export function createFsPlugin(config: FsPluginConfig = {}) {
       // 父会话串读。
       const readFileRegistry = createReadFileRegistry();
       ctx.tools.register(createReadTool(readFileRegistry, config));
-      const write = Object.freeze(createWriteTool(config));
+      const write = Object.freeze(createWriteTool(config, readFileRegistry));
       ctx.tools.register(write);
-      // Edit 共享同一已读注册表：not_found 时可诊断“读取后磁盘被外部改动”
-      // 的过期读取（并行会话/外部编辑器），给出准确重读指引。
+      // 两种写入共用读到的版本。新基准仅来自本调用方的重新读取或成功写入。
       const edit = Object.freeze(createEditTool(readFileRegistry, config));
       ctx.tools.register(edit);
       ctx.tools.register(createGlobTool(config));

@@ -1,12 +1,13 @@
 import type { RefObject } from "react";
 import {
-  ArrowUpRight, Bot, ChevronRight, FileImage, FilePlus, FileText, FolderSearch, Image,
+  ArrowUpRight, Bot, ChevronRight, CircleX, FileImage, FilePenLine, FilePlus, FileText, FolderSearch, Image,
   ListTodo, LoaderCircle, Pencil, Search, ShieldCheck, SquareTerminal, Wrench,
 } from "lucide-react";
 import { isDocumentPreview } from "../../../../shared/ipc";
 import { usePluginClients } from "../../state/pluginClients";
 import { documentIconForName } from "./DocumentPreview";
 import { ToolDelta } from "./ToolGroupRow";
+import { successfulResult, type WriteKind } from "./fileWritePresentation";
 import type { ToolRowModel } from "./toolRows";
 
 type Translate = (key: string) => string;
@@ -27,7 +28,13 @@ function rowIcon(row: ToolRowModel) {
   }
 }
 
-function RowStatus({ t, row }: { t: Translate; row: ToolRowModel }) {
+function RowStatus({ t, row, write }: { t: Translate; row: ToolRowModel; write?: WriteKind }) {
+  if (write === "writing") return <span className="tool-working" role="status">
+    <LoaderCircle size={13} strokeWidth={1.5} aria-hidden />{t("fileWrites.activeWriting")}
+  </span>;
+  if (write) return <span className="tool-note tool-failed">
+    <CircleX size={14} strokeWidth={1.5} aria-hidden />{t("tool.status.failed")}
+  </span>;
   if (row.cancelled) return <span className="tool-note">{t("tool.result.cancelled")}</span>;
   if (row.isError) return <span className="tool-note tool-failed underline decoration-dotted underline-offset-2"
     title={row.resultText?.slice(0, 200)}>{t("tool.status.failed")}</span>;
@@ -46,9 +53,10 @@ function RowStatus({ t, row }: { t: Translate; row: ToolRowModel }) {
 }
 
 /** 调用细节和文件定位是两个平级目标。扩展名称按真实标识展示，不分析名称中的动词。 */
-export function ToolRowSummary({ t, row, id, open, toggleRef, onToggle, onFile }: {
+export function ToolRowSummary({ t, row, write, id, open, toggleRef, onToggle, onFile }: {
   t: Translate;
   row: ToolRowModel;
+  write?: WriteKind;
   id: string;
   open: boolean;
   toggleRef: RefObject<HTMLButtonElement | null>;
@@ -56,7 +64,7 @@ export function ToolRowSummary({ t, row, id, open, toggleRef, onToggle, onFile }
   onFile?: () => void;
 }) {
   const card = usePluginClients().toolCardFor(row.toolName);
-  const Icon = rowIcon(row);
+  const Icon = write === "writing" ? FilePenLine : rowIcon(row);
   const custom = row.verbKey === "tool.verb.default";
   const verb = card?.title || (custom && row.toolName) || t(row.verbKey);
   const target = row.filePath || row.title;
@@ -68,7 +76,7 @@ export function ToolRowSummary({ t, row, id, open, toggleRef, onToggle, onFile }
       ? <>{target.slice(0, -row.title.length)}<span>{row.title}</span></>
       : target}
   </span> : null;
-  const counts = <ToolDelta additions={row.additions} deletions={row.deletions} />;
+  const counts = successfulResult(row) && <ToolDelta additions={row.additions} deletions={row.deletions} />;
   return <div className="group/tool-summary tool-row-line">
     <button type="button" ref={toggleRef} className="tool-row-toggle" data-testid="tool-row-toggle"
       onClick={onToggle} disabled={!onToggle} title={onToggle ? t("tool.preview") : target}
@@ -88,6 +96,6 @@ export function ToolRowSummary({ t, row, id, open, toggleRef, onToggle, onFile }
     </button>}
     {showName && <span className="tool-extra truncate" title={row.toolName}>{row.toolName}</span>}
     {row.detail && !row.filePath && <span className="tool-extra truncate" title={row.detail}>{row.detail}</span>}
-    <RowStatus t={t} row={row} />
+    <RowStatus t={t} row={row} write={write} />
   </div>;
 }

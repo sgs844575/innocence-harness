@@ -15,13 +15,14 @@ export interface FileTarget extends WorkspaceTarget {
 }
 
 const unsafe = () => new Error("路径越出工作区或包含不安全链接");
-export const changed = () => new Error("The workspace path or file changed. Use Read to check the current target.");
+export class FileTargetChanged extends Error {}
+export const changed = () => new FileTargetChanged("The workspace path or file changed. Use Read to check the current target.");
 
 function identity(info: BigIntStats) {
   return [info.dev, info.ino, info.birthtimeNs].join(":");
 }
 
-function signature(info: BigIntStats) {
+export function fileVersion(info: BigIntStats) {
   return [identity(info), info.size, info.mtimeNs, info.ctimeNs, info.mode, info.nlink].join(":");
 }
 
@@ -86,7 +87,7 @@ function check(approved: FileTarget, now: FileTarget, exact: boolean, created = 
   }
   // 读取可接受同一文件的新内容。写入不可沿用旧版本或新建许可覆盖新出现的文件。
   if (exact && approved.info?.isFile()) {
-    if (!now.info || signature(now.info) !== signature(approved.info)) throw changed();
+    if (!now.info || fileVersion(now.info) !== fileVersion(approved.info)) throw changed();
   } else if (exact && !approved.info && now.info && !created) throw changed();
 }
 
@@ -97,6 +98,7 @@ function check(approved: FileTarget, now: FileTarget, exact: boolean, created = 
 export function createPathBinding(write = false) {
   const approvals = new WeakMap<ExecutionScope, FileTarget>();
   return {
+    approved: (scope: ExecutionScope) => approvals.get(scope),
     permission(ctx: ToolContext, input: string) {
       const now = inspect(ctx.workspaceRoot, input, write);
       const approved = approvals.get(ctx.scope);
@@ -124,5 +126,5 @@ export function verifyTarget(target: FileTarget, created = false): FileTarget {
 
 export function verifyHandle(target: FileTarget, info: BigIntStats, created = false): void {
   const now = verifyTarget(target, created);
-  if (!info.isFile() || !now.info || signature(info) !== signature(now.info)) throw changed();
+  if (!info.isFile() || !now.info || fileVersion(info) !== fileVersion(now.info)) throw changed();
 }

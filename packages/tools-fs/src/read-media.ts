@@ -10,7 +10,7 @@ import type { FsPluginConfig } from "./config";
 type ReadInput =
   | Exclude<FileImageProbe, { kind: "other" | "pdf" }>
   | { kind: "document"; extension: string; bytes: Uint8Array }
-  | { kind: "text"; text: string };
+  | { kind: "text"; text: string; bytes: Uint8Array };
 
 export async function readInput(file: FileHandle, target: string, size: number, signal: AbortSignal): Promise<ReadInput> {
   signal.throwIfAborted();
@@ -23,10 +23,11 @@ export async function readInput(file: FileHandle, target: string, size: number, 
     }
     return { kind: "document", extension, bytes: await readDocumentBytes(file, size) };
   }
-  const text = decodeText(await file.readFile({ signal }));
+  const bytes = await file.readFile({ signal });
+  const text = decodeText(bytes);
   return text === null
     ? { kind: "error", reason: "Unsupported binary file. Read accepts text, images, PDF, documents, presentations and spreadsheets." }
-    : { kind: "text", text };
+    : { kind: "text", text, bytes };
 }
 
 /** 模型与预览共用同一份规范化图像。无存储端口时沿用工具的内联图像协议。 */

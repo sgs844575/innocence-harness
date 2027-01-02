@@ -10,6 +10,13 @@ export type FileWrite = {
 
 export type FinishWrite = (written: boolean) => void | Promise<void>;
 
+export interface FileWriteActivity {
+  kind: "writing" | "released" | "busy" | "changed";
+  relative: string;
+  scope: ExecutionScope;
+  owner?: ExecutionScope;
+}
+
 /**
  * fs 插件工厂配置：宿主按当次 settings 快照装配（经 PluginFactoryContext
  * settings → 组合根工厂入参）；零配置缺省与设置默认值对齐。
@@ -25,6 +32,10 @@ export interface FsPluginConfig {
   storePreview?: StorePreview;
   /** 写入前观察本次调用，可返回接收写入结果的回调。观察失败不改变工具行为。 */
   observeWrite?: (input: FileWrite) => FinishWrite | void | Promise<FinishWrite | void>;
+  /** 跨会话、路由和装配实例共用。只在持有写入权时登记，不持久化。 */
+  writeLeases?: Map<string, ExecutionScope>;
+  /** 只发本次文件的相对路径和调用身份，不发正文或完整工作区。 */
+  writeActivity?: (event: FileWriteActivity) => void;
   /** 仅调用方确认本次装配的写入策略可复核时，才允许用原工具实例核验预演来源。 */
   allowFileChangeRecovery?: boolean;
 }

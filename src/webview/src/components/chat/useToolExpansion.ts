@@ -6,6 +6,7 @@ import type { ToolRowModel } from "./toolRows";
 /** 由上层先确定目标会话、消息和段。仅允许定位本段中唯一的调用键。 */
 export interface ToolRowTarget {
   rowKey: string;
+  returnToConflict?: boolean;
   sequence: number | string;
   searchHit?: SearchHit;
   query?: string;
@@ -153,7 +154,8 @@ export function useToolExpansion(rows: ToolRowModel[], grouping?: ToolGroupingOp
   useLayoutEffect(() => {
     const result = focusRef.current;
     if (!location || location.target?.searchHit || !result || result.closest("[hidden], [inert]")) return;
-    result.focus({ preventScroll: true });
+    const origin = location.target?.returnToConflict ? result.querySelector<HTMLElement>("[data-testid=file-write-locate]") : null;
+    (origin ?? result).focus({ preventScroll: true });
     (result.querySelector("mark") ?? result).scrollIntoView?.({ block: "center", inline: "nearest" });
   }, [location]);
 

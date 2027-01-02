@@ -15,6 +15,7 @@ before/after 快照，把工作区变更归属到任务（attribution 状态机�
 - **闸门语义**：未解决状态集合 `{candidate, attribution-pending, conflict}` 阻塞新的写入工具，
   返回类型化拒绝结果（`ATTRIBUTION_BLOCKED`），不捕获、不落快照。
 - **委托去重**：委托调用（`sideEffect: "delegated"`）与子作用域变更只在子侧计一次，父任务声明写标 `declared`，不重复记账。
+- **写入被阻止**。资源复核抛出 `WritePreventedError` 时保留未写入回执。仅在工具失败且明确返回 `writePrevented: true` 时，捕获窗口内的同路径变更转为未知来源，按原归属规则处理。其他错误和异常仍保留实际写入。
 
 ## 公开 API（节选）
 

@@ -21,6 +21,18 @@ export interface ToolResult {
   /** 已存储的文件预览，引用可随结果进入事件和历史。图片与内联 images 二选一。 */
   previewRef?: { key: string; mediaType: string; byteLength: number; estimatedTokens?: number };
   isError?: boolean;
+  /** 仅在失败且确认本次被阻止、未写入时标注。局部写入或结果不明时不得标注。 */
+  writePrevented?: true;
+}
+
+/** 权限资源复核发生在工具主体之前，须保留拒绝语义并向捕获中间件传递可靠原因。 */
+export class WritePreventedError extends Error {
+  readonly code = "TOOL_WRITE_PREVENTED";
+}
+
+/** 装配层与动态插件可能持有不同模块实例，不按构造器引用或错误文案识别。 */
+export function isWritePreventedError(error: unknown): error is WritePreventedError {
+  return error instanceof Error && "code" in error && error.code === "TOOL_WRITE_PREVENTED";
 }
 
 export interface ToolContext {

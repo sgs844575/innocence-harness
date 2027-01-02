@@ -1,16 +1,24 @@
-import type { BigIntStats } from "node:fs";
+import fs, { type BigIntStats } from "node:fs";
+import { createHash } from "node:crypto";
 import type { ExecutionScope } from "@innocenceharness/harness-tools";
+import { fileVersion } from "./path-binding";
 
-/** 磁盘签名：修改时间毫秒 + 字节数，二者一致即视为“自上次读取后未变更”。 */
+/** 保留兼容的大小和时间字段。实际读写还会记录文件身份及原始字节的摘要。 */
 export interface ReadFileSignature {
   mtimeMs: number;
   size: number;
+  version?: string;
+  digest?: string;
+}
+
+export function contentDigest(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 /** 整数版 mtimeMs 会丢失同毫秒内的变更，按原始时间恢复浮点毫秒。 */
-export function readSignature(info: BigIntStats): ReadFileSignature {
+export function readSignature(info: BigIntStats, digest?: string): ReadFileSignature {
   const mtimeMs = Number(info.mtimeNs / 1_000_000n) + Number(info.mtimeNs % 1_000_000n) / 1_000_000;
-  return { mtimeMs, size: Number(info.size) };
+  return { mtimeMs, size: Number(info.size), version: fileVersion(info), digest };
 }
 
 /** 单文件在一个会话（或单次子代理运行）内的上次读取记录。 */
@@ -18,6 +26,8 @@ export interface ReadFileRecord {
   signature: ReadFileSignature;
   /** 上次读取是否从首行起覆盖了整个文件（无 offset 裁剪、未截断）。 */
   full: boolean;
+  /** 写入基准不冒充读过的正文。 */
+  baselineOnly?: boolean;
 }
 
 /**
@@ -34,41 +44,60 @@ export interface ReadFileRegistry {
     signature: ReadFileSignature,
     full: boolean,
     contextKey: string,
+    baselineOnly?: boolean,
   ): ReadFileRecord | undefined;
   /** 查询该桶内此文件的上次读取记录（不落新记录；无记录为 undefined）。 */
   lookup(target: string, contextKey: string): ReadFileRecord | undefined;
 }
 
 export function createReadFileRegistry(): ReadFileRegistry {
-  const buckets = new Map<string, Map<string, ReadFileRecord>>();
-  const bucketOf = (contextKey: string): Map<string, ReadFileRecord> => {
+  interface Bucket {
+    records: Map<string, ReadFileRecord>;
+    names: Map<string, string>;
+  }
+  const buckets = new Map<string, Bucket>();
+  const bucketOf = (contextKey: string) => {
     let bucket = buckets.get(contextKey);
     if (bucket === undefined) {
-      bucket = new Map();
+      bucket = { records: new Map(), names: new Map() };
       buckets.set(contextKey, bucket);
     }
     return bucket;
   };
+  // 目标已删除时不能再靠实际路径恢复大小写。两个仍存在的文件则核对实际身份，
+  // 不把大小写敏感卷上的不同目标错误地合并。
+  function name(bucket: Bucket, target: string): string {
+    if (bucket.records.has(target) || (process.platform !== "win32" && process.platform !== "darwin")) return target;
+    const known = bucket.names.get(target.toLowerCase());
+    if (!known) return target;
+    const a = fs.lstatSync(known, { bigint: true, throwIfNoEntry: false });
+    const b = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
+    return a?.dev === b?.dev && a?.ino === b?.ino ? known : target;
+  }
   return {
-    record(target, signature, full, contextKey) {
+    record(target, signature, full, contextKey, baselineOnly) {
       const bucket = bucketOf(contextKey);
-      const previous = bucket.get(target);
-      bucket.set(target, { signature, full });
-      return previous;
+      const key = name(bucket, target);
+      const previous = bucket.records.get(key);
+      bucket.names.set(target.toLowerCase(), key);
+      bucket.records.set(key, { signature, full, ...(baselineOnly && { baselineOnly }) });
+      return previous?.baselineOnly ? undefined : previous;
     },
     lookup(target, contextKey) {
-      return bucketOf(contextKey).get(target);
+      const bucket = bucketOf(contextKey);
+      return bucket.records.get(name(bucket, target));
     },
   };
 }
 
-/** 分桶键：会话身份 + 父调用戳（顶层运行为 "-"，每个子代理运行各一桶）。 */
+/** 单独区分会话、任务、路由和每次子代理运行，不按可能重复的局部工具编号分桶。 */
 export function readContextKey(scope: ExecutionScope): string {
-  return `${scope.sessionId ?? "?"}|${scope.parentInvocationId ?? "-"}`;
+  return JSON.stringify([scope.sessionId, scope.taskId, scope.routeId, scope.parentInvocationId]);
 }
 
-function sameSignature(a: ReadFileSignature, b: ReadFileSignature): boolean {
-  return a.mtimeMs === b.mtimeMs && a.size === b.size;
+export function sameSignature(a: ReadFileSignature, b: ReadFileSignature): boolean {
+  return a.mtimeMs === b.mtimeMs && a.size === b.size &&
+    (!a.version || !b.version || a.version === b.version) && (!a.digest || !b.digest || a.digest === b.digest);
 }
 
 /**
@@ -78,7 +107,7 @@ function sameSignature(a: ReadFileSignature, b: ReadFileSignature): boolean {
  */
 export function renderReadStateNote(previous: ReadFileRecord, current: ReadFileSignature): string {
   if (!sameSignature(previous.signature, current)) {
-    return "[文件变更注记：磁盘内容自本会话上次读取后已变化（大小或修改时间不同），此前的行号引用与摘录可能过期，请以本次返回为准]";
+    return "[文件变更注记：磁盘版本自本会话上次读取后已变化，此前的行号引用与摘录可能过期，请以本次返回为准]";
   }
   if (previous.full) {
     return "[重复读取注记：本文件本会话已完整读过，磁盘未变更（大小与修改时间一致）；无新信息需求时不必再读，上文副本与当前磁盘一致]";

@@ -1,7 +1,8 @@
 import sync, { constants } from "node:fs";
+import { createHash } from "node:crypto";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
-import { changed, verifyHandle, verifyTarget, type FileTarget } from "./path-binding";
+import { changed, FileTargetChanged, verifyHandle, verifyTarget, type FileTarget } from "./path-binding";
 
 const safeFlags = (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
@@ -62,7 +63,13 @@ function discardEmpty(file: string, fd: number) {
 /** 独占打开即发布。最后一次检查到发布间不让出执行，避免临时文件进入项目监听。 */
 async function createChecked(target: FileTarget, bytes: Buffer, signal: AbortSignal) {
   signal.throwIfAborted();
-  const fd = sync.openSync(target.absolute, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | safeFlags);
+  let fd: number;
+  try {
+    fd = sync.openSync(target.absolute, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | safeFlags);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new FileTargetChanged("EEXIST: the file already exists.");
+    throw error;
+  }
   try {
     const info = sync.fstatSync(fd, { bigint: true });
     if (info.size !== 0n) throw changed();
@@ -71,6 +78,7 @@ async function createChecked(target: FileTarget, bytes: Buffer, signal: AbortSig
     await new Promise<void>((resolve, reject) => {
       sync.writeFile(fd, bytes, error => error ? reject(error) : resolve());
     });
+    return sync.fstatSync(fd, { bigint: true });
   } catch (error) {
     discardEmpty(target.absolute, fd);
     throw error;
@@ -79,21 +87,44 @@ async function createChecked(target: FileTarget, bytes: Buffer, signal: AbortSig
   }
 }
 
+/** 直接核对待写句柄中的原始字节。按位置分块读取，不能移动随后写入使用的文件指针。 */
+async function verifyContents(handle: FileHandle, size: bigint, expected: string, signal: AbortSignal) {
+  const digest = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(Math.min(Number(size), 128 * 1024));
+  for (let offset = 0; offset < size;) {
+    signal.throwIfAborted();
+    const { bytesRead } = await handle.read(buffer, 0, Math.min(Number(size) - offset, buffer.length), offset);
+    if (!bytesRead) throw changed();
+    digest.update(buffer.subarray(0, bytesRead));
+    offset += bytesRead;
+  }
+  if (digest.digest("hex") !== expected) throw changed();
+}
+
 /** 旧文件禁止打开时预先清空。缺失目标独占创建，不替换观察或确认期间新出现的文件。 */
-export async function writeChecked(target: FileTarget, content: string, signal: AbortSignal): Promise<void> {
+export async function writeChecked(target: FileTarget, content: string, signal: AbortSignal, expected?: string) {
   signal.throwIfAborted();
   const bytes = Buffer.from(content, "utf8");
   const current = verifyTarget(target);
   if (!current.info) return createChecked(current, bytes, signal);
   if (current.info.isDirectory()) throw new Error("EISDIR: cannot write to a directory");
   if (!(current.info.mode & 0o222n)) throw new Error("EACCES: file is read-only");
-  const handle = await fs.open(current.absolute, constants.O_WRONLY | safeFlags);
+  const flags = expected ? constants.O_RDWR : constants.O_WRONLY;
+  const handle = await fs.open(current.absolute, flags | safeFlags).catch((error) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw changed();
+    throw error;
+  });
   try {
     const info = await handle.stat({ bigint: true });
     verifyHandle(current, info);
+    if (expected) {
+      await verifyContents(handle, info.size, expected, signal);
+      verifyHandle(current, await handle.stat({ bigint: true }));
+    }
     signal.throwIfAborted();
     await handle.writeFile(bytes);
     if (info.size > bytes.byteLength) await handle.truncate(bytes.byteLength);
+    return await handle.stat({ bigint: true });
   } finally {
     await handle.close();
   }

@@ -5,6 +5,7 @@ import { normalizePermissionPrecheck } from "../../../../shared/permissionRulesI
 import type { MessagePart, PermissionPrecheck, PermissionSource, ToolCallPart, ToolOutcome, ToolResultPart } from "../../../../shared/ipc";
 import { pairToolCalls } from "../../../../shared/toolPairing";
 import { rowKeys, verbKeyFor } from "./toolIdentityView";
+import { projectFileChanges, repeatedWriteIds } from "./fileWritePresentation";
 export { verbKeyFor } from "./toolIdentityView";
 
 export const HUMAN_DECISION_SOURCES: ReadonlySet<PermissionSource> = new Set<PermissionSource>([
@@ -46,6 +47,8 @@ export interface ToolRowModel {
   precheckTarget?: string;
   /** 编辑/写入展开的 diff 明细（删除行/新增行原文）。 */
   diff?: { removed: string; added: string };
+  attemptedDiff?: { removed: string; added: string };
+  ambiguousWrite?: boolean;
   /** 终端展开的命令摘要。 */
   command?: string;
   /** todo 清单（todo 工具的展开内容）。 */
@@ -187,11 +190,11 @@ function displayState(active: boolean, done: boolean, error?: boolean, outcome?:
 
 export function buildToolRows(parts: readonly MessagePart[], streaming = false): ToolRowModel[] {
   const key = rowKeys();
-  return pairToolCalls(parts, streaming).map(({ call, result }) => {
+  const rows = pairToolCalls(parts, streaming).map(({ call, result }) => {
     const summary = summarize(call);
     const state = displayState(streaming, !!result, result?.isError, result?.outcome);
     const precheck = normalizePermissionPrecheck(result?.precheck);
-    return {
+    return projectFileChanges({
       ...summary,
       rowKey: key(call.id, call.invocationId),
       ...state,
@@ -199,8 +202,11 @@ export function buildToolRows(parts: readonly MessagePart[], streaming = false):
       ...(summary.verbKey === "tool.verb.read" && result?.previewRef && !state.isError ? { previewRef: result.previewRef } : {}),
       ...(result?.permissionSource ? permissionProjection(call, result.permissionSource, result.content, result.permissionNoteStart) : {}),
       ...(precheck ? { precheck, precheckTarget: summary.filePath ?? summary.command ?? summary.title } : {}),
-    };
+    });
   });
+  const duplicates = repeatedWriteIds(rows);
+  for (const row of rows) if (row.invocationId && duplicates.has(row.invocationId)) row.ambiguousWrite = true;
+  return rows;
 }
 
 export interface TodoItem {
@@ -243,7 +249,7 @@ export function runToolsToTimelineRows(tools: readonly RunToolRowInput[], active
       ? summarize(call)
       : { id: call.id, toolName: tool.name, verbKey: verbKeyFor(tool.name), title: "" };
     const state = displayState(active && !tool.waiting, tool.done, tool.isError, tool.outcome);
-    const row: ToolRowModel = {
+    const row = projectFileChanges({
       ...summary,
       title: summary.title || tool.title || "",
       invocationId: tool.invocationId,
@@ -252,7 +258,7 @@ export function runToolsToTimelineRows(tools: readonly RunToolRowInput[], active
       ...state,
       ...(tool.done && summary.verbKey === "tool.verb.read" && tool.previewRef && !state.isError ? { previewRef: tool.previewRef } : {}),
       ...(tool.result !== undefined ? { resultText: tool.result } : {}),
-    };
+    });
     if (!tool.done) return row;
     // 兼容已有的显式回执投影。无调用编号的历史配对不会传入实况预审或来源。
     if (tool.invocationId === undefined && tool.precheck === undefined && tool.permissionSource) {

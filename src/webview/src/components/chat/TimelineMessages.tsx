@@ -1,6 +1,8 @@
 import { memo, useMemo, type ComponentProps } from "react";
 import type { ChatMessage } from "../../../../shared/ipc";
 import { MessageItem } from "../MessageItem";
+import { useFileWriteTarget } from "../../state/fileWrites";
+import { buildToolRows } from "./toolRows";
 import type { projectChatCost } from "./costPresentation";
 import type { StreamDisplayOptions } from "./toolGrouping";
 
@@ -25,6 +27,19 @@ export const TimelineMessages = memo(function TimelineMessages({
   sessionId, messages, t, code, base, pending, streaming, linkedId, assistantRef, byMessage, searchHit,
   onEditResend, onContinue, onForkMessage, forkPending, onReviewTurn, onEditCost, onOpenSubagent, onOpenFile,
 }: Props) {
+  const write = useFileWriteTarget();
+  const target = useMemo(() => {
+    if (searchHit || !write || write.childId || write.sessionId !== sessionId) return;
+    let found: RowProps["toolTarget"];
+    for (const message of messages) {
+      if (message.role !== "assistant" || !message.parts.some((part) =>
+        part.type === "toolCall" && part.invocationId === write.invocationId)) continue;
+      const rows = buildToolRows(message.parts, message.streaming).filter((row) => row.invocationId === write.invocationId);
+      if (found || rows.length !== 1 || !rows[0]?.rowKey) return;
+      found = { messageId: message.id, rowKey: rows[0].rowKey, sequence: write.sequence, returnToConflict: write.returning };
+    }
+    return found;
+  }, [write, sessionId, messages, searchHit]);
   let editable: ChatMessage | undefined;
   if (!streaming && onEditResend) {
     for (let index = messages.length - 1; index >= 0; index--) {
@@ -45,6 +60,7 @@ export const TimelineMessages = memo(function TimelineMessages({
     const estimate = byMessage?.get(message.id);
     const last = message === messages.at(-1);
     return <Row key={key} message={message} t={t} code={code} searchHit={hit}
+      toolTarget={target?.messageId === message.id ? target : undefined}
       stream={pending?.pendingByMessage?.has(message.id) ? pending : base}
       assistantRef={linkedId === message.id ? assistantRef : undefined}
       reviewNumber={!message.streaming && onReviewTurn ? ++completed : undefined}

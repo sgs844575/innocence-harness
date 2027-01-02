@@ -3,6 +3,7 @@ import { PATH_DESCRIPTION, requireString } from "./paths";
 import { createPathBinding } from "./path-binding";
 import { readChecked } from "./checked-file";
 import {
+  contentDigest,
   readContextKey,
   readSignature,
   renderReadStateNote,
@@ -59,17 +60,30 @@ export function createReadTool(registry: ReadFileRegistry, config: FsPluginConfi
     },
     async execute(args, ctx: ToolContext) {
       const selected = binding.execute(ctx, requireString(args, "path"));
+      const key = readContextKey(ctx.scope);
+      if (!selected.info) {
+        // 明确确认缺失后可提出新建；若此后已有同名文件，原提案仍须作废。
+        registry.record(selected.physical, { version: "missing", size: 0, mtimeMs: 0 }, false, key, true);
+      }
       const input = await readChecked(selected, ctx.signal,
         (file, size) => readInput(file, selected.physical, size, ctx.signal));
-      const signature = readSignature(selected.info!);
       if (input.kind === "error") return { isError: true, content: input.reason };
-      if (input.kind === "image") return renderImageResult(input, config.storePreview);
+      const signature = readSignature(selected.info!, contentDigest(input.bytes));
+      if (input.kind === "image") {
+        const result = await renderImageResult(input, config.storePreview);
+        if (!result.isError) registry.record(selected.physical, signature, false, key, true);
+        return result;
+      }
+      let recorded = false;
       const record = (full: boolean) => {
-        const previous = registry.record(selected.physical, signature, full, readContextKey(ctx.scope));
+        recorded = true;
+        const previous = registry.record(selected.physical, signature, full, key);
         return previous && renderReadStateNote(previous, signature);
       };
       if (input.kind === "document") {
-        return renderDocumentResult(input, args, signature, config.storePreview, MAX_LINES, record);
+        const result = await renderDocumentResult(input, args, signature, config.storePreview, MAX_LINES, record);
+        if (!recorded && !result.isError) registry.record(selected.physical, signature, false, key, true);
+        return result;
       }
       const raw = input.text;
       // 登记本次读取并按需附“重复读取/磁盘变更”注记；越界早退不登记（什么都没读到）。

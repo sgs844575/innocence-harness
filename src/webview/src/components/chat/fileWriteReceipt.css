@@ -1,0 +1,78 @@
+.write-conflict {
+  min-width: 0;
+  padding: var(--space-4);
+  background: var(--color-panel);
+  border: var(--border-width-hairline) solid color-mix(in srgb, var(--color-tool-err) 24%, var(--color-border));
+  border-radius: var(--radius-pop);
+  color: var(--color-foreground);
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-body);
+  overflow-wrap: anywhere;
+}
+.write-outcome, .write-source-head, .write-source-head > span, .write-source-body,
+.write-identity > div, .write-locate, .write-origin, .write-approval {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--layout-capsule-gap);
+}
+:is(.write-conflict, .write-origin) svg { flex: none; stroke-width: var(--icon-stroke); }
+.write-outcome { flex-wrap: wrap; color: var(--color-foreground-strong); }
+.write-outcome strong { font-size: var(--font-size-body); font-weight: var(--font-weight-emphasis); }
+.write-outcome > svg, .write-outcome > span { color: var(--tool-problem); }
+.write-outcome > span { margin-left: auto; font-size: var(--font-size-meta); font-weight: var(--font-weight-emphasis); }
+.write-relative {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-small);
+  margin-block: var(--space-2);
+  color: var(--color-foreground-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.write-source {
+  padding-block: var(--space-3);
+  border-block: var(--border-width-hairline) solid var(--color-hairline);
+  margin-top: var(--space-3);
+}
+.write-source-head, .write-source-body {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.write-source-head, .write-origin, .write-approval {
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-small);
+  color: var(--tool-sub);
+}
+.write-source-body, .write-origin, .write-approval { margin-top: var(--space-2); }
+.write-identity { min-width: 0; flex: 1 1 180px; }
+.write-identity > div, .write-origin { align-items: flex-start; gap: var(--space-2); }
+.write-identity svg, .write-origin svg { margin-top: var(--focus-ring-offset); color: var(--tool-sub); }
+.write-identity > div + div, .write-guidance p + p { margin-top: var(--space-1); }
+.write-identity span, .write-origin span { min-width: 0; overflow-wrap: anywhere; }
+.write-locate {
+  align-self: center;
+  padding-inline: var(--space-2);
+  min-height: var(--space-7);
+  font-size: var(--font-size-meta);
+  border-radius: var(--radius-control-sm);
+  color: var(--tool-ink);
+  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  transition: background-color var(--duration-quick) var(--ease-smooth-out);
+}
+.write-locate:hover { background: var(--color-hover); }
+.write-locate:active { background: var(--color-selected); }
+.write-locate:focus-visible { outline: var(--focus-ring-width) solid var(--color-accent); }
+.write-guidance { margin-top: var(--space-3); }
+.write-running { min-width: 0; }
+.write-running .write-relative { margin-top: 0; }
+.write-group { max-width: 100%; white-space: nowrap; }
+@container (max-width: 490px) {
+  .write-conflict { padding: var(--space-3); }
+  .write-source-body { align-items: flex-start; }
+  .write-identity { flex: 1 1 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .write-locate { transition: none; }
+}
