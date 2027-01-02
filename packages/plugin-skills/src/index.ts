@@ -1,9 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { parse as parseYaml } from "yaml";
 import type { Context } from "@innocenceharness/kernel";
-import type { Skill } from "@innocenceharness/harness-skills";
+import {
+  parseSkillMarkdown,
+  SKILL_INVOCATION_RE,
+  type Skill,
+} from "@innocenceharness/harness-skills";
 import type { Message, MessagePart } from "@innocenceharness/harness-session";
+
+export { parseSkillMarkdown, type ParsedSkillFile } from "@innocenceharness/harness-skills";
+export { scanSkillDiagnostics, type SkillScanRoot } from "./validationScan";
 
 // ctx.logger 的类型可见性：kernel-logger 不自带 Context 增强，这里按
 // session 组合侧（harness-electron/session-kernel）的同一声明就地合并（成员
@@ -12,38 +18,6 @@ declare module "@innocenceharness/kernel" {
   interface Context {
     logger: import("@innocenceharness/kernel-logger").LoggerService;
   }
-}
-
-export interface ParsedSkillFile {
-  name: string;
-  description: string;
-  body: string;
-}
-
-/**
- * Parses a SKILL.md file: `---`-delimited YAML frontmatter (name,
- * description), body after the closing fence. Malformed frontmatter
- * degrades to null — the entry is skipped, never fatal.
- */
-export function parseSkillMarkdown(raw: string): ParsedSkillFile | null {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(raw);
-  if (!match) return null;
-  let meta: unknown;
-  try {
-    meta = parseYaml(match[1]);
-  } catch {
-    return null;
-  }
-  const name = stringField(meta, "name");
-  const description = stringField(meta, "description");
-  if (!name || !description) return null;
-  return { name, description, body: match[2].trim() };
-}
-
-function stringField(meta: unknown, key: string): string | undefined {
-  if (typeof meta !== "object" || meta === null) return undefined;
-  const value = (meta as Record<string, unknown>)[key];
-  return typeof value === "string" ? value.trim() : undefined;
 }
 
 async function loadSkillFrom(dir: string, entry: string): Promise<Skill | null> {
@@ -119,9 +93,6 @@ interface SkillsLookup {
  * expanded user input before running any processor.
  */
 const SKILL_EXPANSION_ORDER = -1000;
-
-/** Invocation prefix: "/skillname" optionally followed by the turn text. */
-const SKILL_INVOCATION_RE = /^\/([a-zA-Z0-9_-]+)\s*([\s\S]*)$/;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

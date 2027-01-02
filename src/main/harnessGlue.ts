@@ -793,11 +793,11 @@ function committedSettings(): PkgSettings {
 /** 插件清单投影（IPC plugins:list）：按当前 settings 现算——工作区取
  *  settings（空 = 无项目层），用户开关取 pluginToggles；每次调用重跑
  *  解析，设置写入后的重拉立即反映新状态。 */
-export async function getPluginInventory(): Promise<PluginInventory> {
+export async function getPluginInventory(selectedWorkspace?: string): Promise<PluginInventory> {
   await settingsMutationGate.waitForPending();
   settingsRecovery.assertReady();
   const inventory = await sessionComposition.pluginInventory({
-    workspaceRoot: settings.workspaceRoot || undefined,
+    workspaceRoot: (selectedWorkspace ?? settings.workspaceRoot) || undefined,
     userToggles: settings.pluginToggles,
   });
   return settings.computerEnabled === false

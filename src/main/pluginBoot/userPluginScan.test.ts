@@ -4,7 +4,7 @@ import { cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCatalogService } from "@innocenceharness/harness-plugin-catalog";
-import { scanUserPlugins, nativeProbe, claudeCodeProbe } from "./userPluginScan";
+import { scanUserPlugins, nativeProbe, bundleProbe, claudeCodeProbe } from "./userPluginScan";
 
 // EACCES 无法跨平台真实构造（Windows chmod 只置只读位、悬空 junction 又被
 // 根级 isDirectory 过滤），故在 IO 缝上定向模拟单个子目录 readdir 失败。
@@ -68,6 +68,33 @@ describe("claude-code format probe", () => {
     const { descriptors } = await scanUserPlugins(root, [nativeProbe, claudeCodeProbe]);
     const native = descriptors.find((d) => d.id === "native-tool");
     expect(native?.format).toBeUndefined(); // native 不标 format（缺省即 native）
+  });
+});
+
+describe("bundle manifest probe", () => {
+  it("recognizes a root plugin.json as a bundle even beside a native package", async () => {
+    plugin("root-bundle", { name: "native-name", description: "Native description" });
+    writeFileSync(join(root, "root-bundle", "plugin.json"), JSON.stringify({ name: "standard-name", description: "Standard description" }), "utf8");
+    const { descriptors, warnings } = await scanUserPlugins(root, [bundleProbe, nativeProbe]);
+    expect(descriptors).toEqual([{ id: "root-bundle", dependencies: [], toggleable: true, title: "standard-name", format: "bundle" }]);
+    expect(warnings).toEqual([]);
+  });
+  it("uses the same manifest precedence as catalog inspection", async () => {
+    mkdirSync(join(root, "multi", ".codex-plugin"), { recursive: true });
+    mkdirSync(join(root, "multi", ".claude-plugin"), { recursive: true });
+    writeFileSync(join(root, "multi", "plugin.json"), JSON.stringify({ name: "root" }), "utf8");
+    writeFileSync(join(root, "multi", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "second" }), "utf8");
+    writeFileSync(join(root, "multi", ".codex-plugin", "plugin.json"), JSON.stringify({ name: "first", interface: { displayName: "Chosen" } }), "utf8");
+    const { descriptors } = await scanUserPlugins(root, [bundleProbe, nativeProbe]);
+    expect(descriptors[0]).toMatchObject({ title: "Chosen", format: "bundle" });
+  });
+  it("keeps an invalid chosen manifest blocked instead of falling through", async () => {
+    mkdirSync(join(root, "invalid", ".codex-plugin"), { recursive: true });
+    writeFileSync(join(root, "invalid", ".codex-plugin", "plugin.json"), "{bad", "utf8");
+    writeFileSync(join(root, "invalid", "plugin.json"), JSON.stringify({ name: "valid-root" }), "utf8");
+    const { descriptors, warnings } = await scanUserPlugins(root, [bundleProbe, nativeProbe]);
+    expect(descriptors).toEqual([]);
+    expect(warnings).toContain("user plugin descriptor unreadable; skipped: invalid");
   });
 });
 

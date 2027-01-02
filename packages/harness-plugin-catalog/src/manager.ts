@@ -1,16 +1,28 @@
-import { cp, lstat, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { atomicJson, exists, json, record, safePath, string, validateTree, within } from "./files";
+import { exists, json, record, safePath, string, validateTree } from "./files";
 import { gitPort, normalizeSource, type GitPort } from "./git";
 import { bundleManifest, inspectPlugin } from "./metadata";
 import { readMarketplace } from "./marketplace";
 import { createMarketStore, sourceIdentity as identity, type DefaultMarketplace } from "./marketStore";
-import type { CatalogService, InstalledPlugin, InstallPreview, Marketplace, RepositorySource } from "./protocol";
+import { installedDirectory, installPrepared, receipt, recoverForSource, recoverInterruptedUpdates, uninstallManaged } from "./updateRecovery";
+import type { CatalogService, InstalledPlugin, InstallPreview, Marketplace, RepositorySource, SkillEnvironmentPorts, SkillEnvironmentSnapshot } from "./protocol";
 
-const receipt = ".installation.json";
-const installedDirectory = /^installed-[a-f0-9]{16}$/;
 const installationId = (source: RepositorySource) => `installed-${identity(source)}`;
+
+/** 启动时只清理上次进程遗留的下载目录，保留可能用于恢复的安装备份。 */
+async function sweepFetchDirectories(stateRoot: string): Promise<void> {
+  const staging = path.join(stateRoot, "staging");
+  try {
+    for (const entry of await readdir(staging, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name.startsWith("fetch-")) {
+        try { await rm(path.join(staging, entry.name), { recursive: true, force: true }); }
+        catch { /* 单个残留目录清理失败不阻断服务启动。 */ }
+      }
+    }
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+}
 
 /** 旧回执记录来源和包信息，未改写原始清单。仅核对目录归属，不把清单名用作装载地址。 */
 export async function isManagedNativeInstallation(dir: string, pkg: Record<string, unknown>): Promise<boolean> {
@@ -40,11 +52,13 @@ export async function isManagedNativeInstallation(dir: string, pkg: Record<strin
 }
 
 interface Prepared { preview: InstallPreview; temp: string; root: string; pluginsRoot: string }
-export function createCatalogService(ports: { getStateRoot(): string; getPluginRoot(): string; git?: GitPort; defaultMarkets?: readonly DefaultMarketplace[] }): CatalogService {
+export interface CatalogServicePorts extends SkillEnvironmentPorts { getStateRoot(): string; getPluginRoot(): string; git?: GitPort; defaultMarkets?: readonly DefaultMarketplace[] }
+export function createCatalogService(ports: CatalogServicePorts): CatalogService {
   const previews = new Map<string, Prepared>();
   const abort = new AbortController();
   const activeSyncs = new Set<string>();
-  let queue: Promise<unknown> = Promise.resolve();
+  // 首次下载与释放都要等扫描结束，避免清掉当前预览或释放后继续访问目录。
+  let queue: Promise<unknown> = sweepFetchDirectories(ports.getStateRoot()).catch(() => undefined);
   let disposed = false;
   const serial = <T>(action: () => Promise<T>): Promise<T> => {
     const next = queue.then(() => { if (disposed) throw new Error("Plugin service is closed."); return action(); });
@@ -53,6 +67,12 @@ export function createCatalogService(ports: { getStateRoot(): string; getPluginR
   const stateFile = () => path.join(ports.getStateRoot(), "marketplaces.json");
   const marketStore = createMarketStore(stateFile, ports.defaultMarkets ?? []);
   const markets = marketStore.read;
+  const collectEnvironment = async (): Promise<SkillEnvironmentSnapshot | undefined> => ports.environmentSkillSnapshot?.();
+  const environmentNames = (environment: SkillEnvironmentSnapshot, pluginId: string): readonly string[] => environment.byPlugin[pluginId] ?? environment.all;
+  const inspect = async (root: string, pluginId: string, environment?: SkillEnvironmentSnapshot) => {
+    const names = environment ? environmentNames(environment, pluginId) : await ports.environmentSkillNames?.(pluginId);
+    return inspectPlugin(root, names ? { existingSkillNames: new Set(names) } : undefined);
+  };
   const acquire = async (input: RepositorySource) => {
     const source = normalizeSource(input);
     const staging = path.join(ports.getStateRoot(), "staging");
@@ -75,7 +95,7 @@ export function createCatalogService(ports: { getStateRoot(): string; getPluginR
     }
     finally { await rm(fetched.temp, { recursive: true, force: true }); }
   };
-  const installed = async (): Promise<InstalledPlugin[]> => {
+  const installed = async (environment?: SkillEnvironmentSnapshot): Promise<InstalledPlugin[]> => {
     const root = ports.getPluginRoot();
     if (!await exists(root)) return [];
     const result: InstalledPlugin[] = [];
@@ -83,8 +103,8 @@ export function createCatalogService(ports: { getStateRoot(): string; getPluginR
       if (!entry.isDirectory() || !installedDirectory.test(entry.name)) continue;
       const row = record(await json(path.join(root, entry.name, receipt)));
       if (row.id === entry.name && typeof row.commit === "string") {
-        try { result.push({ ...row, ...await inspectPlugin(path.join(root, entry.name)) } as unknown as InstalledPlugin); }
-        catch (error) { result.push({ ...row, components: [], installable: false, unsupported: [`Invalid installation: ${error instanceof Error ? error.message : String(error)}`] } as unknown as InstalledPlugin); }
+        try { result.push({ ...row, ...await inspect(path.join(root, entry.name), entry.name, environment) } as unknown as InstalledPlugin); }
+        catch (error) { result.push({ ...row, components: [], installable: false, unsupported: [`Invalid installation: ${error instanceof Error ? error.message : String(error)}`], blocked: "no-components" } as unknown as InstalledPlugin); }
       }
     }
     return result;
@@ -117,7 +137,9 @@ export function createCatalogService(ports: { getStateRoot(): string; getPluginR
         changed = true;
       }
       if (changed) await marketStore.write(all);
-      return { markets: all, installed: await installed() };
+      await recoverInterruptedUpdates(ports.getPluginRoot());
+      const environment = await collectEnvironment();
+      return { markets: all, installed: await installed(environment) };
     }),
     addMarket: (source) => serial(async () => {
       const row = await fetchMarket(source);
@@ -138,9 +160,11 @@ export function createCatalogService(ports: { getStateRoot(): string; getPluginR
       previews.clear();
       const fetched = await acquire(source);
       try {
-        const metadata = await inspectPlugin(fetched.root);
         const id = installationId(fetched.source);
-        const preview: InstallPreview = { ...metadata, id, token: randomUUID(), source: fetched.source, commit: fetched.commit, replacing: (await installed()).some((row) => row.id === id) };
+        await recoverForSource(ports.getPluginRoot(), id);
+        const environment = await collectEnvironment();
+        const metadata = await inspect(fetched.root, id, environment);
+        const preview: InstallPreview = { ...metadata, id, token: randomUUID(), source: fetched.source, commit: fetched.commit, replacing: (await installed(environment)).some((row) => row.id === id) };
         previews.set(preview.token, { preview, temp: fetched.temp, root: fetched.root, pluginsRoot: ports.getPluginRoot() });
         return preview;
       } catch (error) { await rm(fetched.temp, { recursive: true, force: true }); throw error; }
@@ -150,45 +174,16 @@ export function createCatalogService(ports: { getStateRoot(): string; getPluginR
       if (!item) throw new Error("Install preview expired. Preview the repository again.");
       if (!item.preview.installable) throw new Error("This plugin has no supported executable components.");
       if (item.pluginsRoot !== ports.getPluginRoot()) throw new Error("Plugin root changed. Preview the repository again.");
-      const root = item.pluginsRoot;
-      await mkdir(root, { recursive: true });
-      const target = within(root, item.preview.id);
-      if (await exists(target)) {
-        await safePath(root, item.preview.id);
-        const previous = record(await json(path.join(target, receipt)));
-        if (previous.id !== item.preview.id) throw new Error("Refusing to overwrite an unmanaged plugin.");
-      }
-      const stage = await mkdtemp(path.join(root, ".install-"));
-      const payload = path.join(stage, "payload");
-      const backup = path.join(stage, "backup");
-      let backedUp = false;
-      let preserveBackup = false;
-      try {
-        await cp(item.root, payload, { recursive: true, filter: (file) => path.basename(file) !== ".git" });
-        const { token: _token, replacing: _replacing, ...metadata } = item.preview;
-        await atomicJson(path.join(payload, receipt), { ...metadata, installedAt: new Date().toISOString() });
-        if (await exists(target)) { await rename(target, backup); backedUp = true; }
-        try { await rename(payload, target); }
-        catch (error) {
-          if (backedUp) {
-            try { await rename(backup, target); }
-            catch { preserveBackup = true; throw new Error(`Update failed. The previous installation is preserved at ${backup}.`); }
-          }
-          throw error;
-        }
-      } finally { if (!preserveBackup) await rm(stage, { recursive: true, force: true }); }
+      await installPrepared(item.pluginsRoot, item.root, item.preview);
       previews.delete(token);
-      await rm(item.temp, { recursive: true, force: true });
+      // 新版已发布。清理失败留待下次启动，不能误报旧版已恢复。
+      await rm(item.temp, { recursive: true, force: true }).catch(() => undefined);
     }),
     discard: (token) => serial(async () => {
       const item = previews.get(token);
       if (item) { await rm(item.temp, { recursive: true, force: true }); previews.delete(token); }
     }),
-    uninstall: (id) => serial(async () => {
-      if (!(await installed()).some((row) => row.id === id)) throw new Error("Only managed plugins can be uninstalled.");
-      const target = await safePath(ports.getPluginRoot(), id);
-      await rm(target, { recursive: true });
-    }),
+    uninstall: (id) => serial(() => uninstallManaged(ports.getPluginRoot(), id)),
     async dispose() {
       disposed = true; abort.abort(); await queue;
       for (const item of previews.values()) await rm(item.temp, { recursive: true, force: true });

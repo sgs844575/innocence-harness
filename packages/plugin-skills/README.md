@@ -15,7 +15,10 @@
 | 导出 | 说明 |
 |---|---|
 | `createSkillsPlugin(options)` | 构造内核原生插件（name `skills`，`apply(ctx)`）；`options.dirs: string[]` |
-| `parseSkillMarkdown(raw)` | 解析 SKILL.md 文本 → `{ name, description, body } \| null` |
+| `parseSkillMarkdown(raw)` | 解析门禁已上移到 `@innocenceharness/harness-skills`，本包重新导出以保持既有导入点不变 |
+| `scanSkillDiagnostics(roots, facts?)` | 诊断扫描：按根返回 `SkillLayerEntry[][]`，保留阻止加载、已停用和同名遮蔽条目；展示路径相对根目录；携带 `compatibility` 与声明的 `allowedTools`，有环境事实时逐工具分类，无环境事实时统一为 `unverified` |
+| `SkillScanRoot` | 诊断扫描根 `{ dir, source: "project" \| "user" \| "command", key? }`；`key` 是行 ID 命名空间，同次扫描内必须唯一，默认 `source`；宿主对项目/用户命令根分别传 `project-command` / `user-command` |
+| `SkillLayerEntry.managedId` | 项目/用户根下直接、非符号链接且名称合法并含普通文件 `SKILL.md` 的目录条目携带目录名（含 `.disabled`）；既有 `skillSettingsEnable/Remove` 直接使用，无需解析复合行 ID；裸 `*.md` 与命令条目不带此字段 |
 | `ParsedSkillFile` / `SkillsPluginOptions` / `SkillsPlugin` | 解析结果与插件选项/形态类型 |
 
 ## 使用
@@ -59,4 +62,6 @@ plugins.push(createSkillsPlugin({ dirs: [path.join(workspaceRoot, ".innocence", 
 npx vitest run packages/plugin-skills
 ```
 
-`tests/skills.test.ts` 覆盖 frontmatter 解析、目录扫描、重名与缺目录容错。
+`tests/skills.test.ts` 覆盖 frontmatter 解析、目录扫描、重名与缺目录容错；
+`tests/validationScan.test.ts` 覆盖诊断层、`.disabled`、不可读文件、根相对路径、遮蔽解析、
+管理 ID、声明要求透传、工具可用性及同名来源的 ID 命名空间。

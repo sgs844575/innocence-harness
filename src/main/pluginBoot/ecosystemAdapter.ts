@@ -77,8 +77,13 @@ export function createEcosystemAdapterPlugin(
     name: `ecosystem:${id}`,
     async apply(ctx) {
       const manifest = await bundleManifest(dir);
+      // 先核对两类路径再注册，避免遇到越界声明后留下半套技能。
+      const files = (component: "skills" | "commands") => componentFiles(dir, component, manifest,
+        (reason) => warn({ component, reason, warning: "component declaration skipped" }));
+      const skills = await files("skills");
+      const commands = await files("commands");
       // 1) skills/<name>/SKILL.md → parseSkillMarkdown（null 告警跳过，无降级）。
-      for (const rel of await componentFiles(dir, "skills", manifest)) {
+      for (const rel of skills) {
         let raw: string;
         try {
           raw = await readFile(path.join(dir, rel), "utf8");
@@ -95,7 +100,7 @@ export function createEcosystemAdapterPlugin(
       }
       // 2) commands/*.md → parseSkillMarkdown；无 frontmatter 降级文件名投影
       //    （有 fence 但解析失败不降级——按坏格式告警跳过）。
-      for (const name of await componentFiles(dir, "commands", manifest)) {
+      for (const name of commands) {
         const file = path.join(dir, name);
         let raw: string;
         try {

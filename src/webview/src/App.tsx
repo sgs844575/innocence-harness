@@ -1057,6 +1057,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
               appInfo={appInfo}
               updates={updates}
               section={settingsSection}
+              onNavigateSection={setSettingsSection}
               onPatchSettings={patchSettings}
               onPatchBrowserSettings={patch}
               onPatchComputerSettings={patch}

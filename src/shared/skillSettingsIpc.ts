@@ -8,6 +8,39 @@ export interface PluginSkillGroup {
   title: string;
   skills: { name: string; description: string }[];
 }
+/** 自包含校验镜像：与技能域诊断结构保持一致，不向渲染层泄漏宿主类型或绝对路径。 */
+export interface SkillValidationDiagnostic {
+  code: "frontmatter-unparseable" | "name-missing" | "description-missing"
+    | "name-not-standard" | "name-too-long" | "description-too-long"
+    | "directory-name-mismatch" | "invocation-unmatchable"
+    | "compatibility-invalid" | "allowed-tools-invalid";
+  field: "frontmatter" | "name" | "description" | "compatibility" | "allowed-tools";
+  severity: "error" | "advice";
+  length?: number;
+  limit?: number;
+}
+export interface SkillValidationTool {
+  name: string;
+  availability: "available" | "missing" | "unverified";
+}
+export interface SkillValidationRow {
+  id: string;
+  name: string;
+  description: string;
+  source: "project" | "user" | "file" | "command" | "plugin" | "external" | "builtin";
+  pluginId?: string;
+  /** 复合行 ID 之外的管理操作 ID；仅受管根下直接、非符号链接的目录条目存在。 */
+  managedId?: string;
+  file: string;
+  enabled: boolean;
+  loadable: boolean;
+  diagnostics: SkillValidationDiagnostic[];
+  compatibility?: string;
+  allowedTools?: SkillValidationTool[];
+  state: "active" | "shadowed" | "disabled" | "blocked" | "unimported";
+  shadowedBy?: string;
+}
+export interface SkillValidationReport { rows: SkillValidationRow[] }
 export interface SkillSettingsApi {
   skillSettingsList(target: string | null): Promise<ManagedSkill[]>;
   skillSettingsEnable(target: string | null, id: string, enabled: boolean): Promise<void>;
@@ -16,9 +49,11 @@ export interface SkillSettingsApi {
   skillSettingsImport(target: string | null, source: string): Promise<void>;
   /** 插件贡献技能分组（与作用域无关的全局清单；target 仅保持签名对称）。 */
   skillSettingsPlugins(target: string | null): Promise<PluginSkillGroup[]>;
+  skillSettingsValidate(target: string | null): Promise<SkillValidationReport>;
 }
 export const SkillSettingsChannels = {
   skillSettingsList: "skill-settings:list", skillSettingsEnable: "skill-settings:enable",
   skillSettingsRemove: "skill-settings:remove", skillSettingsDiscover: "skill-settings:discover", skillSettingsImport: "skill-settings:import",
   skillSettingsPlugins: "skill-settings:plugins",
+  skillSettingsValidate: "skill-settings:validate",
 } as const;

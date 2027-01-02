@@ -1,6 +1,25 @@
 import type { CatalogSnapshot, InstallPreview, RepositorySource } from "@innocenceharness/harness-plugin-catalog";
 import type { PluginInventory } from "./ipc";
-export type { CatalogEntry, InstalledPlugin, InstallPreview, Marketplace, RepositorySource } from "@innocenceharness/harness-plugin-catalog";
+export type {
+  CatalogEntry,
+  InstalledPlugin,
+  InstallPreview,
+  ManifestSelectionInfo,
+  LoadableComponent,
+  SkippedComponent,
+  InstallBlockReason,
+  Marketplace,
+  RepositorySource,
+} from "@innocenceharness/harness-plugin-catalog";
+export const PluginCatalogErrorReasons = {
+  previewExpired: "Install preview expired.",
+  rootChanged: "Plugin root changed.",
+  unmanagedTarget: "Refusing to overwrite an unmanaged plugin.",
+  notManaged: "Only managed plugins can be uninstalled.",
+  sourceUnavailable: "Could not read the source.",
+  updatePreserved: "Update failed. The previous installation was preserved.",
+  updateNeedsRecovery: "Update failed. The previous installation needs recovery.",
+} as const;
 export interface PluginSettingsSnapshot extends CatalogSnapshot { inventory: PluginInventory }
 export const PluginCatalogChannels = {
   pluginCatalogSnapshot: "plugin-catalog:snapshot",

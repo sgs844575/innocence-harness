@@ -1,23 +1,25 @@
 // 用户根插件扫描（会话组装路径现算，不随 boot 单例缓存——新装插件下次
 // 会话构建即生效）。descriptor 生成走可扩展的格式探测接口：原生格式
-// （package.json [+ dist/index.js]）与 claude-code 外部生态布局
-// （.claude-plugin/plugin.json，仅描述符探测——装载由宿主生态适配器在
+// （package.json [+ dist/index.js]）与标准清单布局（按 catalog 优先级
+// 探测子目录或根 plugin.json，仅描述符探测——装载由宿主生态适配器在
 // 组装时包裹，native 装载器不解析该布局）；更多外部格式沿
 // UserPluginFormatProbe 这条缝接入。
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { isPluginClientId } from "../../shared/pluginClientId";
 import type { PluginDescriptor } from "../plugin-toggles-local";
-import { bundleManifest, isManagedNativeInstallation } from "@innocenceharness/harness-plugin-catalog";
+import { resolveManifest, isManagedNativeInstallation } from "@innocenceharness/harness-plugin-catalog";
 
 export const bundleProbe: UserPluginFormatProbe = {
   format: "bundle",
-  matches: (entries) => entries.includes(".codex-plugin") || entries.includes(".claude-plugin"),
+  matches: (entries) => entries.includes(".codex-plugin") || entries.includes(".claude-plugin") || entries.includes("plugin.json"),
   async describe(id, dir) {
-    const meta = await bundleManifest(dir);
-    if (!meta || typeof meta.name !== "string") return undefined;
+    const selection = await resolveManifest(dir);
+    const meta = selection?.manifest;
+    const name = meta?.name;
+    if (!meta || typeof name !== "string") return undefined;
     const display = typeof meta.interface === "object" && meta.interface !== null ? (meta.interface as Record<string, unknown>).displayName : undefined;
-    return { id, dependencies: [], toggleable: true, title: typeof display === "string" ? display : meta.name, format: "bundle" };
+    return { id, dependencies: [], toggleable: true, title: typeof display === "string" ? display : name, format: "bundle" };
   },
 };
 
@@ -92,10 +94,9 @@ export const nativeProbe: UserPluginFormatProbe = {
   },
 };
 
-/** External ecosystem plugin format (claude-code layout: .claude-plugin/plugin.json
- *  plus commands/ skills/ agents/ hooks/). Descriptor only — loading is wrapped
- *  by the host ecosystem adapter at composition time (native loader never
- *  resolves this layout). */
+/** 标准清单生态布局（子目录或根清单 + commands/ skills/ agents/ hooks/）。
+ *  Descriptor only — loading is wrapped by the host ecosystem adapter at
+ *  composition time (native loader never resolves this layout). */
 export const claudeCodeProbe: UserPluginFormatProbe = {
   format: "claude-code",
   matches: (entries) => entries.includes(".claude-plugin"),

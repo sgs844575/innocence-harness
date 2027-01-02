@@ -42,6 +42,7 @@ import {
   resolveRouteWorkspaceRoot,
 } from "./harnessGlue";
 import { defaultUserPluginRoot } from "./pluginBoot/compose";
+import { recoverInterruptedUpdates } from "@innocenceharness/harness-plugin-catalog";
 import { disposePluginCatalog } from "./pluginCatalogIpc";
 import { disposeWorkbenchWatchers } from "./workbenchIpc";
 import { createMainWindow, getMainWindow } from "./appWindow";
@@ -191,8 +192,11 @@ if (!gotLock) {
       // against (user root shadows the staging builtin root). The builtin
       // root reuses the composition's bootPaths so the packaged layout
       // (resources/plugins) is served instead of a cwd-relative dev path.
+      const userRoot = testOverrides.userPluginRoot ?? defaultUserPluginRoot();
+      // 首次装载前尝试恢复中断的替换。目录暂不可用时不阻塞其他功能。
+      await recoverInterruptedUpdates(userRoot).catch(() => logger.warn("Plugin recovery pending"));
       handlePluginScheme({
-        userRoot: testOverrides.userPluginRoot ?? defaultUserPluginRoot(),
+        userRoot,
         builtinRoot: testOverrides.builtinPluginRoot ?? bootPaths().builtinRoot,
       });
       // 附件内容直显（CAS → innocenceharness-content://obj/<key>）。

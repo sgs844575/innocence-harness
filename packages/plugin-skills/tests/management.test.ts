@@ -26,6 +26,10 @@ describe("skill management", () => {
     expect(await scanSkillCatalog([root])).toHaveLength(1);
     await expect(copyManagedSkill(root, source, "sample")).rejects.toThrow();
     await expect(removeManagedSkill(root, "../source")).rejects.toThrow();
+    await fs.mkdir(path.join(root, "notes"));
+    await fs.writeFile(path.join(root, "notes", "keep.txt"), "keep", "utf8");
+    await expect(removeManagedSkill(root, "notes")).rejects.toThrow("Missing managed");
+    expect(await fs.readFile(path.join(root, "notes", "keep.txt"), "utf8")).toBe("keep");
     await removeManagedSkill(root, "sample");
     expect(await listManagedSkills(root)).toEqual([]);
     expect(await fs.stat(path.join(source, "SKILL.md"))).toBeTruthy();

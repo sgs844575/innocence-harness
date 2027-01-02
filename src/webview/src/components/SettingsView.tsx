@@ -84,6 +84,8 @@ interface Props extends ConnectionPanelProps, WorkspaceInstructionProps {
   mcpApi?: McpSettingsApi;
   subagentApi?: SubagentSettingsApi;
   pluginCatalogApi?: PluginCatalogApi;
+  /** 设置内部的能力导航（技能贡献 ↔ 插件页）；由拥有分区状态的外壳注入。 */
+  onNavigateSection?: (section: "skills" | "plugins") => void;
   memoryWorkspace?: string;
   /** 当前会话的项目规则作用域；无会话时为空串。 */
   sessionId?: string;
@@ -193,7 +195,7 @@ function CodePreviewCard({
 export function SettingsView({
   t, settings, readState, onRetryRead, providerEditor, appInfo, updates, section, onPatchSettings, onPatchPermissionSettings,
   onPatchBrowserSettings, onPatchComputerSettings, onPatchMemorySettings, skillsApi, onCreateSkill, commandsApi,
-  hooksApi, hookHistoryApi, hookSessionId, memoryApi, mcpApi, subagentApi, pluginCatalogApi, memoryWorkspace,
+  hooksApi, hookHistoryApi, hookSessionId, memoryApi, mcpApi, subagentApi, pluginCatalogApi, onNavigateSection, memoryWorkspace,
   connectionsApi, connectionSessionId, connectionTarget, onConnectionRequest,
   instructionsApi, instructionSessionId,
   sessionId = "", permissionWorkspace = "",
@@ -210,13 +212,13 @@ export function SettingsView({
           <PluginContent key={extension.key} t={t} render={extension.render} />
         </div>
       )}
-      {section === "skills" && <SkillsPanel t={t} api={skillsApi} onCreate={onCreateSkill} />}
+      {section === "skills" && <SkillsPanel t={t} api={skillsApi} onCreate={onCreateSkill} onNavigateSection={onNavigateSection} />}
       {section === "commands" && <CommandsPanel t={t} api={commandsApi} />}
       {section === "hooks" && <HooksPanel t={t} api={hooksApi} hookHistoryApi={hookHistoryApi} hookSessionId={hookSessionId} />}
       {section === "mcp" && <McpPanel t={t} api={mcpApi} connectionsApi={connectionsApi}
         connectionSessionId={connectionSessionId} connectionTarget={connectionTarget}
         onConnectionRequest={onConnectionRequest} />}
-      {section === "plugins" && <PluginsPanel t={t} api={pluginCatalogApi} />}
+      {section === "plugins" && <PluginsPanel t={t} api={pluginCatalogApi} onNavigateSection={onNavigateSection} />}
       {section === "subagents" && <SubagentsPanel t={t} api={subagentApi} />}
       {section === "memory" && <MemoryPanel t={t} settings={settings} api={memoryApi} initialWorkspace={memoryWorkspace} onPatchSettings={onPatchMemorySettings ?? onPatchSettings} />}
       {section === "instructions" && <WorkspaceInstructionsPanel t={t} instructionsApi={instructionsApi}

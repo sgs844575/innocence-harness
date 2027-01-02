@@ -11,12 +11,14 @@ import { getHarnessSettings, getPluginInventory, bootPaths } from "./harnessGlue
 import { defaultUserPluginRoot } from "./pluginBoot/compose";
 import { currentTestOverrides } from "./testOverrides";
 import { discoverExternalSkills } from "./skillDiscovery";
+import { createSkillValidationHost } from "./skillValidationHost";
+import { sanitizeDiagnosticText } from "./diagnosticSanitizer";
 
 export function registerSkillSettingsIpc(): void {
   const root = (target: string | null) => {
     if (target === null) return path.join(appDataRoot(), "skills");
     const roots = [getHarnessSettings().workspaceRoot, ...listSessions().map((s) => s.workspaceRoot)];
-    if (typeof target !== "string" || !roots.includes(target)) throw new Error("Unknown skill workspace.");
+    if (typeof target !== "string" || !target.trim() || !roots.includes(target)) throw new Error("Unknown skill workspace.");
     return path.join(target, ".innocence", "skills");
   };
   const discover = async (target: string | null) => {
@@ -38,22 +40,38 @@ export function registerSkillSettingsIpc(): void {
     if (!skill) throw new Error("Skill source is unavailable or already imported.");
     await copyManagedSkill(root(target), skill.sourceDir, skill.name);
   });
-  ipcMain.handle(channels.skillSettingsPlugins, () => pluginSkillGroups());
+  ipcMain.handle(channels.skillSettingsPlugins, (_event, target: string | null = null) => {
+    root(target);
+    return pluginSkillGroups(target ?? getHarnessSettings().workspaceRoot);
+  });
+  ipcMain.handle(channels.skillSettingsValidate, async (_event, target: string | null) => {
+    const managedRoot = root(target);
+    const workspaceRoot = target === null ? getHarnessSettings().workspaceRoot : path.resolve(managedRoot, "..", "..");
+    return createSkillValidationHost({
+      workspaceRoot: () => workspaceRoot,
+      userDataRoot: appDataRoot,
+      builtinRoot: () => bootPaths().builtinRoot,
+      pluginRoot: () => currentTestOverrides(app.isPackaged).userPluginRoot ?? defaultUserPluginRoot(),
+      settings: getHarnessSettings,
+      inventory: () => getPluginInventory(workspaceRoot),
+    }).report();
+  });
 }
 
 /** 插件贡献分组：激活清单条目（双根，与命令分组同序）的 skills/SKILL.md
  *  投影，按技能名排序。坏件/缺目录降级跳过，一条不拖垮整份清单。 */
-async function pluginSkillGroups(): Promise<PluginSkillGroup[]> {
-  const inventory = await getPluginInventory();
+async function pluginSkillGroups(workspaceRoot: string): Promise<PluginSkillGroup[]> {
+  const inventory = await getPluginInventory(workspaceRoot);
   const userRoot = currentTestOverrides(app.isPackaged).userPluginRoot ?? defaultUserPluginRoot();
   const builtinRoot = bootPaths().builtinRoot;
   const groups: PluginSkillGroup[] = [];
   for (const entry of inventory) {
     if (entry.state !== "active") continue;
     for (const dir of [path.join(userRoot, entry.id), path.join(builtinRoot, entry.id)]) {
-      const skills = await scanPluginSkillGroup(dir);
+      const skills = await scanPluginSkillGroup(dir).catch(() => null);
+      if (!skills) break;
       if (skills.length > 0) {
-        groups.push({ id: entry.id, title: entry.title, skills });
+        groups.push({ id: entry.id, title: sanitizeDiagnosticText(entry.title), skills });
         break;
       }
     }
@@ -69,11 +87,11 @@ async function pluginSkillGroups(): Promise<PluginSkillGroup[]> {
 async function scanPluginSkillGroup(root: string): Promise<{ name: string; description: string }[]> {
   const skills: { name: string; description: string }[] = [];
   const manifest = await bundleManifest(root);
-  for (const rel of await componentFiles(root, "skills", manifest)) {
+  for (const rel of await componentFiles(root, "skills", manifest, () => {})) {
     const raw = await fs.readFile(path.join(root, rel), "utf8").catch(() => null);
     if (raw === null) continue;
     const parsed = parseSkillMarkdown(raw);
-    if (parsed) skills.push({ name: parsed.name, description: parsed.description });
+    if (parsed) skills.push({ name: sanitizeDiagnosticText(parsed.name), description: sanitizeDiagnosticText(parsed.description) });
   }
   return skills.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }

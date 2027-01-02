@@ -23,6 +23,7 @@ async function owned(root: string, id: string): Promise<string> {
   const dir = path.join(root, id);
   const stat = await fs.lstat(dir);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Skill is not an owned directory.");
+  if (!(await fs.lstat(path.join(dir, "SKILL.md")).catch(() => null))?.isFile()) throw new Error("Missing managed skill file.");
   return dir;
 }
 export async function setSkillEnabled(root: string, id: string, enabled: boolean): Promise<void> {

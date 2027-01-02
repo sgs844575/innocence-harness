@@ -207,7 +207,7 @@ const EXTERNAL_RUNTIME_PACKAGES = [
   "@ai-sdk/openai-compatible",
   "@ai-sdk/anthropic",
   "@ai-sdk/google",
-  // 插件 dist 的运行时裸导入：plugin-skills→yaml、harness-ai-runtime→undici、
+  // 插件 dist 的运行时裸导入：harness-skills→yaml、harness-ai-runtime→undici、
   // tools-ssh→ssh2、plugin-mcp→ws、tools-archive→yazl、
   // tools-fs(read-pdf)→pdfjs-dist（legacy 构建动态导入）、
   // attachment-node→@napi-rs/canvas（预编译 N-API 图像解码，平台二进制经

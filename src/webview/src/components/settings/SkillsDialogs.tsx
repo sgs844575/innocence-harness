@@ -19,7 +19,7 @@ export function SkillImportDialog({ api, target: initialTarget, spaces, label, o
   const lock = useRef(false);
   useEffect(() => {
     let current = true; setLoading(true); setRows([]); setSelected([]); setError("");
-    void api.skillSettingsDiscover(target).then((data) => { if (current) setRows(data); }).catch((e) => { if (current) setError(String(e)); }).finally(() => { if (current) setLoading(false); });
+    void api.skillSettingsDiscover(target).then((data) => { if (current) setRows(data); }).catch(() => { if (current) setError(label("loadError")); }).finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
   }, [api, target, tick]);
   const available = rows.filter((s) => !s.imported);
@@ -34,7 +34,7 @@ export function SkillImportDialog({ api, target: initialTarget, spaces, label, o
     <div className="mt-4 flex justify-end"><button disabled={busy || loading || !selected.length} className="rounded-lg bg-(--color-brand) px-4 py-2 text-(--color-inverse) disabled:opacity-45" onClick={() => {
       if (lock.current) return;
       lock.current = true; setBusy(true); setError("");
-      void (async () => { for (const source of selected) { await api.skillSettingsImport(target, source); setRows((old) => old.map((s) => s.sourceDir === source ? { ...s, imported: true } : s)); setSelected((old) => old.filter((v) => v !== source)); } onClose(); })().catch((e) => setError(String(e))).finally(() => { lock.current = false; setBusy(false); });
+      void (async () => { for (const source of selected) { await api.skillSettingsImport(target, source); setRows((old) => old.map((s) => s.sourceDir === source ? { ...s, imported: true } : s)); setSelected((old) => old.filter((v) => v !== source)); } onClose(); })().catch(() => setError(label("actionFailed"))).finally(() => { lock.current = false; setBusy(false); });
     }}>{label(busy ? "loading" : "import")}</button></div>
   </Frame>;
 }
