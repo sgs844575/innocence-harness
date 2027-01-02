@@ -2,6 +2,8 @@
 // 在资源管理器中打开/关于/检查更新/进程监视器/反馈类/导出日志/关闭窗口。
 // 无对应能力的入口保持禁用并带原因（对齐「…」会话菜单约定）；关于/进程
 // 监视器对话框由本组件自管，经 portal 挂到 body 以逃出顶栏层叠上下文。
+import { shortcutLabel } from "../../../shared/shortcuts";
+import { useShortcuts } from "../state/shortcuts";
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Server, Wallet } from "lucide-react";
@@ -54,7 +56,8 @@ export function AppMenu({
   const trigger = useRef<HTMLButtonElement>(null);
   const afterClose = useRef<"updates" | "job" | "budget" | null>(null);
   const soon = t("titlebar.menu.comingSoon");
-  const mod = platform === "darwin" ? "⌘" : "Ctrl+";
+  const shortcuts = useShortcuts();
+  const command = platform ? platform === "darwin" : shortcuts.command;
 
   const revealWorkspace = () => {
     if (!hasBridge() || workspaceRoot === "") return;
@@ -102,10 +105,10 @@ export function AppMenu({
         }
       >
         <DropdownMenuItem onSelect={onNewTask}>
-          {itemContent(t("sidebar.nav.newChat"), `${mod}N`)}
+          {itemContent(t("sidebar.nav.newChat"), shortcutLabel(shortcuts.keys.newTask, command))}
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={onOpenWorkspace}>
-          {itemContent(t("titlebar.appMenu.openWorkspace"), `${mod}O`)}
+          {itemContent(t("titlebar.appMenu.openWorkspace"), shortcutLabel(shortcuts.keys.openFolder, command))}
         </DropdownMenuItem>
         <DropdownMenuItem
           disabled={workspaceRoot === ""}

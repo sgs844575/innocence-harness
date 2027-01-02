@@ -148,7 +148,7 @@ export function TurnReviewFiles({ t, files, focusPath, notices, restore }: {
           if (event.key !== "Escape" || !query || event.nativeEvent.isComposing || event.keyCode === 229) return;
           event.stopPropagation();
           event.preventDefault();
-          clearFilter();
+          if (!event.repeat) clearFilter();
         }}
       />
       {query && <button

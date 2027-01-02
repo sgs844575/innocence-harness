@@ -12,6 +12,8 @@ import {
 import { broadcastTheme, getTheme, setTheme } from "./theme";
 import { deferAutomationClose } from "./automationClose";
 import { IPC, type MenuId, type ThemeMode } from "../shared/ipc";
+import { shortcutLabel } from "../shared/shortcuts";
+import { shortcutSettings } from "./shortcutSettings";
 import zhCN from "./locales/zh-CN.json";
 import enUS from "./locales/en-US.json";
 
@@ -36,11 +38,12 @@ function themeSubmenu(win: BrowserWindow, t: Dict): MenuItemConstructorOptions[]
 
 function fileMenu(win: BrowserWindow, t: Dict): MenuItemConstructorOptions[] {
   const isMac = process.platform === "darwin";
+  const binding = shortcutLabel(shortcutSettings.current().newTask, isMac);
   return [
     {
-      label: t["menu.file.newSession"],
-      accelerator: "CmdOrCtrl+N",
-      click: () => win.webContents.send(IPC.uiNewSession),
+      // 只显示组合，按键由页面统一分发。原生加速键会抢在终端和录入框之前触发。
+      label: t["menu.file.newSession"] + "    " + binding,
+      click: () => { if (!win.isDestroyed()) win.webContents.send(IPC.uiNewSession); },
     },
     { type: "separator" },
     isMac ? { role: "close", label: t["menu.file.closeWindow"] } : { role: "quit" },

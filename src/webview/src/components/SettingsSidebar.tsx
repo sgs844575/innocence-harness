@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import { PluginBoundary } from "./PluginBoundary";
 import { usePluginClients } from "../state/pluginClients";
-import { Anchor, ArrowLeft, BookOpen, Bot, Box, Brain, Globe, Info, Monitor, Palette, Plug, Puzzle, ShieldCheck, SlidersHorizontal, SquareSlash } from "lucide-react";
+import { Anchor, ArrowLeft, BookOpen, Bot, Box, Brain, Globe, Info, Keyboard, Monitor, Palette, Plug, Puzzle, ShieldCheck, SlidersHorizontal, SquareSlash } from "lucide-react";
 import logoUrl from "../../../../logo.svg";
 import type { SettingsSection } from "./SettingsView";
 
@@ -16,6 +16,7 @@ interface Props {
 
 const BASIC_SECTIONS: readonly { id: SettingsSection; key: string; icon: typeof SlidersHorizontal }[] = [
   { id: "general", key: "settings.section.general", icon: SlidersHorizontal },
+  { id: "shortcuts", key: "settings.section.shortcuts", icon: Keyboard },
   { id: "appearance", key: "settings.section.appearance", icon: Palette },
   { id: "models", key: "settings.section.models", icon: Box },
   { id: "browser", key: "settings.section.browser", icon: Globe },

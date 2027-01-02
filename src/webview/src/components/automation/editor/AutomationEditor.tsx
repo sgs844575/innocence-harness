@@ -1,3 +1,5 @@
+import { typedShortcut } from "../../../../../shared/shortcuts";
+import { useShortcuts } from "../../../state/shortcuts";
 import { ArrowLeft, CircleAlert, Eye, LoaderCircle, Sparkles } from "lucide-react";
 import { useEffect } from "react";
 import { Switch } from "../../ui/Switch";
@@ -44,13 +46,14 @@ function EditorFooter({ editor }: { editor: Editor }) {
 }
 
 export function AutomationEditor(props: AutomationEditorProps): React.JSX.Element {
+  const { command } = useShortcuts();
   const editor = useAutomationEditor(props);
   const { back, root, label, busy, modal, issue, submit, live } = editor;
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || modal) return;
       if (event.target instanceof Element && event.target !== document.body && !root.current?.contains(event.target)) return;
-      const save = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s";
+      const save = typedShortcut(event, command) === "Mod+S" && !event.getModifierState?.("AltGraph");
       if (!save && event.key !== "Escape") return;
       if (root.current?.querySelector('[aria-expanded="true"]')) return;
       event.preventDefault();
@@ -60,7 +63,7 @@ export function AutomationEditor(props: AutomationEditorProps): React.JSX.Elemen
     }
     document.addEventListener("keydown", shortcut);
     return () => document.removeEventListener("keydown", shortcut);
-  }, [back, root, busy, modal, submit]);
+  }, [back, root, busy, modal, submit, command]);
 
   return <div className="automation-editor" data-testid="automation-editor" ref={root} tabIndex={-1}
     aria-busy={busy === "saving"}

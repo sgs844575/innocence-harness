@@ -23,6 +23,12 @@ const catalogApi = (): PluginCatalogApi => ({
 });
 const baseProps = { t: createT("en-US"), settings: null, appInfo: null, onPatchSettings: () => {}, onSetTheme: () => {} };
 
+it("opens the independent shortcut settings section without waiting for provider settings", () => {
+  render(<SettingsView {...baseProps} section="shortcuts" />);
+  expect(screen.getByRole("heading", { name: "Keyboard shortcuts" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Change shortcut for Search chats" })).toBeEnabled();
+});
+
 it("forwards section navigation from the plugin contribution group through SettingsView", async () => {
   const navigate = vi.fn();
   render(<SettingsView {...baseProps} section="skills" skillsApi={skillsApi()} onNavigateSection={navigate} />);

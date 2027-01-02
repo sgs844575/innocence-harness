@@ -40,7 +40,7 @@ describe("AppShell", () => {
     const press = (target: HTMLElement) => {
       for (const key of ["k", "o", "n"]) {
         const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true,
-          ctrlKey: key !== "k", metaKey: key === "k" });
+          ctrlKey: true });
         expect(fireEvent(target, event)).toBe(false);
       }
     };

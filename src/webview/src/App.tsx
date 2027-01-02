@@ -28,6 +28,8 @@ import { AutomationView } from "./components/AutomationView";
 import { WorkbenchView } from "./components/workbench/WorkbenchView";
 import { SearchDialog } from "./components/SearchDialog";
 import { useSessionSearch } from "./state/useSessionSearch";
+import { ShortcutContext, useShortcutPreferences } from "./state/shortcuts";
+import { shortcutBlocked } from "./state/shortcutRouting";
 import { useSessionDeletion, useSessions, projectName } from "./state/useSessions";
 import { useChatStream } from "./state/useChatStream";
 import { usePermissionRequestLifecycle } from "./state/permissionRequestLifecycle";
@@ -134,6 +136,8 @@ export function App(): React.JSX.Element {
 
 function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; controller: SettingsController }): React.JSX.Element {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const shortcuts = useShortcutPreferences(hasBridge() && typeof api.getShortcuts === "function" ? api : undefined, appInfo?.platform);
+  const openBranch = useRef<(() => void) | null>(null);
   const [resolvedTheme, setResolvedTheme] = useState<"dark" | "light">("dark");
   const { settings, readState, retryRead, patch, saveApiKey } = controller;
   const providerEditor = useProviderEditor(settings?.profiles);
@@ -146,6 +150,11 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     resume(sessions.pendingProject);
     sessions.newSession();
   }), [setView, resume, sessions.newSession, sessions.pendingProject]);
+  useEffect(() => {
+    if (hasBridge() && typeof api.onMenuNewSession === "function") {
+      return api.onMenuNewSession(() => { if (!shortcutBlocked()) newChat(); });
+    }
+  }, [newChat]);
   // 活动会话被归档（侧栏行归档/启动自动归档/重启回放）即离开——主区不得停留在
   // 已归档任务上，标题栏菜单路径之外的全部归档来源由此统一兜底。
   useArchivedSessionGuard(sessions.activeId, sidebar.archived, sessions.newSession);
@@ -810,6 +819,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
   }, [landing, activeSession, t, titleProjectRoot, sidebar, copySessionPath, archiveActiveSession, renameActiveSession, markActiveSessionUnread, openSettings]);
 
   return (
+    <ShortcutContext.Provider value={shortcuts}>
     <PendingCardContext.Provider value={requests.cards}>
     <QuestionDraftProvider>
     <AppShell
@@ -818,6 +828,15 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
       onViewChange={setView}
       onNewSession={newChat}
       onOpenSearch={openSearch}
+      onShortcut={(action) => {
+        if (action === "pending") {
+          if (requests.openList) requests.openList();
+          else showError(t("shortcuts.noPending"));
+        } else if (view !== "chat" || landing || !activeSession) showError(t(action === "branch" ? "shortcuts.noBranchChat" : "shortcuts.noChat"));
+        else if (action === "terminal") toggleTerminalPanel();
+        else if (branch && titleProjectRoot && openBranch.current) openBranch.current();
+        else showError(t("shortcuts.noBranch"));
+      }}
       onOpenWorkspace={() => void openWorkspace()}
       toast={error}
       dock={
@@ -934,6 +953,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
           branchSlot={
             landing || view !== "chat" || titleProjectRoot === "" ? undefined : (
               <BranchPicker
+                openRef={openBranch}
                 t={t}
                 root={titleProjectRoot}
                 current={branch}
@@ -1268,7 +1288,7 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
               {
                 id: "new-task",
                 label: t("sidebar.nav.newChat"),
-                kbd: "Ctrl+N",
+                kbd: shortcuts.label("newTask"),
                 onSelect: newChat,
               },
               { id: "automation", label: t("sidebar.nav.automation"), onSelect: () => setView("automation") },
@@ -1303,5 +1323,6 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
     />
     </QuestionDraftProvider>
     </PendingCardContext.Provider>
+    </ShortcutContext.Provider>
   );
 }

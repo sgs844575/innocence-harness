@@ -113,6 +113,12 @@ it("立即重试锁定已核实的连接版本，工具清单核实后再更新�
   const retry = await screen.findByRole("button", { name: "Retry now" });
   expect(screen.getByText(/Tool calls are not replayed/)).toBeVisible();
   fireEvent.click(retry);
+  expect(service("a")).toHaveFocus();
+  expect(retry).toHaveAttribute("aria-disabled", "true");
+  expect(retry).toHaveAttribute("tabindex", "-1");
+  expect(fireEvent.mouseDown(retry, { detail: 2 })).toBe(false);
+  fireEvent.click(retry, { detail: 2 });
+  expect(service("a")).toHaveFocus();
   fireEvent.click(retry);
   expect(s.api.retryConnection).toHaveBeenCalledExactlyOnceWith({ ...target, version: 1 });
   s.api.listConnections.mockResolvedValueOnce(snapshot(2, [
@@ -120,6 +126,8 @@ it("立即重试锁定已核实的连接版本，工具清单核实后再更新�
   ]));
   await s.change(2);
   expect(service("a")).toHaveTextContent("Checking tools");
+  expect(fireEvent.mouseDown(screen.getByRole("button", { name: "Checking tools" }), { detail: 2 })).toBe(false);
+  expect(service("a")).toHaveFocus();
   expect(service("a")).not.toHaveTextContent("7 tools");
   expect(screen.queryByText("Retry now")).toBeNull();
   s.api.listConnections.mockResolvedValueOnce(snapshot(3, [

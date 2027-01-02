@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefCallback, type RefObject } from "react";
 import { Bell, CircleAlert, CircleStop, TriangleAlert, Wallet, X } from "lucide-react";
 import type { BudgetTranslate } from "../contracts";
 import { BudgetDialog } from "../dialog/BudgetDialog";
@@ -8,17 +8,18 @@ import "./chatBudget.css";
 
 const icon = { size: 15, strokeWidth: 1.5, "aria-hidden": true } as const;
 
-function ChatBudgetNotice({ t, notice, open, manage, dismiss }: {
+function ChatBudgetNotice({ t, notice, open, manage, dismiss, noticeRef }: {
   t: BudgetTranslate;
   notice: SessionBudgetNotice;
   open: () => void;
   manage?: () => void;
   dismiss: () => void;
+  noticeRef: RefCallback<HTMLDivElement>;
 }) {
   const Icon = notice.event === "warning" ? Bell : notice.event === "limit" ? CircleStop : CircleAlert;
   const edit = notice.manage && manage;
   return (
-    <div className="chat-budget-notice" data-event={notice.event} data-budget-action="" data-testid="budget-notice">
+    <div ref={noticeRef} className="chat-budget-notice" data-event={notice.event} data-budget-action="" data-testid="budget-notice">
       <Icon {...icon} size={16} />
       <div className="min-w-0" role={notice.event === "blocked" ? "alert" : "status"}>
         <strong>{notice.title}</strong>
@@ -36,12 +37,26 @@ function ChatBudgetNotice({ t, notice, open, manage, dismiss }: {
 
 /** 两个入口共享同一份会话预算。读数刷新不改变输入内容、光标或弹层中的编辑稿。 */
 export function useChatBudget(
-  t: BudgetTranslate, sessionId: string | undefined, title: string | undefined, onManageModels?: () => void,
+  t: BudgetTranslate, sessionId: string | undefined, title: string | undefined, input: RefObject<HTMLTextAreaElement | null>,
+  onManageModels?: () => void,
 ) {
   const [editing, setEditing] = useState<string>();
   const trigger = useRef<HTMLButtonElement>(null);
   const opener = useRef<{ id: string; element: Element | null } | null>(null);
   const binding = useBudget(sessionId ? { kind: "session", id: sessionId } : undefined);
+  const lost = useRef<string | undefined>(undefined);
+  const noticeRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    // 外部通知可能直接撤下提示条。在节点卸载前只记录仍聚焦于此的会话。
+    return () => { if (node.contains(document.activeElement)) lost.current = sessionId; };
+  }, [sessionId]);
+  useLayoutEffect(() => {
+    const previous = lost.current;
+    lost.current = undefined;
+    if (previous && previous === sessionId && !editing && document.activeElement === document.body) {
+      input.current?.focus({ preventScroll: true });
+    }
+  });
   useLayoutEffect(() => {
     if (editing && editing !== sessionId) setEditing(undefined);
     if (editing) return;
@@ -72,7 +87,7 @@ export function useChatBudget(
       </button>
     ),
     notice: view.notice && (
-      <ChatBudgetNotice t={t} notice={view.notice} open={open} manage={onManageModels}
+      <ChatBudgetNotice t={t} notice={view.notice} open={open} manage={onManageModels} noticeRef={noticeRef}
         dismiss={() => { binding.dismiss(); trigger.current?.focus({ preventScroll: true }); }} />
     ),
     dialog: editing === sessionId && (

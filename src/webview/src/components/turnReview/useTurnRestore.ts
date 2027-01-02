@@ -55,6 +55,7 @@ export function useTurnRestore({ sessionId, messageId, view, command, refreshing
   const [sending, setSending] = useState(false);
   const busy = sending || refreshing;
   const ticket = useRef<Ticket | null>(null);
+  const cancelling = useRef<Ticket | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const locked = useRef(false);
   const active = useRef(true);
@@ -83,6 +84,7 @@ export function useTurnRestore({ sessionId, messageId, view, command, refreshing
 
   function clear() {
     if (!selected.size || locked.current || busy) return false;
+    cancelling.current = null;
     // 操作栏内的按钮会随选择清空而消失或禁用。先把焦点交回长期存在的筛选框。
     if (actions.current?.contains(document.activeElement)) input.current?.focus();
     setSelected(new Set());
@@ -96,11 +98,13 @@ export function useTurnRestore({ sessionId, messageId, view, command, refreshing
 
   function toggle(file: TurnReviewFile, hunk?: TurnReviewHunk) {
     if (!enabled || locked.current || busy) return;
+    cancelling.current = null;
     setFeedback(undefined);
     setSelected((previous) => toggleTarget(previous, file, hunk));
   }
 
   function begin() {
+    cancelling.current = null;
     locked.current = true;
     // 临时禁用触发器前把焦点留在审查面板内，等待期间仍能用键盘切换轮次。
     focusChooser("preview");
@@ -186,11 +190,27 @@ export function useTurnRestore({ sessionId, messageId, view, command, refreshing
     else finish(approve ? "uncertain" : "unavailable");
   }
 
+  // 键盘退出时先撤销本地审批资格并归焦，不让下一次独立按键等候宿主回执。
+  // 只有还未进入下一次选择或操作时，才展示这次拒绝的实际结果。
+  function escapeDialog() {
+    const held = ticket.current;
+    if (busy || !dialog || (dialog.state === "approval" && !held)) return;
+    ticket.current = null;
+    finish();
+    if (!held) return;
+    cancelling.current = held;
+    void send(held.send, { ...query, action: "answer", ticket: held.value, approve: false }).then((reply) => {
+      if (!active.current || cancelling.current !== held) return;
+      cancelling.current = null;
+      setFeedback(reply.state === "cancelled" ? "cancelled" : reply.state === "error" ? reply.reason : "unavailable");
+    });
+  }
+
   return {
     enabled, selected, kind, hasHunks, busy, blocked, hidden, conflict, filter, setFilter, input, actions, visible,
     decide, reopened, reopenFocus,
     clearFilter() { setFilter(""); input.current?.focus(); },
-    clear, toggle, dialog, feedback, preview, answer,
+    clear, toggle, dialog, feedback, preview, answer, escapeDialog,
     close() {
       if (dialog?.state === "comparison") finish();
       else void answer(false);

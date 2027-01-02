@@ -55,6 +55,7 @@ import { initSessionStore, getSession, getSidebarState, archiveSession, listSess
 import { legacyTranscriptsRoot, sessionsRoot } from "./sessionFiles";
 import { attachmentStore, sweepAttachments } from "./attachments";
 import { buildAppMenu } from "./menu";
+import { shortcutSettings } from "./shortcutSettings";
 import { watchTheme } from "./theme";
 import { logger } from "./logger";
 import { hostShutdownGate } from "./shutdown";
@@ -287,6 +288,7 @@ if (!gotLock) {
       dockTerminalService = createDockTerminalIpcService({ send: broadcast, getShellLaunch });
       await registerDockTerminalIpc(dockTerminalService);
 
+      await shortcutSettings.getShortcuts();
       const win = await appLifecycle.createInitialWindow();
       // Non-mac: the custom title bar's File/Edit/View/Help buttons pop up
       // menus on demand (see src/main/menu.ts popupMenu), so no menu bar.

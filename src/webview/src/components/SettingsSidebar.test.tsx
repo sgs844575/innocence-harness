@@ -8,6 +8,17 @@ afterEach(cleanup);
 const t = (key: string) => key;
 
 describe("SettingsSidebar", () => {
+  it("快捷键位于常规之后，单独进入基础设置页", () => {
+    const onSelect = vi.fn();
+    render(<SettingsSidebar t={t} section="shortcuts" onSelect={onSelect} onBack={() => {}} />);
+    const buttons = within(screen.getByRole("region", { name: "settings.group.basic" })).getAllByRole("button");
+    expect(buttons.slice(0, 3).map(node => node.textContent)).toEqual([
+      "settings.section.general", "settings.section.shortcuts", "settings.section.appearance",
+    ]);
+    expect(buttons[1]).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(buttons[1]);
+    expect(onSelect).toHaveBeenCalledWith("shortcuts");
+  });
   it("工作区指令在记忆后、子代理前，点击进入独立页面", () => {
     const onSelect = vi.fn();
     render(<SettingsSidebar t={t} section="instructions" onSelect={onSelect} onBack={() => {}} />);

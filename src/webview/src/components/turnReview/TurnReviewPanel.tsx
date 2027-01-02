@@ -88,7 +88,8 @@ function SessionReview({
   return (
     <div className="turn-review flex min-h-0 min-w-0 flex-1 flex-col" onKeyDown={(event) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing ||
-          event.keyCode === 229 || !event.currentTarget.contains(event.target as Node) || !escape.current?.()) return;
+          event.keyCode === 229 || !event.currentTarget.contains(event.target as Node)) return;
+      if (!event.repeat && !escape.current?.()) return;
       event.preventDefault();
       event.stopPropagation();
     }}>

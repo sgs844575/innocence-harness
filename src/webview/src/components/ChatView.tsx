@@ -193,7 +193,7 @@ export function ChatView({
     [messages, cost, isFork],
   );
   const costCardRef = useRef<HTMLElement>(null);
-  const budget = useChatBudget(t, sessionId, sessionTitle, onManageModels);
+  const budget = useChatBudget(t, sessionId, sessionTitle, history.composer.inputRef, onManageModels);
   const waiting = useRequestSurface({
     t, surface: "chat", sessionId, historyLoading, onReplayRequest, pendingPermissions: requests, question,
     permissionNotes, permissionDenialOpen, onPermissionNote, onPermissionDenialOpen, onPermissionRespond, onQuestionRespond,

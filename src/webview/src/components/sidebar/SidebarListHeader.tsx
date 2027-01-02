@@ -1,3 +1,4 @@
+import { useShortcuts } from "../../state/shortcuts";
 import { useState } from "react";
 import {
   Archive,
@@ -62,6 +63,7 @@ export function SidebarListHeader({
   onSortChange: (sort: SidebarSort) => void;
   onArchivedChange: (open: boolean) => void;
 }): React.JSX.Element {
+  const shortcuts = useShortcuts();
   const [open, setOpen] = useState(false);
   const select = (action: () => void): void => {
     action();
@@ -79,7 +81,7 @@ export function SidebarListHeader({
         type="button"
         onClick={onSearch}
         aria-label={t("sidebar.nav.search")}
-        title={`${t("sidebar.nav.search")} (Ctrl+K)`}
+        title={`${t("sidebar.nav.search")} (${shortcuts.label("search")})`}
         className="grid size-(--layout-sidebar-icon-btn) shrink-0 place-items-center rounded-(--radius-control-sm) text-(--color-text-secondary) transition-colors duration-(--duration-quick) hover:bg-(--color-row-hover) hover:text-(--color-foreground) motion-reduce:transition-none"
       >
         <Search size={14} strokeWidth={1.5} aria-hidden />

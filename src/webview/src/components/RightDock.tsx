@@ -185,7 +185,7 @@ export function RightDock({
           else onSubagentsArchive?.(false);
         } else if (activePrimary === "review" && onCloseDock) {
           event.preventDefault();
-          onCloseDock();
+          if (!event.repeat) onCloseDock();
         }
       }}>
       {onResizeStart && (

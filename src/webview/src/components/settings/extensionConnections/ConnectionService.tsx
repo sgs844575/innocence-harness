@@ -33,7 +33,9 @@ function Actions({ row, label, store, showConfig, session, checking, onConnectio
   if (retryable(row)) return <div className="ec-actions">
     <p>{label(row.users > 1 ? "scopeHelp" : "scopeOne").replace("{n}", String(row.users))}</p>
     <button type="button" className="ec-secondary" data-connection-retry={row.connectionId}
-      disabled={busy} aria-disabled={busy || checking || undefined} onClick={event => {
+      tabIndex={busy || checking ? -1 : undefined} aria-disabled={busy || checking || undefined}
+      onMouseDown={event => { if (busy || checking || event.detail > 1) event.preventDefault(); }}
+      onClick={event => {
         if (event.detail > 1 || checking || busy) return;
         event.currentTarget.closest("li")?.querySelector<HTMLButtonElement>("button[data-connection-id]")?.focus();
         void store.retry(row);
@@ -53,7 +55,7 @@ function Actions({ row, label, store, showConfig, session, checking, onConnectio
     </div>;
   });
   if (row.state === "working") return <div className="ec-actions">
-    <button type="button" className="ec-secondary" disabled>
+    <button type="button" className="ec-secondary" aria-disabled="true" tabIndex={-1} onMouseDown={event => event.preventDefault()}>
       <LoaderCircle size={14} className="ec-spin" aria-hidden />{statusText(row, label)}
     </button>
   </div>;

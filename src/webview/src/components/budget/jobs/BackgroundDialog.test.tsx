@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BudgetApi, BudgetChange, BudgetTarget } from "../../../../../shared/budgetIpc";
@@ -52,6 +55,19 @@ async function review() {
 }
 
 describe("后台作业", () => {
+  it("空白说明保留常驻标签和焦点，双主题占位提示使用不再降透明度的次级文字色", () => {
+    setup();
+    const field = screen.getByRole("textbox", { name: "Task instructions" });
+    expect(field).toHaveValue("");
+    expect(field).toHaveFocus();
+    expect(field).toHaveAttribute("placeholder", "Describe this background job");
+    expect(field.matches(".bj-dialog .bj-group > textarea")).toBe(true);
+    const css = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "jobs.css"), "utf8");
+    expect(css).toContain("--bj-sub: color-mix(in srgb, var(--color-foreground) 74%, var(--color-background))");
+    expect(css).toMatch(/\.bj-group > textarea::placeholder\s*\{\s*color:\s*var\(--bj-sub\);\s*opacity:\s*1;/);
+    expect(css).toContain("border-color: var(--color-accent)");
+  });
+
   it("默认任务说明聚焦，空白和错误阈值不进入启动页，修改后取消先确认", async () => {
     const bridge = setup();
     const field = screen.getByRole("textbox", { name: "Task instructions" });

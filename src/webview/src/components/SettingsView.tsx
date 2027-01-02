@@ -16,6 +16,7 @@ import type { AppUpdateController } from "../state/useAppUpdates";
 import type { SettingsController } from "../state/useSettings";
 import { SettingsContent } from "./settings/SettingsContent";
 import { GeneralPanel } from "./settings/GeneralPanel";
+import { KeyboardShortcutsPanel } from "./settings/shortcuts/KeyboardShortcutsPanel";
 import { PermissionsPanel } from "./settings/PermissionsPanel";
 import { ModelsPanel } from "./settings/ModelsPanel";
 import { useProviderEditor, type ProviderEditor } from "./settings/useProviderKeyDraft";
@@ -44,7 +45,7 @@ import { SkillsPanel, type SkillsApi } from "./settings/SkillsPanel";
 import { CommandsPanel, type CommandsApi } from "./settings/CommandsPanel";
 import { HooksPanel, type HooksApi } from "./settings/HooksPanel";
 import type { HookHistoryApi } from "../../../shared/hookHistoryIpc";
-export type SettingsSection = "skills" | "commands" | "hooks" | "mcp" | "general" | "appearance" | "models" | "browser" | "computer" | "permissions" | "memory" | "instructions" | "subagents" | "plugins" | "about" | `plugin:${string}`;
+export type SettingsSection = "skills" | "commands" | "hooks" | "mcp" | "general" | "shortcuts" | "appearance" | "models" | "browser" | "computer" | "permissions" | "memory" | "instructions" | "subagents" | "plugins" | "about" | `plugin:${string}`;
 
 const THEME_MODES: { id: ThemeMode; labelKey: string }[] = [
   { id: "system", labelKey: "settings.appearance.theme.system" },
@@ -246,6 +247,7 @@ export function SettingsView({
           onOpenOnboarding={onOpenOnboarding}
         />
       )}
+      {section === "shortcuts" && <KeyboardShortcutsPanel t={t} />}
       {section === "appearance" && settings && (
         <div className="mx-auto w-full max-w-[720px] space-y-7">
           <h1 className={pageTitle}>{t("settings.section.appearance")}</h1>

@@ -107,6 +107,7 @@
   overflow: auto;
   background: var(--color-panel);
 }
+.bj-group > textarea::placeholder { color: var(--bj-sub); opacity: 1; }
 .bj-group > textarea:hover { border-color: var(--color-border-hover); }
 .bj-group > textarea:focus { outline: 0; border-color: var(--color-accent); box-shadow: var(--shadow-focus); }
 .bj-group > textarea[aria-invalid="true"] { border-color: var(--bj-error); }

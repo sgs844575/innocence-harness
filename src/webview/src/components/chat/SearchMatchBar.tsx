@@ -41,7 +41,7 @@ export function SearchMatchBar({ t, navigation, input }: {
       if (event.key !== "Escape" || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return;
       if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable=true], [role=textbox], [role=combobox], details[open]")) return;
       // 关闭的原生菜单仍保留带 open 动画标记的子树，只有可操作的弹层先处理退出。
-      const layers = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="menu"][data-state="open"], [role="listbox"]');
+      const layers = document.querySelectorAll('[role="dialog"], [role="alertdialog"]:not([data-request-id]), [role="menu"][data-state="open"], [role="listbox"]');
       if (Array.from(layers).some((layer) => !layer.closest('details:not([open]), [inert], [hidden], [aria-hidden="true"]'))) return;
       event.preventDefault();
       dismiss();

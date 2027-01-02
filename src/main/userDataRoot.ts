@@ -19,7 +19,7 @@ import path from "node:path";
  * - turn-review/：普通会话文件快照，迁移时按会话核实归属与私有权限
  * - pending-inputs/、content/：未投递输入及附件对象，按归属和内容摘要迁移
  * - background/：后台作业暂存
- * - automations.json / harness-settings.json：自动化与外观/模型设置
+ * - automations.json / harness-settings.json / shortcuts.json：自动化、外观与模型设置、快捷键
  * - budgets.json / budgets.json.ownership：费用账本和单根资格，只允许显式移交
  * - provider-credentials/：供应商凭据
  * 旧布局的 transcripts/ 不做整目录迁移 —— 会话文件按 id 逐个并入 sessions/
@@ -38,6 +38,7 @@ export const APP_DATA_ENTRIES: readonly string[] = [
   "budgets.json",
   "budgets.json.ownership",
   "harness-settings.json",
+  "shortcuts.json",
   "provider-credentials",
   "turn-review",
   "content",

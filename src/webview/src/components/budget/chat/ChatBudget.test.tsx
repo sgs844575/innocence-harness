@@ -143,6 +143,34 @@ it("从预算确认按钮连续按键或双击不会送出原会话草稿", () =
   expect(fireEvent.click(field, { detail: 1 })).toBe(true);
 });
 
+it.each(["查看预算", "关闭预算提示"])("未打开弹层时外部撤下聚焦的%s，回到同会话草稿", async (label) => {
+  const s = sample();
+  render(s.chat("chat-a"));
+  await waitFor(() => expect(screen.getByTestId("budget-status")).toHaveTextContent(amount));
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "Keep this draft" } });
+  await s.change({ target: session, event: "blocked", reason: "limit" });
+  within(await screen.findByTestId("budget-notice")).getByRole("button", { name: label }).focus();
+  await s.change({ target: session, event: "changed" });
+  expect(screen.queryByTestId("budget-notice")).toBeNull();
+  expect(input).toHaveFocus();
+  expect(input).toHaveValue("Keep this draft");
+  expect(s.send).not.toHaveBeenCalled();
+});
+
+it("未打开弹层但焦点已移走，外部撤下预算提示不能抢回焦点", async () => {
+  const s = sample();
+  render(s.chat("chat-a"));
+  const status = screen.getByTestId("budget-status");
+  await waitFor(() => expect(status).toHaveTextContent(amount));
+  await s.change({ target: session, event: "blocked", reason: "limit" });
+  within(await screen.findByTestId("budget-notice")).getByRole("button", { name: "查看预算" }).focus();
+  status.focus();
+  await s.change({ target: session, event: "changed" });
+  expect(screen.queryByTestId("budget-notice")).toBeNull();
+  expect(status).toHaveFocus();
+});
+
 it("通知入口在面板打开期间撤下，关闭后焦点回到同一会话的预算按钮", async () => {
   const s = sample();
   render(s.chat("chat-a"));

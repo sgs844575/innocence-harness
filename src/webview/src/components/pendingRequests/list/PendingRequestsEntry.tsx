@@ -1,3 +1,4 @@
+import { useShortcuts } from "../../../state/shortcuts";
 import { CircleAlert, Inbox, LoaderCircle } from "lucide-react";
 import type { usePendingList } from "./usePendingList";
 import "./pendingList.css";
@@ -9,6 +10,7 @@ export function PendingRequestsEntry({ t, state, compact, expanded, onOpen }: {
   expanded?: boolean;
   onOpen: () => void;
 }): React.JSX.Element | null {
+  const shortcut = useShortcuts().label("pending");
   if (state.phase === "unavailable") return null;
   const count = state.snapshot.items.length;
   const title = t("pending.list.need");
@@ -16,7 +18,7 @@ export function PendingRequestsEntry({ t, state, compact, expanded, onOpen }: {
     t("pending.list." + state.phase);
   const label = title + " · " + text;
   return <button type="button" data-pending-entry="" data-testid="pending-entry" onClick={onOpen}
-    aria-haspopup="dialog" aria-expanded={!!expanded} aria-label={label} title={label}
+    aria-haspopup="dialog" aria-expanded={!!expanded} aria-label={label} title={shortcut ? `${label} (${shortcut})` : label}
     className={"app-no-drag pending-list-entry" + (compact ? " pending-mini" : "")}>
     <Inbox size={16} aria-hidden />
     {!compact && <span className="pending-list-entry-text">{title}</span>}

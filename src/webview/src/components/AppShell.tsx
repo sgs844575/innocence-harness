@@ -2,6 +2,8 @@
 // 视图切换与 Ctrl+K / Ctrl+N / Ctrl+O 快捷键归这里；内容节点由 App 注入。
 // 侧栏开合随 uiState 持久化——重启后保持上次关闭时的折叠状态。
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useShortcuts } from "../state/shortcuts";
+import { shortcutAction } from "../state/shortcutRouting";
 import { loadUiState, patchUiState } from "../state/uiState";
 import { isDockDrawer } from "../state/shellLayout";
 import { useActivationPointer, useHeldActivation } from "./ui/useActivationGuard";
@@ -30,6 +32,7 @@ interface Props {
   onOpenSearch: (dismissSidebar: () => void) => void;
   /** Ctrl+O 打开工作区（顶栏应用菜单同款动作）；缺省 = 快捷键不生效。 */
   onOpenWorkspace?: () => void;
+  onShortcut?: (action: "terminal" | "branch" | "pending") => void;
   /** 受控视图（缺省内部状态）；设置页/自动化页入口由 App 驱动。 */
   view?: ShellView;
   onViewChange?: (view: ShellView) => void;
@@ -55,11 +58,12 @@ interface Props {
 
 export function AppShell({
   t = key => key, titleBar, sidebar, main, onNewSession, onOpenSearch, onOpenWorkspace, view: controlledView,
-  onViewChange, dock, dockOpen, onCloseReviewDrawer, onCloseRequestDrawer, onCloseAgentDrawer,
+  onViewChange, dock, dockOpen, onShortcut, onCloseReviewDrawer, onCloseRequestDrawer, onCloseAgentDrawer,
   dockWidth = 340, dockResizing = false, overlay, toast,
 }: Props): React.JSX.Element {
   const [uncontrolledView, setUncontrolledView] = useState<ShellView>("chat");
   const view = controlledView ?? uncontrolledView;
+  const shortcuts = useShortcuts();
   const guardClick = useActivationPointer();
   const guardKey = useHeldActivation();
   const guardActivation = (target: EventTarget) =>
@@ -147,29 +151,21 @@ export function AppShell({
         escape();
         return;
       }
-      if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey)) return;
-      const key = event.key.toLowerCase();
-      if (["k", "n", "o"].includes(key) && document.querySelector("[data-budget-dialog], [data-hook-clear], [data-pending-requests], [data-instruction-dialog]")) {
-        event.preventDefault();
-        return;
-      }
-      if (key === "k") {
-        event.preventDefault();
-        onOpenSearch(dismiss);
-      } else if (key === "n") {
-        event.preventDefault();
-        // 受控模式由宿主统一确认切页和新建，避免放弃草稿前先清空当前会话。
+      if (!shortcuts.ready) return;
+      const action = shortcutAction(event, shortcuts.keys, shortcuts.command);
+      if (!action) return;
+      if (action === "search") return onOpenSearch(dismiss);
+      dismiss();
+      if (action === "newTask") {
         if (controlledView === undefined) backToChat();
         onNewSession();
-      } else if (key === "o" && onOpenWorkspace) {
-        event.preventDefault();
-        onOpenWorkspace();
-      }
+      } else if (action === "openFolder") onOpenWorkspace?.();
+      else onShortcut?.(action);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [backToChat, controlledView, dismiss, drawerOpen, onNewSession, onOpenSearch, onOpenWorkspace,
-    reviewDrawer, onCloseRequestDrawer, agentOpen, agentDrawer, onCloseAgentDrawer, drawer]);
+    reviewDrawer, onCloseRequestDrawer, agentOpen, agentDrawer, onCloseAgentDrawer, drawer, shortcuts, onShortcut]);
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-(--color-sidebar) text-(--color-foreground)"

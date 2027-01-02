@@ -1,6 +1,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { CodeXml, FileBox, FileDiff, ShieldCheck, TriangleAlert, X } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
+import { flushSync } from "react-dom";
 import { ReviewDiff } from "./TurnReviewFiles";
 import { reviewHunk, type Translate } from "./turnReviewModel";
 import type { TurnRestore } from "./useTurnRestore";
@@ -75,6 +76,7 @@ export function TurnRestoreDialog({ t, title, restore, dialog }: {
 }) {
   const content = useRef<HTMLDivElement>(null);
   const primaryFocus = useRef<HTMLButtonElement>(null);
+  const keyboardReturn = useRef(false);
   const approval = dialog.state === "approval";
   const Icon = approval ? ShieldCheck : FileDiff;
   useLayoutEffect(() => {
@@ -88,9 +90,17 @@ export function TurnRestoreDialog({ t, title, restore, dialog }: {
         <Dialog.Content
           ref={content} aria-modal="true" aria-busy={restore.busy}
           onOpenAutoFocus={(event) => { event.preventDefault(); primaryFocus.current?.focus(); }}
-          onCloseAutoFocus={(event) => { event.preventDefault(); restore.returnFocus(); }}
+          onCloseAutoFocus={(event) => { event.preventDefault(); if (!keyboardReturn.current) restore.returnFocus(); }}
           onInteractOutside={(event) => { if (approval) event.preventDefault(); }}
-          onEscapeKeyDown={(event) => { if (restore.busy || event.isComposing || event.keyCode === 229) event.preventDefault(); }}
+          onEscapeKeyDown={(event) => {
+            if (event.defaultPrevented) return;
+            event.preventDefault();
+            if (restore.busy || event.repeat || event.isComposing || event.keyCode === 229) return;
+            // 移除焦点锁后立即交还原入口，防止弹层的异步归焦覆盖后续 Esc 的落点。
+            keyboardReturn.current = true;
+            flushSync(restore.escapeDialog);
+            restore.returnFocus();
+          }}
           className="turn-review-dialog modal-in fixed top-1/2 left-1/2 z-50 -translate-x-1/2 -translate-y-1/2"
         >
           <header className="flex shrink-0 items-center gap-2">

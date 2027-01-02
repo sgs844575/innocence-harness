@@ -11,6 +11,8 @@ import { registerBrowserIpc } from "./browserIpc";
 import { registerMemoryIpc } from "./memoryIpc";
 import { registerSkillSettingsIpc } from "./skillSettingsIpc";
 import { registerSessionSearchIpc } from "./sessionSearchIpc";
+import { registerShortcutIpc } from "./shortcutIpc";
+import { shortcutSettings } from "./shortcutSettings";
 import { createSessionSearch } from "./sessionSearch";
 import { registerCommandSettingsIpc } from "./commandSettingsIpc";
 import { registerHookHistoryIpc } from "./hookHistoryIpc";
@@ -218,7 +220,7 @@ export function registerIpcHandlers(): void {
     const transition = () => review.transition(undefined, async () => {
       pendingApprovalHost.invalidate();
       if (!budgetHost.canTransfer()) return { ok: false, error: "Budget unavailable" };
-      const result = await setDataRoot(parentDir);
+      const result = await shortcutSettings.migrate(() => setDataRoot(parentDir));
       if (result.ok) await review.dispose();
       return result;
     });
@@ -306,6 +308,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC.messagesList, (_e, sessionId: string) => sessions.listMessages(sessionId));
   registerPendingRecoveryIpc(() => getMainWindow()?.webContents, () => pendingInputHost, () => pendingApprovalHost);
   registerSessionSearchIpc(() => getMainWindow()?.webContents, () => createSessionSearch({ provisional: pendingInputHost.provisional }));
+  registerShortcutIpc(getMainWindow);
   registerTurnReviewIpc(() => getMainWindow()?.webContents, () => getTurnRestoreHost());
   // 上下文容量指示器：按会话查当前计量快照（未水合先惰性水合；无 → null）。
   ipcMain.handle(IPC.contextUsageQuery, (_e, sessionId: string) => sessions.getContextUsage(sessionId));

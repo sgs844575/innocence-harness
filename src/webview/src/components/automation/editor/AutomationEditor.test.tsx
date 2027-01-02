@@ -92,6 +92,9 @@ describe("自动化编辑器", () => {
     await waitFor(() => expect(button("Preview")).toHaveFocus());
     saveKey({ isComposing: true });
     saveKey({ repeat: true });
+    saveKey({ altKey: true });
+    saveKey({ altKey: true, shiftKey: true });
+    saveKey({ metaKey: true });
     expect(bridge.saveAutomation).not.toHaveBeenCalled();
     saveKey();
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(latest));

@@ -1,6 +1,7 @@
 // 窗口顶栏（48px，无边框拖拽区）：左段 logo（折叠侧栏）；
 // 会话态显示 标题 → 项目胶囊 → 分支胶囊 → … 菜单；右端提交按钮 + 编辑器芯片 +
 // dock 开关 + 应用菜单（⌄）+ 窗口控制。落地态中段留空。纯 props-in/events-out。
+import { useShortcuts } from "../state/shortcuts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, Code, FolderGit2, GitBranch, MoreHorizontal, PanelRightClose, PanelRightOpen, SquareTerminal } from "lucide-react";
 import logoUrl from "../../../../logo.svg";
@@ -80,6 +81,7 @@ export function TitleBar({
 }: Props): React.JSX.Element {
   const menuRef = useRef<HTMLDetailsElement>(null);
   const [tools, setTools] = useState(toolLayout);
+  const shortcut = useShortcuts().label("terminal");
   const inlineTools = tools === "inline";
   const editorInMenu = !!pendingEntry && tools === "compact" && !landing && !!menuItems?.length;
   useEffect(() => {
@@ -207,7 +209,7 @@ export function TitleBar({
           onClick={onToggleTerminal}
           aria-label={t("titlebar.terminal")}
           aria-pressed={terminalActive === true}
-          title={t("titlebar.terminal")}
+          title={shortcut ? `${t("titlebar.terminal")} (${shortcut})` : t("titlebar.terminal")}
           className={`app-no-drag mr-2 grid size-8 shrink-0 place-items-center rounded-lg hover:bg-(--color-hover) ${
             terminalActive ? "bg-(--color-selected) text-(--color-foreground)" : "text-(--color-muted) hover:text-(--color-foreground)"
           }`}

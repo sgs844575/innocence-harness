@@ -8,6 +8,7 @@ import { MemoryIpcChannels } from "../shared/memoryIpc";
 import { SubagentSettingsChannels } from "../shared/subagentIpc";
 import { PluginCatalogChannels } from "../shared/pluginCatalogIpc";
 import { SessionSearchChannels } from "../shared/sessionSearchIpc";
+import { ShortcutChannels } from "../shared/shortcuts";
 import { EditorIpcChannels } from "../shared/editorIpc";
 import { IPC, type AgentModeInfo, type DiscoveredSkillMirror, type InnocenceCodeApi, type SkillInfo, type ThemeMode } from "../shared/ipc";
 import {
@@ -44,6 +45,8 @@ import { CommandSettingsChannels as commandChannels } from "../shared/commandSet
 import { HookSettingsChannels as hookChannels } from "../shared/hookSettingsIpc";
 import { WorkbenchChannels as workbenchChannels } from "../shared/workbenchIpc";
 const api: InnocenceCodeApi = {
+  getShortcuts: () => ipcRenderer.invoke(ShortcutChannels.getShortcuts),
+  saveShortcuts: (value) => ipcRenderer.invoke(ShortcutChannels.saveShortcuts, value),
   searchSessions: (request) => ipcRenderer.invoke(SessionSearchChannels.searchSessions, request),
   verifySearchHit: (query, hit) => ipcRenderer.invoke(SessionSearchChannels.verifySearchHit, query, hit),
   cancelSessionSearch: () => ipcRenderer.invoke(SessionSearchChannels.cancelSessionSearch),

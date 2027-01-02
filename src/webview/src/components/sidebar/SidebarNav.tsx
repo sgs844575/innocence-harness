@@ -1,3 +1,4 @@
+import { useShortcuts } from "../../state/shortcuts";
 import { CalendarClock, LayoutDashboard, MessageSquarePlus } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 
@@ -15,13 +16,14 @@ export function SidebarNav({
   onAutomation: () => void;
   onWorkbench: () => void;
 }): React.JSX.Element {
+  const shortcuts = useShortcuts();
   const items: readonly {
     icon: typeof MessageSquarePlus;
     key: string;
     action: () => void;
     kbd?: string;
   }[] = [
-    { icon: MessageSquarePlus, key: "sidebar.nav.newChat", action: onNew, kbd: "Ctrl+N" },
+    { icon: MessageSquarePlus, key: "sidebar.nav.newChat", action: onNew, kbd: shortcuts.label("newTask") },
     { icon: CalendarClock, key: "sidebar.nav.automation", action: onAutomation },
     { icon: LayoutDashboard, key: "sidebar.nav.workbench", action: onWorkbench },
   ];
