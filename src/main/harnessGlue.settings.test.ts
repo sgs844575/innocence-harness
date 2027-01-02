@@ -390,6 +390,55 @@ describe("宿主设置恢复", () => {
     await expect(patch()).resolves.toMatchObject({ workspaceRoot: "saved", uiFontSize: 16 });
   });
 
+  it("新装时凭据目录不可用仍可完成引导、修改偏好和重启读取", async () => {
+    host.read.mockRejectedValueOnce(missing());
+    host.open.mockRejectedValue(new Error("private-fixture"));
+    await initHarness();
+    const chosen = { themeMode: "light", locale: "en-US", onboarded: true, terminalInheritProfile: false };
+    await expect(invoke(IPC.settingsSet, { themeMode: "light", locale: "en-US", onboarded: true }))
+      .resolves.toMatchObject({ themeMode: "light", locale: "en-US", onboarded: true });
+    await expect(invoke(IPC.settingsSet, { terminalInheritProfile: false })).resolves.toMatchObject(chosen);
+    const disk = host.write.mock.calls.at(-1)![1];
+    expect(JSON.parse(disk)).toMatchObject(chosen);
+    host.read.mockResolvedValue(disk);
+    await initHarness();
+    await expect(read()).resolves.toMatchObject(chosen);
+    expect(host.open).not.toHaveBeenCalled();
+    expect(host.error).not.toHaveBeenCalled();
+  });
+
+  it("已加载的密钥不随普通设置重新打开或写入，凭据故障也不会覆盖旧引用", async () => {
+    host.read.mockResolvedValue(JSON.stringify(saved));
+    await initHarness();
+    host.open.mockClear().mockRejectedValue(new Error("private-fixture"));
+    await expect(patch()).resolves.toMatchObject({ uiFontSize: 16, profiles: [{ apiKey: "saved-fixture" }] });
+    const disk = host.write.mock.calls.at(-1)![1];
+    expect(JSON.parse(disk)).toMatchObject({ profiles: [{ apiKeyRef: "keys/one", apiKey: "" }] });
+    expect(disk).not.toContain("saved-fixture");
+    expect(host.open).not.toHaveBeenCalled();
+    await expect(invoke(IPC.settingsSet, { providerProfiles: { removeIds: ["one"] } }))
+      .rejects.toThrow(/^Could not save settings$/);
+    await expect(key()).rejects.toThrow(/^Could not save provider key$/);
+    await expect(read()).resolves.toMatchObject({ uiFontSize: 16, profiles: [{ apiKeyRef: "keys/one" }] });
+    expect(host.write).toHaveBeenCalledOnce();
+    expect(host.credentials.delete).not.toHaveBeenCalled();
+  });
+
+  it("新增未填密钥的配置和修改插件开关不依赖凭据目录", async () => {
+    host.read.mockResolvedValue(JSON.stringify({ profiles: [] }));
+    host.open.mockRejectedValue(new Error("private-fixture"));
+    await initHarness();
+    await invoke(IPC.settingsSet, { providerProfiles: { updates: [
+      { id: "one", create: { id: "one", enabled: true, apiKey: "", apiKeyRef: "keys/forged" } },
+    ] } });
+    await expect(invoke(IPC.settingsSet, { pluginToggleChanges: { notes: false } }))
+      .resolves.toMatchObject({ pluginToggles: { notes: false } });
+    const disk = host.write.mock.calls.at(-1)![1];
+    expect(JSON.parse(disk).profiles).toMatchObject([{ id: "one", apiKey: "" }]);
+    expect(disk).not.toContain("keys/forged");
+    expect(host.open).not.toHaveBeenCalled();
+  });
+
   it("凭据异常仅报告通用错误，不泄漏密钥或异常内容", async () => {
     host.read.mockResolvedValue(JSON.stringify(saved));
     host.credentials.read.mockRejectedValueOnce(new Error("private-fixture"));
@@ -398,9 +447,15 @@ describe("宿主设置恢复", () => {
     host.credentials.write.mockRejectedValueOnce(new Error("draft-fixture"));
     await expect(key()).rejects.toThrow(/^Could not save provider key$/);
     host.open.mockRejectedValueOnce(new Error("private-fixture"));
+    await expect(invoke(IPC.settingsSet, { providerProfiles: { updates: [
+      { id: "one", changes: { apiKey: "draft-fixture" } },
+    ] } })).rejects.toThrow(/^Could not save settings$/);
+    host.write.mockRejectedValueOnce(new Error("private-fixture"));
     await expect(patch()).rejects.toThrow(/^Could not save settings$/);
     expect(JSON.stringify(host.error.mock.calls)).not.toMatch(/private-fixture|draft-fixture/);
-    expect(host.write).not.toHaveBeenCalled();
+    expect(host.write).toHaveBeenCalledOnce();
+    expect(host.write.mock.calls[0][1]).not.toContain("draft-fixture");
+    await expect(read()).resolves.not.toMatchObject({ uiFontSize: 16 });
   });
 
   it("仅有凭据引用的设置临时不可读时，禁止空值覆盖并允许恢复", async () => {

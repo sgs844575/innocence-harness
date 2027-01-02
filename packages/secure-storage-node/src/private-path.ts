@@ -28,8 +28,17 @@ export type ExecRunner = (
   file: string, args: readonly string[], env?: Readonly<Record<string, string>>,
 ) => Promise<{ stdout: string; stderr: string }>;
 
+// 桌面启动时 PATH 可能缺少系统目录。固定可执行文件和工作目录，不搜索启动位置。
+function systemTool(...parts: string[]): string {
+  const root = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
+  if (!/^[A-Za-z]:[\\/]/.test(root)) throw new Error("secure-storage: invalid system directory");
+  return path.win32.join(root, "System32", ...parts);
+}
+
 const defaultExecFile: ExecRunner = (file, args, env) =>
-  promisifiedExecFile(file, args, { windowsHide: true, env: env ? { ...process.env, ...env } : process.env });
+  promisifiedExecFile(file, args, {
+    windowsHide: true, cwd: path.win32.dirname(file), env: env ? { ...process.env, ...env } : process.env,
+  });
 
 /**
  * Canonical subpaths this package knows how to create. The fixed P1 task
@@ -123,7 +132,7 @@ export async function currentProcessSid(exec: ExecRunner = defaultExecFile): Pro
   if (cachedSid !== null) {
     return cachedSid;
   }
-  const { stdout } = await exec("whoami", ["/user", "/fo", "csv", "/nh"]);
+  const { stdout } = await exec(systemTool("whoami.exe"), ["/user", "/fo", "csv", "/nh"]);
   const match = stdout.match(/S-1-\d+(?:-\d+)*/);
   if (match === null) {
     throw new Error("secure-storage: unable to determine the current user SID");
@@ -162,13 +171,13 @@ async function hardenDirectory(context: StorageContext, absolutePath: string): P
   if (context.platform === "win32") {
     const sid = context.windowsSid ?? (await currentProcessSid(context.exec));
     if (absolutePath === context.root) {
-      const shell = path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      const shell = systemTool("WindowsPowerShell", "v1.0", "powershell.exe");
       await context.exec(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", restrictRoot], {
         IH_STORAGE_ROOT: absolutePath, IH_STORAGE_SID: sid,
       });
       return;
     }
-    await context.exec("icacls", [absolutePath, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)(F)`]);
+    await context.exec(systemTool("icacls.exe"), [absolutePath, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)(F)`]);
     return;
   }
   await fs.chmod(absolutePath, DIR_MODE);

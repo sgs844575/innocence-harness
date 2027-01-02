@@ -12,6 +12,10 @@ import {
 } from "../src/private-path.ts";
 
 const exec = promisify(execFile);
+const systemDir = path.win32.join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32");
+const account = path.win32.join(systemDir, "whoami.exe");
+const acl = path.win32.join(systemDir, "icacls.exe");
+const shell = path.win32.join(systemDir, "WindowsPowerShell", "v1.0", "powershell.exe");
 
 let base: string;
 
@@ -189,14 +193,15 @@ describe("platform hardening branches", () => {
     expect(calls[0].args).toContain("-NonInteractive");
     expect(calls[0].args.join(" ")).not.toContain(storage.root);
     expect(calls[0].args.join(" ")).not.toContain("S-1-5-21-test");
-    const icaclsCalls = calls.filter((call) => call.file === "icacls");
+    expect(calls.map((call) => call.file)).toEqual([shell, acl]);
+    const icaclsCalls = calls.filter((call) => call.file === acl);
     expect(icaclsCalls.length).toBeGreaterThan(0);
     for (const call of icaclsCalls) {
       expect(call.args).toContain("/inheritance:r");
       expect(call.args.some((arg) => arg.startsWith("*S-1-5-21-test:(OI)(CI)(F)"))).toBe(true);
     }
     // whoami must not run when the SID was injected
-    expect(calls.some((call) => call.file === "whoami")).toBe(false);
+    expect(calls.some((call) => call.file === account)).toBe(false);
   });
 
   it("stops before creating children if root protection fails", async () => {
@@ -243,7 +248,7 @@ describe.runIf(process.platform === "win32")("real Windows ACL hardening", () =>
     }
     for (const account of accounts) {
       if (account === sid) continue;
-      const { stdout } = await exec("powershell.exe", [
+      const { stdout } = await exec(shell, [
         "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
         "[System.Security.AccessControl.RawSecurityDescriptor]::new($env:IH_TEST_DACL).DiscretionaryAcl[0].SecurityIdentifier.Value",
       ], { windowsHide: true, env: { ...process.env, IH_TEST_DACL: `D:P(A;OICI;FA;;;${account})` } });
@@ -251,23 +256,46 @@ describe.runIf(process.platform === "win32")("real Windows ACL hardening", () =>
     }
   }
 
+  async function currentSid() {
+    const sid = (await exec(account, ["/user", "/fo", "csv", "/nh"])).stdout.match(/S-1-\d+(?:-\d+)*/)?.[0];
+    if (!sid) throw new Error("missing current account SID");
+    return sid;
+  }
+
+  async function access(directory: string) {
+    const aclFile = uniqueRoot() + ".acl";
+    await exec(acl, [directory, "/save", aclFile]);
+    return (await fs.readFile(aclFile, "utf16le")).split(/\r?\n/)[1];
+  }
+
+  it("首次打开凭据库不依赖启动目录或 PATH 中的系统工具", async () => {
+    const cwd = uniqueRoot() + " [启动]";
+    await fs.mkdir(cwd);
+    // 单独启动，避免进程缓存的账户标识掩盖首次查询失败。父进程环境不变。
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path"));
+    const entry = new URL("../src/private-path.ts", import.meta.url).href;
+    await exec(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval", [
+      "const { openSecureStorage } = await import(process.argv[1]);",
+      "const store = await openSecureStorage('provider-credentials', { dirs: ['keys'] });",
+      "await store.writeFileAtomic('keys/test.key', 'sample');",
+    ].join("\n"), entry], { cwd, env: { ...env, Path: cwd }, windowsHide: true });
+    const root = path.join(cwd, "provider-credentials");
+    const keys = path.join(root, "keys");
+    expect(await fs.readFile(path.join(keys, "test.key"), "utf8")).toBe("sample");
+    await expectPrivateAccess(await currentSid(), [await access(root), await access(keys)]);
+  });
+
   it("removes unrelated explicit grants on reopen and keeps existing content", async () => {
     const root = uniqueRoot() + " [存储] & 'private'";
     await fs.mkdir(root);
-    const sid = (await exec("whoami", ["/user", "/fo", "csv", "/nh"])).stdout.match(/S-1-\d+(?:-\d+)*/)?.[0];
-    if (!sid) throw new Error("missing current account SID");
-    const aclFile = uniqueRoot() + ".acl";
-    const access = async (directory: string) => {
-      await exec("icacls", [directory, "/save", aclFile]);
-      return (await fs.readFile(aclFile, "utf16le")).split(/\r?\n/)[1];
-    };
-    await exec("icacls", [root, "/grant", "*S-1-5-18:(OI)(CI)(F)", "*S-1-5-32-544:(OI)(CI)(F)"]);
+    const sid = await currentSid();
+    await exec(acl, [root, "/grant", "*S-1-5-18:(OI)(CI)(F)", "*S-1-5-32-544:(OI)(CI)(F)"]);
     expect(await access(root)).toContain(";;;BA)");
     const storage = await openSecureStorage(root, { dirs: ["objects"] });
     await storage.writeFile("objects/data", "kept");
     const initial = await access(root);
     const child = await access(storage.resolve("objects"));
-    await exec("icacls", [root, "/grant", "*S-1-5-32-545:(OI)(CI)(R)"]);
+    await exec(acl, [root, "/grant", "*S-1-5-32-545:(OI)(CI)(R)"]);
     expect(await access(root)).toContain(";;;BU)");
     const reopened = await openSecureStorage(root, { dirs: [] });
     await expectPrivateAccess(sid, [initial, child, await access(root)]);
@@ -278,15 +306,15 @@ describe.runIf(process.platform === "win32")("real Windows ACL hardening", () =>
     const root = uniqueRoot();
     const storage = await openSecureStorage(root, { dirs: ["objects"] });
     const [{ stdout: whoamiOut }, { stdout: aclOut }] = await Promise.all([
-      exec("whoami"),
-      exec("icacls", [root]),
+      exec(account),
+      exec(acl, [root]),
     ]);
     const currentUser = whoamiOut.trim().toLowerCase();
     expect(aclOut.toLowerCase()).toContain(currentUser);
     expect(aclOut.toLowerCase()).not.toContain("everyone");
     expect(aclOut.toLowerCase()).not.toContain("builtin\\");
     // newly created subdirs inherit the same restricted ACL
-    const child = await exec("icacls", [path.join(storage.root, "objects")]);
+    const child = await exec(acl, [path.join(storage.root, "objects")]);
     expect(child.stdout.toLowerCase()).not.toContain("everyone");
   });
 });

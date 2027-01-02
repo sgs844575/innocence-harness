@@ -142,18 +142,27 @@ async function commitCredentials(
 export async function secureSettingsUpdate(
   previous: HarnessSettings,
   next: HarnessSettings,
-  store: CredentialStorePort,
+  store: CredentialStorePort | (() => Promise<CredentialStorePort>),
   commit: DurableSettingsCommit = async () => undefined,
 ): Promise<HarnessSettings> {
   const priorById = new Map(previous.profiles.map((profile) => [profile.id, profile]));
   const changed = new Set<string>();
   const profiles = next.profiles.map((profile) => {
     const prior = priorById.get(profile.id);
+    priorById.delete(profile.id);
     const apiKey = profile.apiKey ?? "";
-    if (prior?.apiKey !== apiKey) changed.add(profile.id);
+    if ((prior?.apiKey ?? "") !== apiKey) changed.add(profile.id);
     return { ...profile, apiKey, apiKeyRef: prior?.apiKeyRef };
   });
-  return commitCredentials(previous, { ...next, profiles }, changed, store, commit);
+  const candidate = { ...next, profiles };
+  // 引用只继承自同号配置。未改密钥也未删除引用时，只需原子提交普通设置。
+  if (!changed.size && ![...priorById.values()].some(profile => profile.apiKeyRef)) {
+    try { await commit(candidate); }
+    catch { throw new Error("settings write failed"); }
+    return candidate;
+  }
+  const credentials = typeof store === "function" ? await store() : store;
+  return commitCredentials(previous, candidate, changed, credentials, commit);
 }
 
 /** 显式保存单项密钥时，即使值相同也允许用已验证的新引用替换冲突项。 */

@@ -857,7 +857,7 @@ export async function setHarnessSettings(next: HarnessSettingsPatch) {
     const candidate = applySettingsPatch(settings, next);
     assertProfileIds(candidate);
     try {
-      settings = await secureSettingsUpdate(previous, candidate, await credentialStore(), settingsRecovery.persist);
+      settings = await secureSettingsUpdate(previous, candidate, credentialStore, settingsRecovery.persist);
     } catch {
       throw new Error("Could not save settings");
     }

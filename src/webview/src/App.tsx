@@ -442,16 +442,14 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
 
   const patchSettings = useCallback(
     (next: HarnessSettingsPatch) => {
-      void patch(next).catch(() => showError(t("chat.error.sendFailed")));
+      void patch(next).catch(() => showError(t("settings.save.failed")));
     },
     [patch, showError, t],
   );
 
   const setThemeMode = useCallback(
-    (mode: ThemeMode) => {
-      patchSettings({ themeMode: mode });
-      if (hasBridge()) void api.setTheme(mode).catch(() => undefined);
-    },
+    // 宿主完成持久化后广播主题。保存失败时不提前改变窗口外观。
+    (mode: ThemeMode) => patchSettings({ themeMode: mode }),
     [patchSettings],
   );
 
@@ -465,12 +463,10 @@ function Application({ budgetEnabled, controller }: { budgetEnabled: boolean; co
 
   const finishOnboarding = useCallback(
     (choice: OnboardingChoice) => {
-      // 主题走主题通道（与 SettingsView 的 onSetTheme 同路径），其余字段直接补丁。
-      setThemeMode(choice.themeMode);
-      patchSettings({ locale: choice.locale, permissionMode: choice.permissionMode, onboarded: true });
+      patchSettings({ ...choice, onboarded: true });
       setShowOnboarding(false);
     },
-    [patchSettings, setThemeMode],
+    [patchSettings],
   );
 
   const skipOnboarding = useCallback(() => {

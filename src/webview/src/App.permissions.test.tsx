@@ -16,6 +16,7 @@ const bridge = vi.hoisted(() => ({
   queryContextUsage: vi.fn(),
   getAppInfo: vi.fn(),
   getTheme: vi.fn(),
+  setTheme: vi.fn(),
   onThemeChanged: vi.fn(),
   getDataRoot: vi.fn(),
   getTerminalFont: vi.fn(),
@@ -78,21 +79,24 @@ vi.mock("./components/ChatView", () => ({
 }));
 
 vi.mock("./components/SettingsView", () => ({
-  SettingsView: (props: { section: string; sessionId?: string; permissionWorkspace?: string; onPatchPermissionSettings?: (patch: { permissionClassifier: boolean }) => Promise<void> }) => (
+  SettingsView: (props: { onSetTheme: (mode: "light") => void; section: string; sessionId?: string; permissionWorkspace?: string; onPatchPermissionSettings?: (patch: { permissionClassifier: boolean }) => Promise<void> }) => (
     <div
       data-testid="mock-settings-view"
       data-section={props.section}
       data-session-id={props.sessionId ?? "missing"}
       data-permission-workspace={props.permissionWorkspace ?? "missing"}
     >
+      <button onClick={() => props.onSetTheme("light")}>切换主题</button>
       <button onClick={() => props.onPatchPermissionSettings?.({ permissionClassifier: true }).catch(sessionBinding.failed)}>启用预审</button>
     </div>
   ),
 }));
 
 vi.mock("./components/AppShell", () => ({
-  AppShell: ({ main }: { main: (nav: { view: string }) => React.ReactNode }) => (
-    <div>{main({ view: "settings" })}</div>
+  AppShell: ({ main, toast, overlay }: {
+    main: (nav: { view: string }) => React.ReactNode; toast?: string; overlay?: React.ReactNode;
+  }) => (
+    <div>{main({ view: "settings" })}{overlay}{toast && <div role="alert">{toast}</div>}</div>
   ),
 }));
 
@@ -112,7 +116,10 @@ vi.mock("./components/BranchPicker", () => ({ BranchPicker: () => null }));
 vi.mock("./components/GitGraphDialog", () => ({ GitGraphDialog: () => null }));
 vi.mock("./components/AppMenu", () => ({ AppMenu: () => null }));
 vi.mock("./components/CallTraceDialog", () => ({ CallTraceDialog: () => null }));
-vi.mock("./components/onboarding/OnboardingDialog", () => ({ OnboardingDialog: () => null }));
+vi.mock("./components/onboarding/OnboardingDialog", () => ({
+  OnboardingDialog: ({ onFinish }: { onFinish: (value: Record<string, string>) => void }) =>
+    <button onClick={() => onFinish({ themeMode: "light", permissionMode: "ask", locale: "en-US" })}>完成引导</button>,
+}));
 
 const settings = {
   profiles: [],
@@ -148,6 +155,7 @@ beforeEach(() => {
     { id: "session-empty", title: "Empty", aux: false } as Session,
   ]);
   bridge.getAppInfo.mockResolvedValue({ version: "0.1.12", platform: "win32", locale: "zh-CN" });
+  bridge.setTheme.mockResolvedValue(undefined);
   bridge.getTheme.mockResolvedValue({ mode: "dark", resolved: "dark" });
   bridge.onThemeChanged.mockReturnValue(() => {});
   bridge.getHarnessSettings.mockResolvedValue(settings);
@@ -169,6 +177,29 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   delete (window as { innocencecode?: unknown }).innocencecode;
+});
+
+describe("App 设置提交", () => {
+  it("无法保存主题时保持原外观，提示设置失败且不泄漏内部异常", async () => {
+    bridge.setHarnessSettings.mockRejectedValueOnce(new Error("private-fixture"));
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "切换主题" }));
+    expect(bridge.setHarnessSettings).toHaveBeenCalledExactlyOnceWith({ themeMode: "light" });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("未能保存设置");
+    expect(alert).not.toHaveTextContent("private-fixture");
+    expect(bridge.setTheme).not.toHaveBeenCalled();
+  });
+
+  it("引导的主题、语言、权限和完成标记一次提交，避免部分写入", async () => {
+    bridge.getHarnessSettings.mockResolvedValueOnce({ ...settings, onboarded: false });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "完成引导" }));
+    expect(bridge.setHarnessSettings).toHaveBeenCalledExactlyOnceWith({
+      themeMode: "light", permissionMode: "ask", locale: "en-US", onboarded: true,
+    });
+    expect(bridge.setTheme).not.toHaveBeenCalled();
+  });
 });
 
 describe("App 权限设置绑定", () => {

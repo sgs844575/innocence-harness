@@ -50,6 +50,10 @@ async function load(ports: SettingsPorts, firstRun: boolean): Promise<{
   }
 
   const merged = decode(text);
+  // 只有需要读取引用或迁移旧值时才触碰私有存储。无密钥的设置可独立加载。
+  if (!merged.profiles.some(profile => profile.apiKeyRef || profile.apiKey)) {
+    return { settings: merged, fallbacks: new Map() };
+  }
   let store: CredentialStorePort;
   try {
     store = await ports.credentials();

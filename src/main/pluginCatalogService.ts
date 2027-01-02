@@ -53,17 +53,29 @@ function safeError(error: unknown, fallback: (typeof PluginCatalogErrorReasons)[
   return new Error(fallback);
 }
 
-function rendererAction<T>(action: () => Promise<T>, fallback: (typeof PluginCatalogErrorReasons)[keyof typeof PluginCatalogErrorReasons], context: string): Promise<T> {
-  return Promise.resolve().then(action).catch((error: unknown) => { throw safeError(error, fallback, context); });
-}
-
 export function createPluginSettingsService(ports: {
   catalog: CatalogService;
+  closing?(): boolean;
   inventory(): Promise<PluginInventory>;
   setEnabled(id: string, enabled: boolean): Promise<unknown>;
   changed(): void | Promise<void>;
   uninstallVerification?: (id: string) => Promise<boolean>;
 }): PluginCatalogApi {
+  function assertOpen() {
+    if (ports.closing?.()) throw new Error(PluginCatalogErrorReasons.sourceUnavailable);
+  }
+  async function whileOpen<T>(action: () => Promise<T>): Promise<T> {
+    assertOpen();
+    try { return await action(); }
+    catch (error) {
+      // 退出会取消市场同步，连带拒绝已入队的轮询。只按宿主生命周期识别，不能匹配异常文案。
+      assertOpen();
+      throw error;
+    }
+  }
+  function rendererAction<T>(action: () => Promise<T>, fallback: (typeof PluginCatalogErrorReasons)[keyof typeof PluginCatalogErrorReasons], context: string): Promise<T> {
+    return whileOpen(action).catch((error: unknown) => { throw safeError(error, fallback, context); });
+  }
   const change = async (action: () => Promise<void>) => { await action(); await ports.changed(); };
   const sanitizedCatalog: CatalogService = {
     ...ports.catalog,
@@ -77,7 +89,8 @@ export function createPluginSettingsService(ports: {
     },
     async uninstall(id: string) {
       await rendererAction(() => ports.catalog.uninstall(id), PluginCatalogErrorReasons.sourceUnavailable, "plugin uninstall failed");
-      if (ports.uninstallVerification && !await ports.uninstallVerification(id)) throw new Error(PluginCatalogErrorReasons.sourceUnavailable);
+      const verify = ports.uninstallVerification;
+      if (verify && !await whileOpen(() => verify(id))) throw new Error(PluginCatalogErrorReasons.sourceUnavailable);
       await ports.changed();
     },
   };
@@ -86,10 +99,15 @@ export function createPluginSettingsService(ports: {
   const mutating = async (action: () => Promise<void>) => { invalidate(); try { await action(); } finally { invalidate(); } };
   return {
     async pluginCatalogSnapshot(force?: boolean) {
+      assertOpen();
       if (force !== true && cached) return cached;
+      const result = await rendererAction(() => sanitizedCatalog.snapshot(), PluginCatalogErrorReasons.sourceUnavailable, "plugin snapshot failed");
+      assertOpen();
+      const inventory = await ports.inventory();
+      assertOpen();
       const snapshot: PluginSettingsSnapshot = {
-        ...await rendererAction(() => sanitizedCatalog.snapshot(), PluginCatalogErrorReasons.sourceUnavailable, "plugin snapshot failed"),
-        inventory: (await ports.inventory()).map((entry) => ({ ...entry, title: sanitizeDiagnosticText(entry.title) })),
+        ...result,
+        inventory: inventory.map((entry) => ({ ...entry, title: sanitizeDiagnosticText(entry.title) })),
       };
       cached = snapshot.markets.some((row) => row.syncing) ? undefined : snapshot;
       return snapshot;
@@ -102,8 +120,10 @@ export function createPluginSettingsService(ports: {
     pluginDiscard: (token) => mutating(() => rendererAction(() => ports.catalog.discard(token), PluginCatalogErrorReasons.sourceUnavailable, "plugin discard failed")),
     pluginUninstall: (id) => mutating(() => sanitizedCatalog.uninstall(id)),
     pluginSetEnabled: (id, enabled) => mutating(() => change(async () => {
+      assertOpen();
       if (typeof enabled !== "boolean") throw new Error("Invalid plugin state.");
       const entry = (await ports.inventory()).find((row) => row.id === id);
+      assertOpen();
       if (!entry?.toggleable || entry.core) throw new Error("This plugin cannot be toggled.");
       if (entry.via === "project") throw new Error("This plugin is controlled by project settings.");
       await ports.setEnabled(id, enabled);

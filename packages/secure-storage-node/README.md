@@ -45,6 +45,7 @@ const created = await storage.createFileExclusive(`locks/task/${key}.lock`, owne
 
 - POSIX 创建后显式 chmod（umask 无论放宽/收紧都被击败）；Windows 对新建目录段执行
   `icacls <dir> /inheritance:r /grant:r *<SID>:(OI)(CI)(F)`，文件继承 ACL。每次打开根目录时单独替换其访问控制列表，移除其他账户的显式授权，仅保留当前用户的可继承权限。
+- 查询当前账户和设置权限均使用系统工具的绝对路径，默认以工具所在目录为工作目录。桌面启动环境的 `PATH` 可不含系统目录；工具无法运行时仍拒绝打开私有存储。
 - 逐段 mkdir，仅对"本进程新建"的段加固；并发 EEXIST 视为他进程已加固。
 - `writeFileAtomic` / `createFileExclusive` 的 temp 都放在同卷（保证 rename/link 原子性）。
 - `resolve` 只做越界检查，绝不创建目录。
